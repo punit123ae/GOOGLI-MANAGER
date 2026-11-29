@@ -903,32 +903,51 @@ class Predictions(commands.Cog):
                 allowed_mentions=discord.AllowedMentions.none())
         ra, rb = set(roster_a), set(roster_b)
         value_of = {"runs": lambda r: r["runs"], "wickets": lambda r: r["wickets"], "fantasy": lambda r: r["fantasy"]}
-        tops = {}
+        tops, ranked_by = {}, {}
         for cat, _t, _l in CATS:
             ranked = sorted(((uid, value_of[cat](r)) for uid, r in stats.items() if value_of[cat](r) > 0),
                             key=lambda item: (-item[1], item[0]))
-            tops[cat] = [uid for uid, _v in ranked[:5]]
+            ranked_by[cat] = ranked
+            top = [uid for uid, _v in ranked[:5]]
+            for roster in (ra, rb):          # each team's best is kept even when it is outside the overall top 5
+                best = next((uid for uid, _v in ranked if uid in roster), None)
+                if best is not None and best not in top:
+                    top.append(best)
+            tops[cat] = top
         estimated = False
+        score_text = ""
         if not found_winner:
-            bat_a = sum(r["runs"] for u, r in stats.items() if u in ra)
-            bat_b = sum(r["runs"] for u, r in stats.items() if u in rb)
-            conc_a = sum(r["runs_conceded"] for u, r in stats.items() if u in ra)      # what team A's bowlers gave away = B's total
-            conc_b = sum(r["runs_conceded"] for u, r in stats.items() if u in rb)
+            bat_a = sum(r["runs"] or 0 for u, r in stats.items() if u in ra)
+            bat_b = sum(r["runs"] or 0 for u, r in stats.items() if u in rb)
+            conc_a = sum(r["runs_conceded"] or 0 for u, r in stats.items() if u in ra)     # what team A's bowlers gave away = B's total
+            conc_b = sum(r["runs_conceded"] or 0 for u, r in stats.items() if u in rb)
             total_a, total_b = max(bat_a, conc_b), max(bat_b, conc_a)
+            score_text = f"{team_a['name']} about {total_a}, {team_b['name']} about {total_b}"
             winner = 0 if total_a > total_b else 1 if total_b > total_a else None
             estimated = True
+            if winner is None:
+                return await ctx.reply(
+                    f"I can't tell who won from the stats ({score_text}), so nothing was saved and nobody would get the "
+                    f"winner points.\nRun it again with the winner: `+setresult {number} auto A` or "
+                    f"`+setresult {number} auto B` (A = **{team_a['name']}**, B = **{team_b['name']}**), or `tie`.",
+                    mention_author=False, allowed_mentions=discord.AllowedMentions.none())
         result = {"winner": winner, "tops": tops}
         lines = [f"📊 Stats import `{sid}` used."]
         for cat, title, _l in CATS:
-            parts = []
-            for side, team, roster in (("a", team_a, ra), ("b", team_b, rb)):
-                best = next((u for u in tops[cat] if u in roster), None)
-                parts.append(f"{team['name']}: " + (f"**{self.compare._display_name(ctx.guild, best)}** "
-                                                    f"({value_of[cat](stats[best]):g})" if best else "—"))
-            lines.append(f"{title}  •  " + "  |  ".join(parts))
+            lines.append(f"**{title}** (top 5 of the match)")
+            for i, (uid, val) in enumerate(ranked_by[cat][:5], start=1):
+                team = team_a if uid in ra else team_b
+                lines.append(f"`{i}.` {self.compare._display_name(ctx.guild, uid)} — {val:g}  ({team['name']})")
+            if not ranked_by[cat]:
+                lines.append("Nobody scored in this category.")
+            for team, roster in ((team_a, ra), (team_b, rb)):
+                best = next((uid for uid, _v in ranked_by[cat] if uid in roster), None)
+                if best is not None:
+                    lines.append(f"   ↳ best of {team['name']}: **{self.compare._display_name(ctx.guild, best)}** "
+                                 f"({value_of[cat](stats[best]):g})")
         if estimated:
             who = "a tie / unclear" if winner is None else str((team_a, team_b)[winner]["name"])
-            lines.append(f"Winner (worked out from the scores): **{who}**. Wrong? Run `+setresult {number} auto A` "
+            lines.append(f"Winner (worked out from the scores, {score_text}): **{who}**. Wrong? Run `+setresult {number} auto A` "
                          "(or `B` / `tie`) to fix it.")
         await ctx.reply("\n".join(lines), mention_author=False, allowed_mentions=discord.AllowedMentions.none())
         await self._apply_result(ctx, row, team_a, team_b, number, result)
@@ -957,8 +976,10 @@ class Predictions(commands.Cog):
         db.commit()
         board.sort(key=lambda item: (-item[1], item[0]))
         wait = on_cooldown(ctx.author.id)
-        summary = (f"✅ Result saved for match **#{number}**. Predictions are closed and **{len(board)}** "
-                   f"{'player was' if len(board) == 1 else 'players were'} scored.")
+        winner_name = "no winner (tie / no result)" if result.get("winner") is None else \
+            f"**{(team_a, team_b)[int(result['winner'])]['name']}**"
+        summary = (f"✅ Result saved for match **#{number}**. Winner: {winner_name}. Predictions are closed and "
+                   f"**{len(board)}** {'player was' if len(board) == 1 else 'players were'} scored.")
         if wait:
             return await ctx.reply(summary + " (The result card will not be drawn yet: wait a few seconds and run it again.)",
                                    mention_author=False)
