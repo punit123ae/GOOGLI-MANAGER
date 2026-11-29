@@ -1218,7 +1218,9 @@ class Betting(commands.Cog):
         if bet is None:
             return None
         state = "is waiting for staff" if bet["status"] == "pending" else "is already placed"
-        return f"Your bet on match #{self._number_of(match_id)} {state}. You can only bet once on a match."
+        shown = conn.execute("SELECT number FROM odds_sim_matches WHERE id=?", (int(match_id),)).fetchone()
+        number = shown["number"] if shown and shown["number"] is not None else match_id
+        return f"Your bet on match #{number} {state}. You can only bet once on a match."
 
     def _check_stake(self, conn, row, user_id, stake):
         """An error message, or None when this stake is allowed."""
@@ -1236,14 +1238,32 @@ class Betting(commands.Cog):
         return None
 
     # ------------------------------------------------------------------ bets: embeds
+    def _member_odds(self, conn, row):
+        """(odds_a, odds_b, real_a, real_b) as members see them in +bet.
+
+        Until somebody has bet, a winner could only be paid their own stake back, so both sides show 1.00x
+        (the odds a first bettor really gets) instead of the market's 1.75x. Odds rise as bets arrive on the other side."""
+        real_a, real_b = self._real_stakes(conn, row)
+        if real_a + real_b <= 0:
+            return 1.0, 1.0, 0, 0
+        odds_a, odds_b = self._odds_for(conn, row)
+        return odds_a, odds_b, real_a, real_b
+
     def _bet_match_embed(self, conn, row):
+        odds_a, odds_b, real_a, real_b = self._member_odds(conn, row)
         embed = discord.Embed(title=f"🎟️ {BRAND} • MATCH #{row['number']}", color=0x2ECC71,
                               description=f"**{row['team_a']}**  {VS_EMOJI}  **{row['team_b']}**")
-        for team in (row["team_a"], row["team_b"]):
-            embed.add_field(name=team, value=f"Odds now **{fmt_odds(self._odds_for_team(conn, row, team))}**", inline=True)
+        for team, odds, real in ((row["team_a"], odds_a, real_a), (row["team_b"], odds_b, real_b)):
+            note = " *(no one has bet yet)*" if real_a + real_b == 0 else " *(no bets on this side yet)*" if real == 0 else ""
+            embed.add_field(name=team, value=f"Odds now **{fmt_odds(odds)}**{note}\nPool **{hcg(real)}**", inline=True)
+        count = conn.execute("SELECT COUNT(*) AS n FROM odds_bets WHERE match_id=? AND status IN ('pending','accepted')",
+                             (row["id"],)).fetchone()["n"]
+        embed.add_field(name="Total pool", inline=True, value=f"**{hcg(real_a + real_b)}**\n{count} bet{'s' if count != 1 else ''}")
+        rules = ("Odds move as others bet. You're paid at the **final** odds."
+                 if real_a + real_b else
+                 "No bets yet, so odds start at **1.00x** and rise as bets come in on the other side. You're paid at the **final** odds.")
         embed.add_field(name="Your bet", inline=False, value=(
-            f"**{hcg(MIN_BET)}** to **{hcg(MAX_BET)}** • one bet per match\n"
-            "Odds move as others bet. You're paid at the **final** odds."))
+            f"**{hcg(MIN_BET)}** to **{hcg(MAX_BET)}** • one bet per match\n" + rules))
         return embed
 
     def _staff_embed(self, conn, bet, row):
@@ -1383,7 +1403,7 @@ class Betting(commands.Cog):
             again = self._existing_bet_error(conn, row["id"], interaction.user.id)
             if again:
                 return await interaction.response.send_message(again, ephemeral=True)
-            odds = self._odds_for(conn, row)
+            odds = self._member_odds(conn, row)
             embed = self._bet_match_embed(conn, row)
         view = SideView(self, interaction.user.id, match_id, row["team_a"], row["team_b"], odds[0], odds[1])
         self._swap_menu(interaction.message, view)
@@ -1405,9 +1425,12 @@ class Betting(commands.Cog):
         embed.add_field(name="Stake", value=f"**{hcg(stake)}**", inline=True)
         embed.add_field(name="Odds with your bet", value=f"**{fmt_odds(odds)}**", inline=True)
         embed.add_field(name="Return at these odds", value=f"**{hcg(payout_for(stake, odds))}**", inline=True)
-        embed.add_field(name="\u200b", inline=False,
-                        value=("Odds move as others bet. You're paid at the **final** odds. You can't change or repeat this bet.\n"
-                               "A side's odds can't be higher than the HCG staked can pay, so a heavily backed side shows lower odds."))
+        notes = ("Odds move as others bet. You're paid at the **final** odds. You can't change or repeat this bet.\n"
+                 "A side's odds can't be higher than the HCG staked can pay, so a heavily backed side shows lower odds.")
+        if odds <= 1.0:
+            notes = ("Nobody has bet against this side yet, so right now it pays **1.00x** (your stake back). "
+                     "The odds rise if others bet on the other team, and you're paid at the **final** odds.\n") + notes
+        embed.add_field(name="\u200b", inline=False, value=notes)
         view = ConfirmView(self, interaction.user.id, match_id, team, stake)
         self._swap_menu(interaction.message, view)
         await interaction.response.edit_message(embed=embed, view=view)
@@ -1454,6 +1477,9 @@ class Betting(commands.Cog):
         except Exception as exc:
             with self._db() as conn:
                 conn.execute("UPDATE odds_bets SET status='declined', handled_at=strftime('%s','now') WHERE id=?", (bet_id,))
+                gone = self._fetch(conn, guild.id, row["id"])
+                if gone is not None:
+                    self._snapshot(conn, gone, "DECL #" + str(bet_id), user.id)
             print(f"[betting] could not post bet #{bet_id}: {type(exc).__name__}: {exc}", flush=True)
             return "I couldn't post your bet to the staff channel, so it was not placed. Ask staff to check my permissions there."
         with self._db() as conn:
