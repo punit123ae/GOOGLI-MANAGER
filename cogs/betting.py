@@ -1349,10 +1349,11 @@ class Betting(commands.Cog):
     def _pick_options(self, conn, rows):
         options = []
         for row in rows:
-            odds = self._odds_for(conn, row)
+            odds_a, odds_b, real_a, real_b = self._member_odds(conn, row)
+            lead = "No bets yet" if real_a + real_b == 0 else "Pool " + hcg(real_a + real_b)
             options.append(discord.SelectOption(
                 label=f"#{row['number']}  {row['team_a']} vs {row['team_b']}"[:100], value=str(row["id"]),
-                description=f"{row['team_a']} {fmt_odds(odds[0])} • {row['team_b']} {fmt_odds(odds[1])}"[:100]))
+                description=f"{lead} • {row['team_a']} {fmt_odds(odds_a)} • {row['team_b']} {fmt_odds(odds_b)}"[:100]))
         return options
 
     def _swap_menu(self, message, view=None):
