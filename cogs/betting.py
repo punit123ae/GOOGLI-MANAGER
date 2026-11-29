@@ -8,6 +8,7 @@ from cogs.utility import owner_or_whitelisted, is_bot_owner_id, has_command_whit
 
 
 DB_PATH = "betting.db"
+TEAM_DB_PATH = "team_registration.db"      # approved teams, written by teams1.py
 
 HEADER_EMOJI = "<:emoji_60:1562481891037290637>"
 VS_EMOJI = "<:VS128:1559620966709993472>"
@@ -16,16 +17,16 @@ LINE = "━━━━━━━━━━━━━━━━━━"
 
 
 # =====================================================================================================
-# KASHMIR TITANS - ADVANCED DYNAMIC ODDS SIMULATOR (TEST ONLY)
-# Every figure below is fictional. Staff type hypothetical pool totals; members can only make free
-# test predictions. Nothing here touches any currency, stake, deposit, withdrawal or payout.
+# KASHMIR TITANS - DYNAMIC ODDS AND HCG BETTING
+# The bot records bets and works out odds and returns. It holds no HCG: staff collect and pay it.
 # =====================================================================================================
 BRAND = "KASHMIR TITANS"
-SIM_WARNING = "🧪 SIMULATED • bot points only • no real money, currency or cash-out"
 FAIR_COMBINED = 4.0          # two outcomes with no margin: 2.00x + 2.00x
 DEFAULT_MIN_ODDS = 1.50      # no side is ever displayed below this
 DEFAULT_MARGIN = 0.25        # combined odds = FAIR_COMBINED - margin = 3.75x
 MAX_POOL = 10 ** 12
+MIN_BET = 100_000            # smallest single bet, in HCG
+MAX_BET = 1_000_000          # most one member can have on one match, in HCG
 STATUS_ICON = {"open": "🟢", "closed": "🟠", "settled": "🔵", "void": "⚪"}
 
 
@@ -61,6 +62,11 @@ def fmt_odds(value):
     return format(value, ".2f") + "x"
 
 
+def round_odds(value):
+    """The odds exactly as they are shown, so shown odds x stake always equals the shown return."""
+    return float(format(value, ".2f"))
+
+
 def parse_amount(text):
     """'100000', '100,000', '50k', '1.5m' -> whole number >= 0, else None."""
     text = (text or "").strip().lower().replace(",", "").replace("_", "")
@@ -91,28 +97,25 @@ def spark(values):
 
 
 
-# ---- member betting with bot points (no real money, no cash-out) ---------------------------------------------
-POINTS_NOTE = "🎟️ BOT POINTS ONLY • no real money, currency or cash-out"
-DEFAULT_START_POINTS = 1000
-DEFAULT_MIN_BET = 10
-DEFAULT_MAX_BET = 500
-BET_ICON = {"pending": "⏳", "accepted": "✅", "declined": "❌", "won": "🏆", "lost": "💔", "refunded": "↩️"}
+# ---- member betting in HCG ----------------------------------------------------------------------------------
+BET_ICON = {"pending": "⏳", "accepted": "✅", "declined": "❌", "won": "🏆", "lost": "💔", "refunded": "↩️", "cancelled": "🚫"}
 BET_CUSTOM_ID = "ktbet"          # staff buttons: ktbet:accept:<bet id> / ktbet:decline:<bet id>
 STAFF_COMMAND = "betreview"      # whitelist this name (+whitelist @Role betreview) to let people accept or decline
 
 
-def pts(value):
-    return format(int(value), ",") + " pts"
+def hcg(value):
+    return format(int(value), ",") + " HCG"
 
 
-def signed_pts(value):
+def signed_hcg(value):
     value = int(value)
-    return ("+" if value > 0 else "−" if value < 0 else "") + format(abs(value), ",") + " pts"
+    return ("+" if value > 0 else "−" if value < 0 else "") + format(abs(value), ",") + " HCG"
 
 
 def payout_for(stake, odds):
-    """Whole points returned (stake included) for a winning bet, rounded half up."""
-    return int(stake * odds + 0.5)
+    """Whole HCG returned (stake included) for a winning bet, using the odds as shown, rounded half up."""
+    cents = int(round(round_odds(odds) * 100))
+    return (int(stake) * cents + 50) // 100
 
 
 class _OwnedView(discord.ui.View):
@@ -189,7 +192,8 @@ class AmountModal(discord.ui.Modal):
         self.cog = cog
         self.match_id = match_id
         self.team = team
-        self.amount = discord.ui.TextInput(label="Points to bet", placeholder="e.g. 200", min_length=1, max_length=12)
+        self.amount = discord.ui.TextInput(label="HCG to bet (100k to 1m)", placeholder="e.g. 100k, 500,000 or 1m",
+                                           min_length=1, max_length=12)
         self.add_item(self.amount)
 
     async def on_submit(self, interaction):
@@ -208,10 +212,13 @@ class ConfirmView(_OwnedView):
         self.add_item(no)
 
     async def _confirm(self, interaction):
+        if self.is_finished():                      # a double click must not place two bets
+            return
+        self.stop()
         await self.cog.bet_submit(interaction, self.match_id, self.team, self.stake)
 
     async def _cancel(self, interaction):
-        await interaction.response.edit_message(content="Bet cancelled. Nothing was taken from your points.", embed=None, view=None)
+        await interaction.response.edit_message(content="Bet cancelled.", embed=None, view=None)
         self.stop()
 
 
@@ -241,12 +248,6 @@ class Betting(commands.Cog):
     def _setup_database(self):
         conn = sqlite3.connect(DB_PATH)
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS betting_team_emojis (
-                team_name TEXT PRIMARY KEY COLLATE NOCASE,
-                emoji TEXT NOT NULL
-            )
-        """)
-        conn.execute("""
             CREATE TABLE IF NOT EXISTS odds_sim_matches (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 guild_id INTEGER NOT NULL,
@@ -274,196 +275,26 @@ class Betting(commands.Cog):
         )
         return False
 
-    def _find_team(self, query):
-        query = (query or "").strip()
-        if not query:
+    def _find_team(self, guild_id, query):
+        """One of this server's approved teams: exact name, then start of the name, then part of it."""
+        wanted = (query or "").strip().casefold()
+        if not wanted:
             return {"status": "not_found"}
-
-        conn = sqlite3.connect(DB_PATH)
-
-        # Exact name first
-        row = conn.execute(
-            "SELECT team_name, emoji FROM betting_team_emojis "
-            "WHERE LOWER(team_name)=LOWER(?)",
-            (query,),
-        ).fetchone()
-
-        if row:
-            conn.close()
-            return {
-                "status": "found",
-                "team_name": row[0],
-                "emoji": row[1],
-            }
-
-        # Prefix match is preferred:
-        # ERROR -> ERROR 404
-        rows = conn.execute(
-            "SELECT team_name, emoji FROM betting_team_emojis "
-            "WHERE LOWER(team_name) LIKE LOWER(?) "
-            "ORDER BY LENGTH(team_name), team_name COLLATE NOCASE",
-            (query + "%",),
-        ).fetchall()
-
-        # If no prefix match, allow contained text too
-        if not rows:
-            rows = conn.execute(
-                "SELECT team_name, emoji FROM betting_team_emojis "
-                "WHERE LOWER(team_name) LIKE LOWER(?) "
-                "ORDER BY LENGTH(team_name), team_name COLLATE NOCASE",
-                ("%" + query + "%",),
-            ).fetchall()
-
-        conn.close()
-
-        if len(rows) == 1:
-            return {
-                "status": "found",
-                "team_name": rows[0][0],
-                "emoji": rows[0][1],
-            }
-
-        if len(rows) > 1:
-            return {
-                "status": "multiple",
-                "matches": [row[0] for row in rows],
-            }
-
+        try:
+            with contextlib.closing(sqlite3.connect("file:" + TEAM_DB_PATH + "?mode=ro", uri=True, timeout=10)) as conn:
+                names = [r[0] for r in conn.execute(
+                    "SELECT name FROM registered_teams WHERE guild_id=? AND status='approved' "
+                    "ORDER BY LENGTH(name), name COLLATE NOCASE", (int(guild_id),))]
+        except sqlite3.Error as exc:
+            print(f"[betting] could not read approved teams: {type(exc).__name__}: {exc}", flush=True)
+            return {"status": "not_found"}
+        for test in (lambda n: n == wanted, lambda n: n.startswith(wanted), lambda n: wanted in n):
+            hits = [n for n in names if test(n.casefold())]
+            if len(hits) == 1:
+                return {"status": "found", "team_name": hits[0]}
+            if hits:
+                return {"status": "multiple", "matches": hits}
         return {"status": "not_found"}
-
-    @commands.command(name="setteamemoji")
-    @commands.guild_only()
-    async def setteamemoji(self, ctx, *, args=None):
-        """Save/update: +setteamemoji ERROR 404 <:E4:123>"""
-        if not await self._allowed(ctx, "setteamemoji"):
-            return
-
-        if not args:
-            await ctx.reply(
-                "❌ Usage: `+setteamemoji <full team name> <emoji>`",
-                mention_author=False,
-            )
-            return
-
-        parts = args.rsplit(maxsplit=1)
-        if len(parts) != 2:
-            await ctx.reply(
-                "❌ Usage: `+setteamemoji <full team name> <emoji>`",
-                mention_author=False,
-            )
-            return
-
-        team_name, emoji = parts[0].strip(), parts[1].strip()
-
-        if not team_name or not emoji:
-            await ctx.reply("❌ Please provide both the team name and emoji.", mention_author=False)
-            return
-
-        conn = sqlite3.connect(DB_PATH)
-        conn.execute(
-            "INSERT INTO betting_team_emojis(team_name, emoji) VALUES(?, ?) "
-            "ON CONFLICT(team_name) DO UPDATE SET emoji=excluded.emoji",
-            (team_name, emoji),
-        )
-        conn.commit()
-        conn.close()
-
-        await ctx.reply(
-            f"✅ Saved **{discord.utils.escape_markdown(team_name)}** {emoji}",
-            mention_author=False,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-
-    @commands.command(name="removeteamemoji")
-    @commands.guild_only()
-    async def removeteamemoji(self, ctx, *, team_query=None):
-        if not await self._allowed(ctx, "removeteamemoji"):
-            return
-
-        result = self._find_team(team_query)
-
-        if result["status"] == "not_found":
-            await ctx.reply("❌ No matching saved team was found.", mention_author=False)
-            return
-
-        if result["status"] == "multiple":
-            await ctx.reply(
-                "⚠️ Multiple teams found. Please be more specific:\n"
-                + "\n".join(f"• **{discord.utils.escape_markdown(x)}**" for x in result["matches"][:15]),
-                mention_author=False,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-            return
-
-        conn = sqlite3.connect(DB_PATH)
-        conn.execute(
-            "DELETE FROM betting_team_emojis WHERE LOWER(team_name)=LOWER(?)",
-            (result["team_name"],),
-        )
-        conn.commit()
-        conn.close()
-
-        await ctx.reply(
-            f"✅ Removed emoji for **{discord.utils.escape_markdown(result['team_name'])}**.",
-            mention_author=False,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-
-    @commands.command(name="listteamemojis")
-    @commands.guild_only()
-    async def listteamemojis(self, ctx):
-        if not await self._allowed(ctx, "listteamemojis"):
-            return
-
-        conn = sqlite3.connect(DB_PATH)
-        rows = conn.execute(
-            "SELECT team_name, emoji FROM betting_team_emojis "
-            "ORDER BY team_name COLLATE NOCASE"
-        ).fetchall()
-        conn.close()
-
-        if not rows:
-            await ctx.reply("❌ No team emojis have been saved yet.", mention_author=False)
-            return
-
-        message = "# <:emoji_60:1562481891037290637> `SAVED TEAM EMOJIS`\n\n"
-
-        for team_name, emoji in rows:
-            line = f"{emoji} **{discord.utils.escape_markdown(team_name)}**\n"
-            if len(message) + len(line) > 1900:
-                await ctx.send(message, allowed_mentions=discord.AllowedMentions.none())
-                message = ""
-            message += line
-
-        if message.strip():
-            await ctx.send(message, allowed_mentions=discord.AllowedMentions.none())
-
-    @commands.command(name="teamemoji")
-    @commands.guild_only()
-    async def teamemoji(self, ctx, *, team_query=None):
-        if not await self._allowed(ctx, "teamemoji"):
-            return
-
-        result = self._find_team(team_query)
-
-        if result["status"] == "not_found":
-            await ctx.reply("❌ No matching saved team was found.", mention_author=False)
-            return
-
-        if result["status"] == "multiple":
-            await ctx.reply(
-                "⚠️ Multiple teams found. Please be more specific:\n"
-                + "\n".join(f"• **{discord.utils.escape_markdown(x)}**" for x in result["matches"][:15]),
-                mention_author=False,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-            return
-
-        await ctx.reply(
-            f"{result['emoji']} **{discord.utils.escape_markdown(result['team_name'])}**",
-            mention_author=False,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
 
     @commands.command(name="betting")
     @commands.guild_only()
@@ -512,12 +343,12 @@ class Betting(commands.Cog):
 
             team1_query, odds1, team2_query, odds2 = parts
 
-            team1 = self._find_team(team1_query)
+            team1 = self._find_team(ctx.guild.id, team1_query)
             if team1["status"] != "found":
                 await self._send_team_error(ctx, index, team1_query, team1)
                 return
 
-            team2 = self._find_team(team2_query)
+            team2 = self._find_team(ctx.guild.id, team2_query)
             if team2["status"] != "found":
                 await self._send_team_error(ctx, index, team2_query, team2)
                 return
@@ -534,8 +365,7 @@ class Betting(commands.Cog):
         for number, (team1, odds1, team2, odds2) in enumerate(matches, start=1):
             output += (
                 f"\n"
-                f"### {number}. {team1['emoji']} {team1['team_name'].upper()} {team1['emoji']} "
-                f"{VS_EMOJI} {team2['emoji']} {team2['team_name'].upper()} {team2['emoji']}\n\n"
+                f"### {number}. {team1['team_name'].upper()} {VS_EMOJI} {team2['team_name'].upper()}\n\n"
                 f"{ARROW_EMOJI}  __{team1['team_name']}__ — **__`{odds1}x`__**\n"
                 f"{ARROW_EMOJI}  __{team2['team_name']}__ — **__`{odds2}x`__**\n"
             )
@@ -557,7 +387,7 @@ class Betting(commands.Cog):
         )
 
 
-    # ------------------------------------------------------------------ odds simulator: storage
+    # ------------------------------------------------------------------ odds: storage
     @contextlib.contextmanager
     def _db(self):
         """A connection that commits when the block ends cleanly, rolls back on an error, and always closes."""
@@ -631,33 +461,9 @@ class Betting(commands.Cog):
         conn.execute("CREATE INDEX IF NOT EXISTS idx_odds_bets_match ON odds_bets(match_id, status)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_odds_bets_user ON odds_bets(guild_id, user_id, id)")
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS bet_accounts (
-                guild_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
-                points INTEGER NOT NULL,
-                created_at REAL NOT NULL,
-                PRIMARY KEY (guild_id, user_id)
-            )
-        """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS bet_ledger (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
-                delta INTEGER NOT NULL,
-                balance INTEGER NOT NULL,
-                reason TEXT NOT NULL,
-                bet_id INTEGER,
-                created_at REAL NOT NULL
-            )
-        """)
-        conn.execute("""
             CREATE TABLE IF NOT EXISTS bet_config (
                 guild_id INTEGER PRIMARY KEY,
-                channel_id INTEGER,
-                start_points INTEGER NOT NULL DEFAULT 1000,
-                min_bet INTEGER NOT NULL DEFAULT 10,
-                max_bet INTEGER NOT NULL DEFAULT 500
+                channel_id INTEGER
             )
         """)
         conn.execute("""
@@ -696,10 +502,6 @@ class Betting(commands.Cog):
         text = str(text or "").strip().lstrip("#")
         return int(text) if text.isdigit() and len(text) < 12 else None
 
-    def _emoji(self, conn, team):
-        row = conn.execute("SELECT emoji FROM betting_team_emojis WHERE team_name=?", (team,)).fetchone()
-        return (row["emoji"] + " ") if row else ""
-
     @staticmethod
     def _pick_team(row, text):
         """Which of the match's two teams a staff member or player means (name, prefix, part of a name, A or B)."""
@@ -717,7 +519,7 @@ class Betting(commands.Cog):
                 return hits[0]
         return None
 
-    # ------------------------------------------------------------------ odds simulator: embeds
+    # ------------------------------------------------------------------ odds: embeds
     def _match_embed(self, conn, row, title=None, note=None):
         min_odds, margin = self._config(conn, row["guild_id"])
         settled = row["status"] == "settled"
@@ -730,37 +532,35 @@ class Betting(commands.Cog):
         share_a, share_b = pool_shares(pool_a, pool_b)
         colour = {"open": 0x2ECC71, "closed": 0xE67E22, "settled": 0x3498DB}.get(row["status"], 0x95A5A6)
         embed = discord.Embed(
-            title=(title or "") + f"{BRAND} • TEST MATCH #{row['id']}",
-            description=(f"{self._emoji(conn, row['team_a'])}**{row['team_a']}**  {VS_EMOJI}  "
-                         f"{self._emoji(conn, row['team_b'])}**{row['team_b']}**\n"
-                         f"{STATUS_ICON.get(row['status'], '')} **{row['status'].upper()}**  •  🧪 **SIMULATED**"
+            title=(title or "") + f"{BRAND} • MATCH #{row['id']}",
+            description=(f"**{row['team_a']}**  {VS_EMOJI}  **{row['team_b']}**\n"
+                         f"{STATUS_ICON.get(row['status'], '')} **{row['status'].upper()}**"
                          + (("\n" + note) if note else "")),
             color=colour)
         for team, pool, odds, share in ((row["team_a"], pool_a, odds_a, share_a), (row["team_b"], pool_b, odds_b, share_b)):
             mark = "  🏆" if settled and row["winner"] == team else ""
             embed.add_field(
-                name=f"{self._emoji(conn, team)}{team}{mark}",
-                value=f"Odds **{fmt_odds(odds)}**\nPool **{pool:,}**\nShare **{share:.1f}%**",
+                name=f"{team}{mark}",
+                value=f"Odds **{fmt_odds(odds)}**\nPool **{hcg(pool)}**\nShare **{share:.1f}%**",
                 inline=True)
         embed.add_field(
             name="Market",
             value=(f"Combined **{fmt_odds(odds_a + odds_b)}**  •  Margin **{margin:.2f}x**  •  "
-                   f"Minimum **{fmt_odds(min_odds)}**\nPool total **{pool_a + pool_b:,}** (staff seed + accepted bets)"),
+                   f"Minimum **{fmt_odds(min_odds)}**\nPool total **{hcg(pool_a + pool_b)}**"),
             inline=False)
-        bets = conn.execute("SELECT COUNT(*) AS n, COALESCE(SUM(stake),0) AS pts FROM odds_bets WHERE match_id=? "
+        bets = conn.execute("SELECT COUNT(*) AS n, COALESCE(SUM(stake),0) AS total FROM odds_bets WHERE match_id=? "
                             "AND status IN ('accepted','won','lost')", (row["id"],)).fetchone()
         waiting = conn.execute("SELECT COUNT(*) AS n FROM odds_bets WHERE match_id=? AND status='pending'", (row["id"],)).fetchone()["n"]
         if bets["n"] or waiting:
             embed.add_field(name="Bets", inline=False, value=(
-                f"**{bets['n']}** accepted • **{pts(bets['pts'])}** staked" + (f" • **{waiting}** waiting for staff" if waiting else "")))
+                f"**{bets['n']}** accepted • **{hcg(bets['total'])}** staked" + (f" • **{waiting}** waiting for staff" if waiting else "")))
         if settled:
             embed.add_field(
                 name="Result",
                 value=(f"Official winner: **{row['winner']}**\nOdds just before settlement: "
                        f"**{row['team_a']} {fmt_odds(odds_a)}** • **{row['team_b']} {fmt_odds(odds_b)}**\n"
-                       + ("Bet results are below; payouts were credited as bot points." if bets["n"] else "No bets were placed on this match.")),
+                       + ("Bet results are below." if bets["n"] else "No bets were placed on this match.")),
                 inline=False)
-        embed.set_footer(text=SIM_WARNING)
         return embed
 
     async def _reply_embed(self, ctx, embed):
@@ -774,14 +574,14 @@ class Betting(commands.Cog):
             return None
         row = self._fetch(conn, ctx.guild.id, match_id)
         if row is None:
-            await ctx.reply(f"Test match **#{match_id}** was not found in this server.", mention_author=False)
+            await ctx.reply(f"Match **#{match_id}** was not found in this server.", mention_author=False)
         return row
 
-    # ------------------------------------------------------------------ odds simulator: staff commands
+    # ------------------------------------------------------------------ odds: staff commands
     @commands.command(name="oddscreate", aliases=["oddsnew"])
     @commands.guild_only()
     async def oddscreate(self, ctx, *, teams=None):
-        """Create a test match: +oddscreate Team A | Team B"""
+        """Create a match: +oddscreate Team A | Team B"""
         if not await self._allowed(ctx, "oddscreate"):
             return
         parts = [x.strip() for x in (teams or "").split("|")]
@@ -789,7 +589,7 @@ class Betting(commands.Cog):
             return await ctx.reply("Usage: +oddscreate Team A | Team B", mention_author=False)
         names = []
         for query in parts:
-            result = self._find_team(query)
+            result = self._find_team(ctx.guild.id, query)
             if result["status"] != "found":
                 return await self._send_team_error(ctx, 1, query, result)
             names.append(result["team_name"])
@@ -802,7 +602,7 @@ class Betting(commands.Cog):
                 (ctx.guild.id, names[0], names[1], ctx.author.id))
             row = self._fetch(conn, ctx.guild.id, cur.lastrowid)
             self._snapshot(conn, row, "CREATED", ctx.author.id)
-            embed = self._match_embed(conn, row, title="🆕 ", note="Staff: `+oddstest " + str(row["id"]) + " 100000 | 100000` to try pools.")
+            embed = self._match_embed(conn, row, title="🆕 ", note="Staff: set starting pools with `+oddstest " + str(row["id"]) + " 5m | 5m`.")
         await self._reply_embed(ctx, embed)
 
     @commands.command(name="oddstest")
@@ -821,7 +621,7 @@ class Betting(commands.Cog):
             if row is None:
                 return
             if row["status"] != "open":
-                return await ctx.reply(f"Test match #{row['id']} is **{row['status'].upper()}**. "
+                return await ctx.reply(f"Match #{row['id']} is **{row['status'].upper()}**. "
                                        "Reopen it with `+oddsreopen` to change pools.", mention_author=False)
             before = self._odds_for(conn, row)
             before_share = pool_shares(*self._live_pools(conn, row))
@@ -832,36 +632,39 @@ class Betting(commands.Cog):
             after = self._odds_for(conn, row)
             share = pool_shares(*self._live_pools(conn, row))
             embed = self._match_embed(conn, row, title="🔁 ")
-            embed.insert_field_at(0, name="Previous → updated odds (SIMULATED)", inline=False, value=(
+            embed.insert_field_at(0, name="Previous → updated odds", inline=False, value=(
                 f"**{row['team_a']}**: {fmt_odds(before[0])} → **{fmt_odds(after[0])}**\n"
                 f"**{row['team_b']}**: {fmt_odds(before[1])} → **{fmt_odds(after[1])}**"))
-            embed.insert_field_at(1, name="Pool distribution (SIMULATED)", inline=False, value=(
+            embed.insert_field_at(1, name="Pool distribution", inline=False, value=(
                 f"{row['team_a']} **{share[0]:.1f}%** (was {before_share[0]:.1f}%)  •  "
                 f"{row['team_b']} **{share[1]:.1f}%** (was {before_share[1]:.1f}%)"))
+            match_id = row["id"]
         await self._reply_embed(ctx, embed)
+        await self._refresh_pending_cards(ctx.guild, match_id)
 
     @commands.command(name="oddsclose")
     @commands.guild_only()
     async def oddsclose(self, ctx, match_id=None):
-        """Close a test match (no more pool changes or test picks)."""
+        """Close a match (no more bets, pool changes or picks)."""
         await self._set_state(ctx, match_id, "oddsclose", "closed")
 
     @commands.command(name="oddsreopen", aliases=["oddsopen"])
     @commands.guild_only()
     async def oddsreopen(self, ctx, match_id=None):
-        """Reopen a closed, voided or settled match (winnings from a settled one are taken back)."""
+        """Reopen a closed, voided or settled match (a settled result is undone)."""
         await self._set_state(ctx, match_id, "oddsreopen", "open")
 
     async def _set_state(self, ctx, match_id, command, target):
         if not await self._allowed(ctx, command):
             return
         usage = "+" + command + " <match#>"
+        take_back = {}
         with self._db() as conn:
             row = await self._need_match(ctx, conn, match_id, usage)
             if row is None:
                 return
             if row["status"] == target:
-                return await ctx.reply(f"Test match #{row['id']} is already **{target.upper()}**.", mention_author=False)
+                return await ctx.reply(f"Match #{row['id']} is already **{target.upper()}**.", mention_author=False)
             if target == "closed" and row["status"] in ("settled", "void"):
                 return await ctx.reply(f"A {row['status']} match cannot be closed. Reopen it first if that was a mistake.",
                                        mention_author=False)
@@ -871,7 +674,7 @@ class Betting(commands.Cog):
                 event = "CLOSED"
             else:
                 if row["status"] == "settled":
-                    self._reverse_settlement(conn, row)
+                    take_back = self._reverse_settlement(conn, row)
                 conn.execute("UPDATE odds_sim_matches SET status='open', winner=NULL, settled_at=NULL, closed_at=NULL, "
                              "final_pool_a=NULL, final_pool_b=NULL, final_odds_a=NULL, final_odds_b=NULL, "
                              "updated_at=strftime('%s','now') WHERE guild_id=? AND id=?", (ctx.guild.id, row["id"]))
@@ -880,11 +683,14 @@ class Betting(commands.Cog):
             self._snapshot(conn, row, event, ctx.author.id)
             embed = self._match_embed(conn, row, title="🔒 " if target == "closed" else "🔓 ")
         await self._reply_embed(ctx, embed)
+        if take_back:
+            await self._send_lines(ctx, "⚠️ Result undone. If these winnings were already paid, collect them back:",
+                                   [f"<@{u}> **{hcg(n)}**" for u, n in take_back.items()])
 
     @commands.command(name="oddsresult", aliases=["oddssettle", "setwinner"])
     @commands.guild_only()
     async def oddsresult(self, ctx, match_id=None, *, winner=None):
-        """Settle a test match with the official winner: +oddsresult <match#> <team>"""
+        """Settle a match with the official winner: +setwinner <match#> <team>"""
         if not await self._allowed(ctx, "oddsresult"):
             return
         usage = "+oddsresult <match#> <winning team>"
@@ -893,7 +699,7 @@ class Betting(commands.Cog):
             if row is None:
                 return
             if row["status"] == "settled":
-                return await ctx.reply(f"Test match #{row['id']} is already settled (winner: **{row['winner']}**). "
+                return await ctx.reply(f"Match #{row['id']} is already settled (winner: **{row['winner']}**). "
                                        "Use `+oddsreopen` first to change it.", mention_author=False)
             chosen = self._pick_team(row, winner)
             if chosen is None:
@@ -911,11 +717,12 @@ class Betting(commands.Cog):
             picks = conn.execute("SELECT COUNT(*) AS n, COALESCE(SUM(team=?),0) AS ok FROM odds_sim_picks WHERE match_id=?",
                                  (chosen, row["id"])).fetchone()
             embed = self._match_embed(conn, row, title="🏁 ")
-            embed.add_field(name="Test predictions", inline=False,
-                            value=f"**{int(picks['ok'])}** of **{int(picks['n'])}** free test picks were correct (no rewards).")
+            if picks["n"]:
+                embed.add_field(name="Predictions", inline=False,
+                                value=f"**{int(picks['ok'])}** of **{int(picks['n'])}** picks were correct.")
             summary = self._bets_summary(conn, row)
             has_bets = bool(conn.execute("SELECT 1 FROM odds_bets WHERE match_id=? LIMIT 1", (row["id"],)).fetchone())
-            bet_channel = self._bet_config(conn, ctx.guild.id)["channel_id"]
+            bet_channel = self._bet_channel_id(conn, ctx.guild.id)
         await self._reply_embed(ctx, embed)
         if has_bets:
             await self._reply_embed(ctx, summary)
@@ -930,20 +737,19 @@ class Betting(commands.Cog):
     @commands.command(name="oddsdelete")
     @commands.guild_only()
     async def oddsdelete(self, ctx, match_id=None):
-        """Delete a test match (it disappears from every list; the rows stay in the database)."""
+        """Delete a match (it disappears from every list; the rows stay in the database)."""
         if not await self._allowed(ctx, "oddsdelete"):
             return
         with self._db() as conn:
             row = await self._need_match(ctx, conn, match_id, "+oddsdelete <match#>")
             if row is None:
                 return
-            refunded = self._refund_match(conn, row, "match deleted")
+            to_return, cancelled = self._refund_match(conn, row)
             self._snapshot(conn, row, "DELETED", ctx.author.id)
             conn.execute("UPDATE odds_sim_matches SET deleted_at=strftime('%s','now') WHERE guild_id=? AND id=?",
                          (ctx.guild.id, row["id"]))
-        extra = f" {refunded} unsettled bet(s) were refunded." if refunded else ""
-        await ctx.reply(f"🗑️ Deleted match **#{row['id']}** ({row['team_a']} vs {row['team_b']}).{extra}", mention_author=False,
-                        allowed_mentions=discord.AllowedMentions.none())
+        await self._send_refunds(ctx, f"🗑️ Deleted match **#{row['id']}** ({row['team_a']} vs {row['team_b']}).",
+                                 to_return, cancelled)
 
     @commands.command(name="oddsconfig", aliases=["oddsettings"])
     @commands.guild_only()
@@ -975,23 +781,22 @@ class Betting(commands.Cog):
                 return await ctx.reply("Usage: +oddsconfig min 1.5  /  +oddsconfig margin 0.25  /  +oddsconfig reset",
                                        mention_author=False)
         embed = discord.Embed(title=f"{BRAND} • ODDS ENGINE", color=0x9B59B6, description=(
-            f"Minimum displayed odds **{fmt_odds(min_odds)}**\nSimulated margin **{margin:.2f}x**\n"
+            f"Minimum displayed odds **{fmt_odds(min_odds)}**\nMargin **{margin:.2f}x**\n"
             f"Combined odds target **{fmt_odds(combined_for(margin))}**  (= {FAIR_COMBINED:.2f} − margin)\n"
             f"Each side stays between **{fmt_odds(min_odds)}** and **{fmt_odds(combined_for(margin) - min_odds)}**."))
-        embed.set_footer(text=SIM_WARNING)
         await self._reply_embed(ctx, embed)
 
-    # ------------------------------------------------------------------ odds simulator: everyone
+    # ------------------------------------------------------------------ odds: everyone
     @commands.command(name="oddsview", aliases=["oddsmatch"])
     @commands.guild_only()
     async def oddsview(self, ctx, match_id=None):
-        """Show a test match (the latest one when no number is given)."""
+        """Show a match (the latest one when no number is given)."""
         with self._db() as conn:
             if match_id is None:
                 row = conn.execute("SELECT * FROM odds_sim_matches WHERE guild_id=? AND deleted_at IS NULL "
                                    "ORDER BY id DESC LIMIT 1", (ctx.guild.id,)).fetchone()
                 if row is None:
-                    return await ctx.reply("No test matches yet. Staff can create one with `+oddscreate`.", mention_author=False)
+                    return await ctx.reply("No matches yet. Staff can create one with `+oddscreate`.", mention_author=False)
             else:
                 row = await self._need_match(ctx, conn, match_id, "+oddsview [match#]")
                 if row is None:
@@ -1002,7 +807,7 @@ class Betting(commands.Cog):
     @commands.command(name="oddslist", aliases=["oddsmatches"])
     @commands.guild_only()
     async def oddslist(self, ctx, status=None):
-        """List test matches: +oddslist [open|closed|settled]"""
+        """List matches: +oddslist [open|closed|settled]"""
         status = (status or "").casefold()
         if status and status not in ("open", "closed", "settled"):
             return await ctx.reply("Usage: +oddslist [open|closed|settled]", mention_author=False)
@@ -1020,28 +825,26 @@ class Betting(commands.Cog):
                 tail = f" • 🏆 {row['winner']}" if row["status"] == "settled" else ""
                 lines.append(f"{STATUS_ICON.get(row['status'], '')} **#{row['id']}** {row['team_a']} vs {row['team_b']} • "
                              f"{fmt_odds(odds_a)} / {fmt_odds(odds_b)}{tail}")
-        embed = discord.Embed(title=f"{BRAND} • TEST MATCHES", color=0x9B59B6,
-                              description="\n".join(lines) or "No test matches found.")
-        embed.set_footer(text=SIM_WARNING)
+        embed = discord.Embed(title=f"{BRAND} • MATCHES", color=0x9B59B6,
+                              description="\n".join(lines) or "No matches found.")
         await self._reply_embed(ctx, embed)
 
     @commands.command(name="oddshistory", aliases=["oddsgraph", "oddsmoves"])
     @commands.guild_only()
     async def oddshistory(self, ctx, match_id=None):
-        """Odds movement for one test match: table of snapshots and a small graph."""
+        """Odds movement for one match: table of snapshots and a small graph."""
         with self._db() as conn:
             row = await self._need_match(ctx, conn, match_id, "+oddshistory <match#>")
             if row is None:
                 return
             snaps = conn.execute("SELECT * FROM odds_sim_snapshots WHERE match_id=? ORDER BY id", (row["id"],)).fetchall()
-            emoji_a, emoji_b = self._emoji(conn, row["team_a"]), self._emoji(conn, row["team_b"])
         lines = ["#  EVENT     POOL A      POOL B     ODDS A  ODDS B  A%"]
         for i, s in enumerate(snaps[-14:], start=max(1, len(snaps) - 13)):
             share = pool_shares(s["pool_a"], s["pool_b"])[0]
             lines.append(f"{i:<2} {s['event']:<9} {s['pool_a']:>10,} {s['pool_b']:>11,}  {s['odds_a']:>5.2f}x  {s['odds_b']:>5.2f}x {share:>4.0f}")
         embed = discord.Embed(title=f"{BRAND} • ODDS HISTORY • MATCH #{row['id']}", color=0x3498DB,
-                              description=f"{emoji_a}**{row['team_a']}** vs {emoji_b}**{row['team_b']}**  •  "
-                                          f"{STATUS_ICON.get(row['status'], '')} {row['status'].upper()} • 🧪 SIMULATED")
+                              description=f"**{row['team_a']}** vs **{row['team_b']}**  •  "
+                                          f"{STATUS_ICON.get(row['status'], '')} {row['status'].upper()}")
         embed.add_field(name="Snapshots", value="```\n" + "\n".join(lines)[:950] + "\n```", inline=False)
         if len(snaps) >= 2:
             a_series = [s["odds_a"] for s in snaps[-24:]]
@@ -1049,20 +852,20 @@ class Betting(commands.Cog):
             embed.add_field(name="Odds movement", inline=False, value=(
                 f"{row['team_a']}: `{spark(a_series)}` {fmt_odds(a_series[0])} → **{fmt_odds(a_series[-1])}**\n"
                 f"{row['team_b']}: `{spark(b_series)}` {fmt_odds(b_series[0])} → **{fmt_odds(b_series[-1])}**"))
-        embed.set_footer(text=f"{len(snaps)} snapshots stored • {SIM_WARNING}")
+        embed.set_footer(text=f"{len(snaps)} snapshots stored")
         await self._reply_embed(ctx, embed)
 
     @commands.command(name="oddsstats", aliases=["oddsstatistics"])
     @commands.guild_only()
     async def oddsstats(self, ctx):
-        """Overall simulator statistics for this server."""
+        """Overall odds statistics for this server."""
         with self._db() as conn:
             gid = ctx.guild.id
             counts = {r["status"]: r["n"] for r in conn.execute(
                 "SELECT status, COUNT(*) AS n FROM odds_sim_matches WHERE guild_id=? AND deleted_at IS NULL GROUP BY status", (gid,))}
             total = sum(counts.values())
             if not total:
-                return await ctx.reply("No test matches yet. Staff can create one with `+oddscreate`.", mention_author=False)
+                return await ctx.reply("No matches yet. Staff can create one with `+oddscreate`.", mention_author=False)
             snaps = conn.execute("SELECT COUNT(*) AS n FROM odds_sim_snapshots s JOIN odds_sim_matches m ON m.id=s.match_id "
                                  "WHERE m.guild_id=? AND m.deleted_at IS NULL", (gid,)).fetchone()["n"]
             picks = conn.execute("SELECT COUNT(*) AS n, COUNT(DISTINCT p.user_id) AS u FROM odds_sim_picks p JOIN odds_sim_matches m "
@@ -1082,33 +885,32 @@ class Betting(commands.Cog):
                                  "AND match_id IN (SELECT id FROM odds_sim_matches WHERE guild_id=? AND deleted_at IS NULL) "
                                  "GROUP BY match_id ORDER BY swing DESC LIMIT 1", (gid, gid)).fetchone()
             min_odds, margin = self._config(conn, gid)
-        embed = discord.Embed(title=f"{BRAND} • SIMULATOR STATISTICS", color=0x9B59B6)
+        embed = discord.Embed(title=f"{BRAND} • ODDS STATISTICS", color=0x9B59B6)
         embed.add_field(name="Matches", inline=True, value=(
             f"Total **{total}**\n🟢 Open **{counts.get('open', 0)}**\n🟠 Closed **{counts.get('closed', 0)}**\n"
             f"🔵 Settled **{counts.get('settled', 0)}**"))
         embed.add_field(name="Activity", inline=True, value=(
-            f"Odds snapshots **{snaps:,}**\nTest picks **{picks['n']:,}**\nParticipants **{picks['u']:,}**"))
+            f"Odds snapshots **{snaps:,}**\nPicks **{picks['n']:,}**\nParticipants **{picks['u']:,}**"))
         embed.add_field(name="Settled results", inline=True, value=(
             f"Favourite won **{favourites}**\nUpset (underdog won) **{upsets}**"))
-        embed.add_field(name="Hypothetical pools", inline=False, value=(
+        embed.add_field(name="Staff starting pools (HCG)", inline=False, value=(
             f"Average combined pool **{(pools['avg'] or 0):,.0f}**  •  Largest **{(pools['big'] or 0):,}**"
             + (f"\nBiggest odds swing: match **#{moved['match_id']}** ({moved['swing']:.2f}x on one side)" if moved and moved['swing'] else "")))
         embed.add_field(name="Engine", inline=False, value=(
             f"Minimum **{fmt_odds(min_odds)}** • margin **{margin:.2f}x** • combined **{fmt_odds(combined_for(margin))}**"))
-        embed.set_footer(text=SIM_WARNING)
         await self._reply_embed(ctx, embed)
 
     @commands.command(name="oddspick", aliases=["oddsguess"])
     @commands.guild_only()
     async def oddspick(self, ctx, match_id=None, *, team=None):
-        """Make a free test prediction: +oddspick <match#> <team> (no stake, no reward)."""
+        """Predict a winner: +oddspick <match#> <team>"""
         usage = "+oddspick <match#> <team>"
         with self._db() as conn:
             row = await self._need_match(ctx, conn, match_id, usage)
             if row is None:
                 return
             if row["status"] != "open":
-                return await ctx.reply(f"Test match #{row['id']} is **{row['status'].upper()}**, so picks are locked.", mention_author=False)
+                return await ctx.reply(f"Match #{row['id']} is **{row['status'].upper()}**, so picks are locked.", mention_author=False)
             chosen = self._pick_team(row, team)
             if chosen is None:
                 return await ctx.reply(f"Pick **{row['team_a']}** or **{row['team_b']}**.\nUsage: " + usage, mention_author=False)
@@ -1117,29 +919,26 @@ class Betting(commands.Cog):
                          (row["id"], ctx.guild.id, ctx.author.id, chosen))
             odds = self._odds_for(conn, row)
             odds_text = fmt_odds(odds[0] if chosen == row["team_a"] else odds[1])
-            emoji = self._emoji(conn, chosen)
-        await ctx.reply(f"🧪 Test pick saved for match **#{row['id']}**: {emoji}**{chosen}** (simulated odds {odds_text}). "
-                        "No stake, currency or reward is involved; picks only feed the accuracy board.",
+        await ctx.reply(f"✅ Pick saved for match **#{row['id']}**: **{chosen}** (odds {odds_text}).",
                         mention_author=False, allowed_mentions=discord.AllowedMentions.none())
 
     @commands.command(name="oddsboard", aliases=["oddsleaderboard", "oddslb"])
     @commands.guild_only()
     async def oddsboard(self, ctx):
-        """Test leaderboard by prediction accuracy (settled matches only, no rewards)."""
+        """Prediction accuracy leaderboard (settled matches only)."""
         with self._db() as conn:
             rows = conn.execute(
                 "SELECT p.user_id AS uid, COUNT(*) AS total, SUM(p.team = m.winner) AS correct "
                 "FROM odds_sim_picks p JOIN odds_sim_matches m ON m.id = p.match_id "
                 "WHERE m.guild_id=? AND m.status='settled' AND m.deleted_at IS NULL GROUP BY p.user_id", (ctx.guild.id,)).fetchall()
         if not rows:
-            return await ctx.reply("No settled test matches with picks yet. Use `+oddspick <match#> <team>` on an open one.",
+            return await ctx.reply("No settled matches with picks yet. Use `+oddspick <match#> <team>` on an open one.",
                                    mention_author=False)
         ranked = sorted(rows, key=lambda r: (-(r["correct"] / r["total"]), -r["correct"], -r["total"], r["uid"]))[:10]
         medals = ["🥇", "🥈", "🥉"]
         lines = [f"{medals[i] if i < 3 else f'`{i + 1}.`'} <@{r['uid']}> — **{r['correct']}/{r['total']}** correct "
                  f"(**{r['correct'] / r['total'] * 100:.0f}%**)" for i, r in enumerate(ranked)]
-        embed = discord.Embed(title=f"{BRAND} • PREDICTION ACCURACY (TEST)", description="\n".join(lines), color=0xF1C40F)
-        embed.set_footer(text="Accuracy only • " + SIM_WARNING)
+        embed = discord.Embed(title=f"{BRAND} • PREDICTION ACCURACY", description="\n".join(lines), color=0xF1C40F)
         await self._reply_embed(ctx, embed)
 
     @commands.command(name="oddshelp", aliases=["oddsguide"])
@@ -1147,53 +946,22 @@ class Betting(commands.Cog):
     async def oddshelp(self, ctx):
         """All odds and betting commands."""
         embed = discord.Embed(title=f"{BRAND} • ODDS & BETTING GUIDE", color=0x9B59B6, description=(
-            "Everything uses **bot points** only: no real money, currency or cash-out.\n\n"
-            "**Betting (everyone)**\n`+bet` pick a match, a team and an amount; staff accept or decline it\n"
-            "`+mybets [@user]` • `+betbalance [@user]` • `+matchbets #` who bet what, and who won or lost • `+betboard`\n\n"
-            "**Matches (everyone)**\n`+oddsview [#]` • `+oddslist [status]` • `+oddshistory #` • `+oddsstats`\n"
-            "`+oddspick # <team>` free prediction • `+oddsboard` accuracy board\n\n"
-            "**Staff**\n`+setbetchannel #channel` • `+betconfig [start|min|max]` • `+betgive @user ±points` • `+betpending`\n"
+            f"**Betting** ({hcg(MIN_BET)} to {hcg(MAX_BET)} per match)\n"
+            "`+bet` pick a match, a team and an amount; staff accept or decline it\n"
+            "`+mybets [@user]` • `+matchbets #` • `+betboard`\n\n"
+            "**Matches**\n`+oddsview [#]` • `+oddslist [status]` • `+oddshistory #` • `+oddsstats`\n"
+            "`+oddspick # <team>` • `+oddsboard`\n\n"
+            "**Staff**\n`+setbetchannel #channel` • `+betpending`\n"
             "`+oddscreate A | B` • `+oddstest # <seedA> | <seedB>` • `+oddsclose #` • `+oddsreopen #`\n"
-            "`+setwinner # <team>` (also `+oddsresult`) • `+oddsvoid #` • `+oddsdelete #` • `+oddsconfig`\n"
+            "`+setwinner # <team>` • `+oddsvoid #` • `+oddsdelete #` • `+oddsconfig`\n"
             f"Accept/Decline buttons need the `{STAFF_COMMAND}` permission.\n\n"
             f"Combined odds stay at **{fmt_odds(combined_for(DEFAULT_MARGIN))}**; no side shows below **{fmt_odds(DEFAULT_MIN_ODDS)}**."))
-        embed.set_footer(text=POINTS_NOTE)
         await self._reply_embed(ctx, embed)
 
-    # ------------------------------------------------------------------ bets: points, settings, ledger
-    def _bet_config(self, conn, guild_id):
-        row = conn.execute("SELECT channel_id, start_points, min_bet, max_bet FROM bet_config WHERE guild_id=?",
-                           (int(guild_id),)).fetchone()
-        if row:
-            return {"channel_id": row["channel_id"], "start": int(row["start_points"]),
-                    "min": int(row["min_bet"]), "max": int(row["max_bet"])}
-        return {"channel_id": None, "start": DEFAULT_START_POINTS, "min": DEFAULT_MIN_BET, "max": DEFAULT_MAX_BET}
-
-    def _save_bet_config(self, conn, guild_id, cfg):
-        conn.execute(
-            "INSERT INTO bet_config(guild_id,channel_id,start_points,min_bet,max_bet) VALUES(?,?,?,?,?) "
-            "ON CONFLICT(guild_id) DO UPDATE SET channel_id=excluded.channel_id, start_points=excluded.start_points, "
-            "min_bet=excluded.min_bet, max_bet=excluded.max_bet",
-            (int(guild_id), cfg["channel_id"], cfg["start"], cfg["min"], cfg["max"]))
-
-    def _balance(self, conn, guild_id, user_id):
-        cfg = self._bet_config(conn, guild_id)
-        conn.execute("INSERT OR IGNORE INTO bet_accounts(guild_id,user_id,points,created_at) VALUES(?,?,?,strftime('%s','now'))",
-                     (int(guild_id), int(user_id), cfg["start"]))
-        return int(conn.execute("SELECT points FROM bet_accounts WHERE guild_id=? AND user_id=?",
-                                (int(guild_id), int(user_id))).fetchone()["points"])
-
-    def _adjust(self, conn, guild_id, user_id, delta, reason, bet_id=None):
-        """Move points and write the ledger line. Returns the new balance."""
-        self._balance(conn, guild_id, user_id)
-        conn.execute("UPDATE bet_accounts SET points = points + ? WHERE guild_id=? AND user_id=?",
-                     (int(delta), int(guild_id), int(user_id)))
-        balance = int(conn.execute("SELECT points FROM bet_accounts WHERE guild_id=? AND user_id=?",
-                                   (int(guild_id), int(user_id))).fetchone()["points"])
-        conn.execute("INSERT INTO bet_ledger(guild_id,user_id,delta,balance,reason,bet_id,created_at) "
-                     "VALUES(?,?,?,?,?,?,strftime('%s','now'))",
-                     (int(guild_id), int(user_id), int(delta), balance, reason, bet_id))
-        return balance
+    # ------------------------------------------------------------------ bets: settings and limits
+    def _bet_channel_id(self, conn, guild_id):
+        row = conn.execute("SELECT channel_id FROM bet_config WHERE guild_id=?", (int(guild_id),)).fetchone()
+        return row["channel_id"] if row else None
 
     def _live_pools(self, conn, row):
         """Staff seed pools plus every accepted bet: the totals the odds are made from."""
@@ -1211,91 +979,93 @@ class Betting(commands.Cog):
         return int(conn.execute("SELECT COALESCE(SUM(stake),0) AS n FROM odds_bets WHERE match_id=? AND user_id=? "
                                 "AND status IN ('pending','accepted')", (match_id, int(user_id))).fetchone()["n"])
 
-    def _check_stake(self, conn, row, user_id, stake, cfg):
+    def _check_stake(self, conn, row, user_id, stake):
         """An error message, or None when this stake is allowed."""
         if row["status"] != "open":
             return f"Match #{row['id']} is **{row['status'].upper()}**, so betting is closed."
         if stake is None or stake <= 0:
-            return "Enter a whole number of points, for example `200`."
-        if stake < cfg["min"]:
-            return f"The minimum bet is **{pts(cfg['min'])}**."
+            return "Enter an amount in HCG, for example `100k`, `500,000` or `1m`."
+        if stake < MIN_BET:
+            return f"The minimum bet is **{hcg(MIN_BET)}**."
         already = self._bet_total_on_match(conn, row["id"], user_id)
-        if already + stake > cfg["max"]:
-            left = max(0, cfg["max"] - already)
-            return f"The limit is **{pts(cfg['max'])}** per match (you have {pts(already)} on this one). You can add up to **{pts(left)}**."
-        balance = self._balance(conn, row["guild_id"], user_id)
-        if stake > balance:
-            return f"You only have **{pts(balance)}**."
+        if already + stake > MAX_BET:
+            left = max(0, MAX_BET - already)
+            more = f"You can add up to **{hcg(left)}**." if left >= MIN_BET else "You can't add another bet on this match."
+            return f"The maximum is **{hcg(MAX_BET)}** per match (you have {hcg(already)} on this one). {more}"
         return None
 
     # ------------------------------------------------------------------ bets: embeds
-    def _bet_match_embed(self, conn, row, user_id):
+    def _bet_match_embed(self, conn, row):
         embed = self._match_embed(conn, row, title="🎟️ ")
-        cfg = self._bet_config(conn, row["guild_id"])
-        balance = self._balance(conn, row["guild_id"], user_id)
         embed.add_field(name="Your bet", inline=False, value=(
-            f"Balance **{pts(balance)}**  •  Bet size **{pts(cfg['min'])}** to **{pts(cfg['max'])}** per match\n"
-            "Odds move as staff accept bets. Your payout uses the odds locked when staff **accept** your bet."))
-        embed.set_footer(text=POINTS_NOTE)
+            f"**{hcg(MIN_BET)}** to **{hcg(MAX_BET)}** per match\n"
+            "Your odds are locked when staff **accept** your bet."))
         return embed
 
     def _staff_embed(self, conn, bet, row):
         user_mention = "<@" + str(bet["user_id"]) + ">"
-        colour = {"pending": 0xF1C40F, "accepted": 0x2ECC71, "declined": 0xE74C3C, "won": 0x3498DB, "lost": 0x95A5A6,
-                  "refunded": 0x95A5A6}.get(bet["status"], 0x95A5A6)
-        odds_now = self._odds_for_team(conn, row, bet["team"])
+        colour = {"pending": 0xF1C40F, "accepted": 0x2ECC71, "declined": 0xE74C3C, "won": 0x3498DB}.get(bet["status"], 0x95A5A6)
+        odds_now = round_odds(self._odds_for_team(conn, row, bet["team"]))
         locked = bet["odds_locked"]
         embed = discord.Embed(
             title=f"{BRAND} • BET #{bet['id']} • {BET_ICON.get(bet['status'], '')} {bet['status'].upper()}",
             color=colour,
-            description=(f"{user_mention} bet on {self._emoji(conn, bet['team'])}**{bet['team']}**\n"
-                         f"Match **#{row['id']}**: {self._emoji(conn, row['team_a'])}{row['team_a']}  {VS_EMOJI}  "
-                         f"{self._emoji(conn, row['team_b'])}{row['team_b']}"))
-        embed.add_field(name="Stake", value=f"**{pts(bet['stake'])}**", inline=True)
+            description=(f"{user_mention} bet on **{bet['team']}**\n"
+                         f"Match **#{row['id']}**: {row['team_a']}  {VS_EMOJI}  {row['team_b']}"))
+        embed.add_field(name="Stake", value=f"**{hcg(bet['stake'])}**", inline=True)
         embed.add_field(name="Odds", inline=True, value=(
             f"Seen **{fmt_odds(bet['odds_seen'])}**\n" + (f"Locked **{fmt_odds(locked)}**" if locked else f"Now **{fmt_odds(odds_now)}**")))
-        use = locked or odds_now
-        embed.add_field(name="Return if it wins", value=f"**{pts(payout_for(bet['stake'], use))}**", inline=True)
+        embed.add_field(name="Return if it wins", value=f"**{hcg(payout_for(bet['stake'], locked or odds_now))}**", inline=True)
         if bet["status"] in ("won", "lost"):
-            embed.add_field(name="Result", inline=False, value=f"Paid out **{pts(bet['payout'])}** ({signed_pts(bet['payout'] - bet['stake'])})")
+            embed.add_field(name="Result", inline=False, value=f"Return **{hcg(bet['payout'])}** ({signed_hcg(bet['payout'] - bet['stake'])})")
         if bet["handled_by"]:
             embed.add_field(name="Reviewed by", value="<@" + str(bet["handled_by"]) + ">", inline=False)
-        embed.set_footer(text=POINTS_NOTE)
         return embed
 
+    @staticmethod
+    def _add_lines(embed, name, lines, empty):
+        """A list spread over as many fields as it needs (Discord allows 1024 characters in each)."""
+        chunks, used, shown = [""], 0, 0
+        for line in lines:
+            if used + len(line) > 2200:
+                break
+            if len(chunks[-1]) + len(line) + 1 > 1000:
+                chunks.append("")
+            chunks[-1] += line + "\n"
+            used += len(line) + 1
+            shown += 1
+        if shown < len(lines):
+            chunks[-1] += f"…and {len(lines) - shown} more"
+        for index, chunk in enumerate(chunks):
+            embed.add_field(name=name if index == 0 else "\u200b", value=chunk or empty, inline=False)
+
     def _bets_summary(self, conn, row):
-        """Embed with who bet what and, once settled, who won and who lost."""
+        """Embed with who bet what and, once settled, who is owed what and who lost."""
         bets = conn.execute("SELECT * FROM odds_bets WHERE match_id=? ORDER BY id", (row["id"],)).fetchall()
         embed = discord.Embed(title=f"{BRAND} • BETS ON MATCH #{row['id']} • {row['status'].upper()}", color=0x3498DB,
-                              description=f"{self._emoji(conn, row['team_a'])}**{row['team_a']}** {VS_EMOJI} "
-                                          f"{self._emoji(conn, row['team_b'])}**{row['team_b']}**")
+                              description=f"**{row['team_a']}** {VS_EMOJI} **{row['team_b']}**")
         shown = [b for b in bets if b["status"] in ("accepted", "won", "lost")]
         pending = sum(1 for b in bets if b["status"] == "pending")
         if not shown and not pending:
-            embed.add_field(name="Bets", value="No bets on this match yet.", inline=False)
-            embed.set_footer(text=POINTS_NOTE)
+            embed.add_field(name="Bets", value="No accepted bets on this match.", inline=False)
             return embed
         staked = sum(b["stake"] for b in shown)
         embed.add_field(name="Totals", inline=False, value=(
-            f"Accepted bets **{len(shown)}**  •  staked **{pts(staked)}**" + (f"  •  pending **{pending}**" if pending else "")))
+            f"Accepted bets **{len(shown)}**  •  staked **{hcg(staked)}**" + (f"  •  pending **{pending}**" if pending else "")))
         if row["status"] == "settled":
-            people = {}
+            winners, losers = {}, {}
             for b in shown:
-                people.setdefault(b["user_id"], 0)
-                people[b["user_id"]] += b["payout"] - b["stake"]
-            winners = sorted(((n, u) for u, n in people.items() if n > 0), reverse=True)
-            losers = sorted((n, u) for u, n in people.items() if n < 0)
-            paid = sum(b["payout"] for b in shown)
-            embed.add_field(name="🏆 Winners", inline=False, value="\n".join(
-                f"<@{u}> {signed_pts(n)}" for n, u in winners[:12]) or "Nobody won.")
-            embed.add_field(name="💔 Losers", inline=False, value="\n".join(
-                f"<@{u}> {signed_pts(n)}" for n, u in losers[:12]) or "Nobody lost.")
-            embed.add_field(name="Paid out", value=f"**{pts(paid)}** of **{pts(staked)}** staked", inline=False)
+                book, amount = (winners, b["payout"]) if b["status"] == "won" else (losers, b["stake"])
+                book[b["user_id"]] = book.get(b["user_id"], 0) + amount
+            self._add_lines(embed, "🏆 Winners (to pay)", [
+                f"<@{u}> **{hcg(n)}**" for u, n in sorted(winners.items(), key=lambda x: -x[1])], "Nobody won.")
+            self._add_lines(embed, "💔 Lost", [
+                f"<@{u}> {hcg(n)}" for u, n in sorted(losers.items(), key=lambda x: -x[1])], "Nobody lost.")
+            embed.add_field(name="Total to pay", value=f"**{hcg(sum(winners.values()))}**", inline=False)
         else:
-            lines = [f"{BET_ICON.get(b['status'], '')} <@{b['user_id']}> **{pts(b['stake'])}** on {b['team']} @ {fmt_odds(b['odds_locked'] or b['odds_seen'])}"
-                     for b in shown[-15:]]
-            embed.add_field(name="Accepted bets", inline=False, value="\n".join(lines)[:1000] or "None yet.")
-        embed.set_footer(text=POINTS_NOTE)
+            lines = [f"{BET_ICON.get(b['status'], '')} <@{b['user_id']}> **{hcg(b['stake'])}** on {b['team']} @ {fmt_odds(b['odds_locked'] or b['odds_seen'])}"
+                     for b in shown]
+            self._add_lines(embed, "Accepted bets", lines, "None yet.")
         return embed
 
     # ------------------------------------------------------------------ bets: the +bet flow
@@ -1315,32 +1085,28 @@ class Betting(commands.Cog):
     @commands.command(name="bet", aliases=["placebet"])
     @commands.guild_only()
     async def bet(self, ctx):
-        """Place a bet with bot points: pick a match, a team and an amount; staff then accept or decline."""
+        """Place an HCG bet: pick a match, a team and an amount; staff then accept or decline."""
         with self._db() as conn:
-            cfg = self._bet_config(conn, ctx.guild.id)
+            channel_id = self._bet_channel_id(conn, ctx.guild.id)
             rows = self._open_matches(conn, ctx.guild.id)
-            balance = self._balance(conn, ctx.guild.id, ctx.author.id)
             options = self._pick_options(conn, rows) if rows else []
-        if not cfg["channel_id"]:
+        if not channel_id:
             return await ctx.reply("Betting isn't set up yet. Staff must run `+setbetchannel #channel` first.", mention_author=False)
         if not options:
             return await ctx.reply("There are no open matches to bet on right now.", mention_author=False)
         embed = discord.Embed(title=f"{BRAND} • PLACE A BET", color=0x2ECC71, description=(
-            f"Pick a match below. Your balance: **{pts(balance)}**\nStaff review every bet; odds update as bets are accepted."))
-        embed.set_footer(text=POINTS_NOTE)
+            f"Pick a match below. Bet **{hcg(MIN_BET)}** to **{hcg(MAX_BET)}** per match."))
         view = PickMatchView(self, ctx.author.id, options)
         view.message = await ctx.reply(embed=embed, view=view, mention_author=False)
 
     async def bet_show_list(self, interaction):
         with self._db() as conn:
             rows = self._open_matches(conn, interaction.guild.id)
-            balance = self._balance(conn, interaction.guild.id, interaction.user.id)
             options = self._pick_options(conn, rows) if rows else []
         if not options:
             return await interaction.response.edit_message(content="There are no open matches right now.", embed=None, view=None)
         embed = discord.Embed(title=f"{BRAND} • PLACE A BET", color=0x2ECC71,
-                              description=f"Pick a match below. Your balance: **{pts(balance)}**")
-        embed.set_footer(text=POINTS_NOTE)
+                              description=f"Pick a match below. Bet **{hcg(MIN_BET)}** to **{hcg(MAX_BET)}** per match.")
         view = PickMatchView(self, interaction.user.id, options)
         view.message = interaction.message
         await interaction.response.edit_message(embed=embed, view=view)
@@ -1351,7 +1117,7 @@ class Betting(commands.Cog):
             if row is None or row["status"] != "open":
                 return await interaction.response.send_message("That match is no longer open for betting.", ephemeral=True)
             odds = self._odds_for(conn, row)
-            embed = self._bet_match_embed(conn, row, interaction.user.id)
+            embed = self._bet_match_embed(conn, row)
         view = SideView(self, interaction.user.id, match_id, row["team_a"], row["team_b"], odds[0], odds[1])
         view.message = interaction.message
         await interaction.response.edit_message(embed=embed, view=view)
@@ -1362,23 +1128,18 @@ class Betting(commands.Cog):
             row = self._fetch(conn, interaction.guild.id, match_id)
             if row is None:
                 return await interaction.response.send_message("That match no longer exists.", ephemeral=True)
-            cfg = self._bet_config(conn, interaction.guild.id)
-            error = self._check_stake(conn, row, interaction.user.id, stake, cfg)
+            error = self._check_stake(conn, row, interaction.user.id, stake)
             if error:
                 return await interaction.response.send_message(error, ephemeral=True)
-            odds = self._odds_for_team(conn, row, team)
-            balance = self._balance(conn, interaction.guild.id, interaction.user.id)
-            emoji = self._emoji(conn, team)
+            odds = round_odds(self._odds_for_team(conn, row, team))
         embed = discord.Embed(title=f"{BRAND} • CONFIRM YOUR BET", color=0xF1C40F, description=(
             f"Match **#{row['id']}**: {row['team_a']} vs {row['team_b']}\n"
-            f"Your pick: {emoji}**{team}**"))
-        embed.add_field(name="Stake", value=f"**{pts(stake)}**", inline=True)
+            f"Your pick: **{team}**"))
+        embed.add_field(name="Stake", value=f"**{hcg(stake)}**", inline=True)
         embed.add_field(name="Odds now", value=f"**{fmt_odds(odds)}**", inline=True)
-        embed.add_field(name="Return if it wins", value=f"**{pts(payout_for(stake, odds))}**", inline=True)
-        embed.add_field(name="After this bet", inline=False, value=(
-            f"Your balance becomes **{pts(balance - stake)}**. The stake is held while staff review it; "
-            "it comes back if staff decline. Your odds are locked when staff accept, so they can differ slightly from the odds above."))
-        embed.set_footer(text=POINTS_NOTE)
+        embed.add_field(name="Return if it wins", value=f"**{hcg(payout_for(stake, odds))}**", inline=True)
+        embed.add_field(name="\u200b", inline=False,
+                        value="Odds are locked when staff accept, so they can differ from the odds above.")
         view = ConfirmView(self, interaction.user.id, match_id, team, stake)
         view.message = interaction.message
         await interaction.response.edit_message(embed=embed, view=view)
@@ -1389,49 +1150,44 @@ class Betting(commands.Cog):
         if isinstance(result, str):
             return await interaction.edit_original_response(content=result, embed=None, view=None)
         embed = discord.Embed(title=f"{BRAND} • BET SENT TO STAFF", color=0xF1C40F, description=(
-            f"Bet **#{result['id']}**: **{pts(stake)}** on **{team}** is waiting for staff approval.\n"
-            f"Balance now **{pts(result['balance'])}**. You'll get a message when staff decide, and `+mybets` shows its status."))
-        embed.set_footer(text=POINTS_NOTE)
+            f"Bet **#{result['id']}**: **{hcg(stake)}** on **{team}** is waiting for staff approval.\n"
+            "You'll get a DM when staff decide."))
         await interaction.edit_original_response(content=None, embed=embed, view=None)
 
     async def _place_bet(self, guild, user, match_id, team, stake):
-        """Hold the stake, save the bet as pending and post it for staff. A dict on success, else an error string."""
+        """Save the bet as pending and post it for staff. A dict on success, else an error string."""
         with self._db() as conn:
-            cfg = self._bet_config(conn, guild.id)
+            channel_id = self._bet_channel_id(conn, guild.id)
             row = self._fetch(conn, guild.id, match_id)
             if row is None:
                 return "That match no longer exists."
             if team not in (row["team_a"], row["team_b"]):
                 return "That team isn't in this match."
-            if not cfg["channel_id"]:
+            if not channel_id:
                 return "Betting isn't set up: staff must run `+setbetchannel #channel`."
-            error = self._check_stake(conn, row, user.id, stake, cfg)
+            error = self._check_stake(conn, row, user.id, stake)
             if error:
                 return error
-            odds = self._odds_for_team(conn, row, team)
-            balance = self._adjust(conn, guild.id, user.id, -stake, f"stake held • match #{row['id']}")
+            odds = round_odds(self._odds_for_team(conn, row, team))
             cur = conn.execute(
                 "INSERT INTO odds_bets(match_id,guild_id,user_id,team,stake,odds_seen,status,created_at) "
                 "VALUES(?,?,?,?,?,?,'pending',strftime('%s','now'))", (row["id"], guild.id, user.id, team, stake, odds))
             bet_id = cur.lastrowid
-            conn.execute("UPDATE bet_ledger SET bet_id=? WHERE id=(SELECT MAX(id) FROM bet_ledger WHERE guild_id=? AND user_id=?)",
-                         (bet_id, guild.id, user.id))
             bet = conn.execute("SELECT * FROM odds_bets WHERE id=?", (bet_id,)).fetchone()
             embed = self._staff_embed(conn, bet, row)
-        channel = guild.get_channel(int(cfg["channel_id"]))
+        channel = guild.get_channel(int(channel_id))
         try:
             if channel is None:
-                channel = await guild.fetch_channel(int(cfg["channel_id"]))
+                channel = await guild.fetch_channel(int(channel_id))
             message = await channel.send(embed=embed, view=StaffBetView(bet_id), allowed_mentions=discord.AllowedMentions.none())
         except Exception as exc:
             with self._db() as conn:
                 conn.execute("UPDATE odds_bets SET status='declined', handled_at=strftime('%s','now') WHERE id=?", (bet_id,))
-                self._adjust(conn, guild.id, user.id, stake, "refund • staff channel unavailable", bet_id)
             print(f"[betting] could not post bet #{bet_id}: {type(exc).__name__}: {exc}", flush=True)
-            return "I couldn't post your bet to the staff channel, so nothing was taken. Ask staff to check my permissions there."
+            return "I couldn't post your bet to the staff channel, so it was not placed. Ask staff to check my permissions there."
         with self._db() as conn:
             conn.execute("UPDATE odds_bets SET staff_channel_id=?, staff_message_id=? WHERE id=?", (channel.id, message.id, bet_id))
-        return {"id": bet_id, "balance": balance}
+        return {"id": bet_id}
 
     # ------------------------------------------------------------------ bets: staff accept / decline buttons
     def _is_staff(self, interaction):
@@ -1473,76 +1229,136 @@ class Betting(commands.Cog):
             if action == "accept":
                 if row is None or row["deleted_at"] is not None or row["status"] in ("settled", "void"):
                     return await interaction.response.send_message("This match is over, so the bet can't be accepted.", ephemeral=True)
-                odds = self._odds_for_team(conn, row, bet["team"])
+                odds = round_odds(self._odds_for_team(conn, row, bet["team"]))     # locked for good, before this stake moves them
                 changed = conn.execute(
                     "UPDATE odds_bets SET status='accepted', odds_locked=?, handled_by=?, handled_at=strftime('%s','now') "
                     "WHERE id=? AND status='pending'", (odds, interaction.user.id, bet_id)).rowcount
                 if changed:
                     self._snapshot(conn, self._fetch(conn, gid, row["id"]), "BET #" + str(bet_id), interaction.user.id)
             else:
-                changed = conn.execute(
+                conn.execute(
                     "UPDATE odds_bets SET status='declined', handled_by=?, handled_at=strftime('%s','now') "
-                    "WHERE id=? AND status='pending'", (interaction.user.id, bet_id)).rowcount
-                if changed:
-                    self._adjust(conn, gid, bet["user_id"], bet["stake"], f"refund • bet #{bet_id} declined", bet_id)
+                    "WHERE id=? AND status='pending'", (interaction.user.id, bet_id))
             bet = conn.execute("SELECT * FROM odds_bets WHERE id=?", (bet_id,)).fetchone()
             embed = self._staff_embed(conn, bet, row)
             user_embed = self._bettor_notice(conn, bet, row)
-        await interaction.response.edit_message(embed=embed, view=None)
-        await self._notify(interaction.guild, bet["user_id"], user_embed)
+        try:
+            await interaction.response.edit_message(embed=embed, view=None)
+        except Exception as exc:                      # the decision is saved, so the bettor must still be told
+            print(f"[betting] could not update card for bet #{bet_id}: {type(exc).__name__}: {exc}", flush=True)
+        if not await self._notify(interaction.guild, bet["user_id"], user_embed):
+            try:
+                await interaction.followup.send(f"I couldn't DM <@{bet['user_id']}> (their DMs may be closed). "
+                                                "They can check `+mybets`.", ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                pass
+        if bet["status"] == "accepted":               # the odds just moved: redraw the other waiting cards
+            await self._refresh_pending_cards(interaction.guild, bet["match_id"])
+
+    async def _refresh_pending_cards(self, guild, match_id):
+        """Redraw a match's waiting staff cards so their 'Now' odds and return are never stale."""
+        with self._db() as conn:
+            ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM odds_bets WHERE match_id=? AND guild_id=? AND status='pending' "
+                "AND staff_message_id IS NOT NULL ORDER BY id", (match_id, guild.id))]
+        for bet_id in ids:
+            await self._redraw_card(guild, bet_id)
+
+    async def _redraw_card(self, guild, bet_id):
+        for _attempt in range(2):                     # again if someone reviewed it while we were editing
+            with self._db() as conn:
+                bet = conn.execute("SELECT * FROM odds_bets WHERE id=?", (bet_id,)).fetchone()
+                row = conn.execute("SELECT * FROM odds_sim_matches WHERE id=?", (bet["match_id"],)).fetchone()
+                embed = self._staff_embed(conn, bet, row)
+            changes = {"embed": embed} if bet["status"] == "pending" else {"embed": embed, "view": None}
+            try:
+                channel = guild.get_channel(int(bet["staff_channel_id"]))
+                if channel is None:
+                    channel = await guild.fetch_channel(int(bet["staff_channel_id"]))
+                await channel.get_partial_message(int(bet["staff_message_id"])).edit(**changes)
+            except Exception as exc:
+                print(f"[betting] could not refresh card for bet #{bet_id}: {type(exc).__name__}: {exc}", flush=True)
+                return
+            with self._db() as conn:
+                if conn.execute("SELECT status FROM odds_bets WHERE id=?", (bet_id,)).fetchone()["status"] == bet["status"]:
+                    return
 
     def _bettor_notice(self, conn, bet, row):
         accepted = bet["status"] == "accepted"
         embed = discord.Embed(
             title=f"{BRAND} • BET #{bet['id']} {'ACCEPTED ✅' if accepted else 'DECLINED ❌'}",
             color=0x2ECC71 if accepted else 0xE74C3C,
-            description=f"Match #{row['id']}: **{row['team_a']}** vs **{row['team_b']}**\nYour pick: **{bet['team']}** • stake **{pts(bet['stake'])}**")
+            description=f"Match #{row['id']}: **{row['team_a']}** vs **{row['team_b']}**\nYour pick: **{bet['team']}** • stake **{hcg(bet['stake'])}**")
         if accepted:
             embed.add_field(name="Locked odds", value=f"**{fmt_odds(bet['odds_locked'])}**", inline=True)
-            embed.add_field(name="Return if it wins", value=f"**{pts(payout_for(bet['stake'], bet['odds_locked']))}**", inline=True)
-        else:
-            embed.add_field(name="Refund", value=f"**{pts(bet['stake'])}** is back in your balance.", inline=False)
-        embed.set_footer(text=POINTS_NOTE)
+            embed.add_field(name="Return if it wins", value=f"**{hcg(payout_for(bet['stake'], bet['odds_locked']))}**", inline=True)
         return embed
 
     async def _notify(self, guild, user_id, embed):
-        """Tell the bettor by DM; people with closed DMs can still see it in +mybets."""
+        """Tell the bettor by DM. False when it could not be delivered."""
         try:
             user = guild.get_member(int(user_id)) or await self.bot.fetch_user(int(user_id))
             await user.send(embed=embed)
-        except Exception:
-            pass
+            return True
+        except Exception as exc:
+            print(f"[betting] could not DM {user_id}: {type(exc).__name__}: {exc}", flush=True)
+            return False
 
     # ------------------------------------------------------------------ bets: settlement helpers
     def _settle_bets(self, conn, row, winner):
-        """Pay winners, close losers, return unreviewed stakes. Called inside the settle transaction."""
+        """Mark winners and losers; bets never reviewed are cancelled. Called inside the settle transaction."""
         for bet in conn.execute("SELECT * FROM odds_bets WHERE match_id=? AND status IN ('pending','accepted') ORDER BY id",
                                 (row["id"],)).fetchall():
             if bet["status"] == "pending":
-                conn.execute("UPDATE odds_bets SET status='refunded', handled_at=strftime('%s','now') WHERE id=?", (bet["id"],))
-                self._adjust(conn, row["guild_id"], bet["user_id"], bet["stake"], f"refund • bet #{bet['id']} was never reviewed", bet["id"])
+                status, payout = "cancelled", 0
             elif bet["team"] == winner:
-                payout = payout_for(bet["stake"], bet["odds_locked"] or bet["odds_seen"])
-                conn.execute("UPDATE odds_bets SET status='won', payout=?, handled_at=strftime('%s','now') WHERE id=?", (payout, bet["id"]))
-                self._adjust(conn, row["guild_id"], bet["user_id"], payout, f"win • bet #{bet['id']}", bet["id"])
+                status, payout = "won", payout_for(bet["stake"], bet["odds_locked"] or bet["odds_seen"])
             else:
-                conn.execute("UPDATE odds_bets SET status='lost', payout=0, handled_at=strftime('%s','now') WHERE id=?", (bet["id"],))
+                status, payout = "lost", 0
+            conn.execute("UPDATE odds_bets SET status=?, payout=?, handled_at=strftime('%s','now') WHERE id=?",
+                         (status, payout, bet["id"]))
 
     def _reverse_settlement(self, conn, row):
-        """Undo winnings when a settled match is reopened (a wrong winner was entered)."""
+        """Undo a result when a settled match is reopened. Returns {user: HCG that had been due to them}."""
+        due = {}
         for bet in conn.execute("SELECT * FROM odds_bets WHERE match_id=? AND status IN ('won','lost') ORDER BY id", (row["id"],)).fetchall():
             if bet["status"] == "won":
-                self._adjust(conn, row["guild_id"], bet["user_id"], -bet["payout"], f"settlement reversed • bet #{bet['id']}", bet["id"])
+                due[bet["user_id"]] = due.get(bet["user_id"], 0) + bet["payout"]
             conn.execute("UPDATE odds_bets SET status='accepted', payout=0 WHERE id=?", (bet["id"],))
+        return due
 
-    def _refund_match(self, conn, row, reason):
-        """Give every unsettled stake back (match deleted or voided)."""
-        count = 0
+    def _refund_match(self, conn, row):
+        """Close every unsettled bet (match deleted or voided).
+
+        Returns ({user: accepted HCG to give back}, number of waiting bets cancelled)."""
+        to_return, cancelled = {}, 0
         for bet in conn.execute("SELECT * FROM odds_bets WHERE match_id=? AND status IN ('pending','accepted') ORDER BY id", (row["id"],)).fetchall():
-            conn.execute("UPDATE odds_bets SET status='refunded', handled_at=strftime('%s','now') WHERE id=?", (bet["id"],))
-            self._adjust(conn, row["guild_id"], bet["user_id"], bet["stake"], f"refund • {reason} • bet #{bet['id']}", bet["id"])
-            count += 1
-        return count
+            if bet["status"] == "accepted":
+                status = "refunded"
+                to_return[bet["user_id"]] = to_return.get(bet["user_id"], 0) + bet["stake"]
+            else:
+                status, cancelled = "cancelled", cancelled + 1
+            conn.execute("UPDATE odds_bets SET status=?, handled_at=strftime('%s','now') WHERE id=?", (status, bet["id"]))
+        return to_return, cancelled
+
+    async def _send_lines(self, ctx, header, lines):
+        """A header and any number of lines, split into as many messages as needed."""
+        message = header
+        for line in lines:
+            if len(message) + len(line) + 1 > 1900:
+                await ctx.send(message, allowed_mentions=discord.AllowedMentions.none())
+                message = line
+            else:
+                message += "\n" + line
+        await ctx.send(message, allowed_mentions=discord.AllowedMentions.none())
+
+    async def _send_refunds(self, ctx, header, to_return, cancelled):
+        if cancelled:
+            header += f" **{cancelled}** waiting bet(s) cancelled."
+        if to_return:
+            header += "\nReturn these stakes:"
+        await self._send_lines(ctx, header, [f"<@{u}> **{hcg(n)}**" for u, n in to_return.items()])
 
     # ------------------------------------------------------------------ bets: commands
     @commands.command(name="setbetchannel", aliases=["betchannel"])
@@ -1558,52 +1374,11 @@ class Betting(commands.Cog):
         if perms is not None and not (perms.send_messages and perms.embed_links):
             return await ctx.reply(f"I need **Send Messages** and **Embed Links** in {channel.mention}.", mention_author=False)
         with self._db() as conn:
-            cfg = self._bet_config(conn, ctx.guild.id)
-            cfg["channel_id"] = channel.id
-            self._save_bet_config(conn, ctx.guild.id, cfg)
+            conn.execute("INSERT INTO bet_config(guild_id,channel_id) VALUES(?,?) "
+                         "ON CONFLICT(guild_id) DO UPDATE SET channel_id=excluded.channel_id", (ctx.guild.id, channel.id))
         await ctx.reply(f"✅ New bets will appear in {channel.mention} for staff to accept or decline. "
                         f"People with the `{STAFF_COMMAND}` permission (`+whitelist @Role {STAFF_COMMAND}`) and the bot owner can press the buttons.",
                         mention_author=False)
-
-    @commands.command(name="betconfig", aliases=["betsettings"])
-    @commands.guild_only()
-    async def betconfig(self, ctx, setting=None, value=None):
-        """Staff: show or change start points and min/max bet: +betconfig [start|min|max <points>]"""
-        if not await self._allowed(ctx, "betconfig"):
-            return
-        with self._db() as conn:
-            cfg = self._bet_config(conn, ctx.guild.id)
-            word = (setting or "").casefold()
-            if word:
-                amount = parse_amount(value)
-                if word not in ("start", "min", "max") or amount is None or (word != "start" and amount < 1):
-                    return await ctx.reply("Usage: +betconfig start 1000  /  +betconfig min 10  /  +betconfig max 500", mention_author=False)
-                cfg[word] = amount
-                if cfg["min"] > cfg["max"]:
-                    return await ctx.reply("The minimum bet can't be above the maximum.", mention_author=False)
-                self._save_bet_config(conn, ctx.guild.id, cfg)
-        channel = f"<#{cfg['channel_id']}>" if cfg["channel_id"] else "not set (`+setbetchannel`)"
-        embed = discord.Embed(title=f"{BRAND} • BETTING SETTINGS", color=0x9B59B6, description=(
-            f"Staff channel: {channel}\nStarting points for new members: **{pts(cfg['start'])}** (only affects people who haven't bet yet)\n"
-            f"Bet size: **{pts(cfg['min'])}** to **{pts(cfg['max'])}** per match"))
-        embed.set_footer(text=POINTS_NOTE)
-        await self._reply_embed(ctx, embed)
-
-    @commands.command(name="betgive", aliases=["betadjust"])
-    @commands.guild_only()
-    async def betgive(self, ctx, member: discord.Member = None, amount=None):
-        """Staff: add or remove bot points: +betgive @user 500  /  +betgive @user -200"""
-        if not await self._allowed(ctx, "betgive"):
-            return
-        text = str(amount or "")
-        sign = -1 if text.startswith("-") else 1
-        value = parse_amount(text.lstrip("+-"))
-        if member is None or value is None or value == 0:
-            return await ctx.reply("Usage: +betgive @user <points>   (use a minus to remove points)", mention_author=False)
-        with self._db() as conn:
-            balance = self._adjust(conn, ctx.guild.id, member.id, sign * value, f"staff adjustment by {ctx.author.id}")
-        await ctx.reply(f"✅ {member.mention} now has **{pts(balance)}** ({signed_pts(sign * value)}).", mention_author=False,
-                        allowed_mentions=discord.AllowedMentions.none())
 
     @commands.command(name="betpending", aliases=["pendingbets"])
     @commands.guild_only()
@@ -1617,14 +1392,14 @@ class Betting(commands.Cog):
         for b in rows:
             link = (f" [open](https://discord.com/channels/{ctx.guild.id}/{b['staff_channel_id']}/{b['staff_message_id']})"
                     if b["staff_message_id"] else "")
-            lines.append(f"⏳ **#{b['id']}** <@{b['user_id']}> {pts(b['stake'])} on {b['team']} (match #{b['match_id']}){link}")
+            lines.append(f"⏳ **#{b['id']}** <@{b['user_id']}> {hcg(b['stake'])} on {b['team']} (match #{b['match_id']}){link}")
         await ctx.reply("\n".join(lines) or "No bets are waiting for review.", mention_author=False,
                         allowed_mentions=discord.AllowedMentions.none())
 
     @commands.command(name="oddsvoid", aliases=["betvoid"])
     @commands.guild_only()
     async def oddsvoid(self, ctx, match_id=None):
-        """Staff: cancel a match and refund every stake (for abandoned or cancelled matches)."""
+        """Staff: cancel a match and list the stakes to return (abandoned or cancelled matches)."""
         if not await self._allowed(ctx, "oddsvoid"):
             return
         with self._db() as conn:
@@ -1633,19 +1408,18 @@ class Betting(commands.Cog):
                 return
             if row["status"] in ("settled", "void"):
                 return await ctx.reply(f"Match #{row['id']} is already {row['status'].upper()}.", mention_author=False)
-            refunded = self._refund_match(conn, row, "match voided")
+            to_return, cancelled = self._refund_match(conn, row)
             conn.execute("UPDATE odds_sim_matches SET status='void', updated_at=strftime('%s','now') WHERE guild_id=? AND id=?",
                          (ctx.guild.id, row["id"]))
             self._snapshot(conn, self._fetch(conn, ctx.guild.id, row["id"]), "VOID", ctx.author.id)
-        await ctx.reply(f"⚪ Match **#{row['id']}** voided. **{refunded}** bet(s) refunded.", mention_author=False)
+        await self._send_refunds(ctx, f"⚪ Match **#{row['id']}** voided.", to_return, cancelled)
 
     @commands.command(name="mybets", aliases=["bets", "mybet"])
     @commands.guild_only()
     async def mybets(self, ctx, member: discord.Member = None):
-        """Your bets, results and points (or another member's)."""
+        """Your bets and results (or another member's)."""
         member = member or ctx.author
         with self._db() as conn:
-            balance = self._balance(conn, ctx.guild.id, member.id)
             rows = conn.execute("SELECT b.*, m.team_a, m.team_b FROM odds_bets b JOIN odds_sim_matches m ON m.id=b.match_id "
                                 "WHERE b.guild_id=? AND b.user_id=? AND m.deleted_at IS NULL ORDER BY b.id DESC LIMIT 12",
                                 (ctx.guild.id, member.id)).fetchall()
@@ -1656,26 +1430,14 @@ class Betting(commands.Cog):
         for b in rows:
             tail = ""
             if b["status"] in ("won", "lost"):
-                tail = f" → **{signed_pts(b['payout'] - b['stake'])}**"
+                tail = f" → **{signed_hcg(b['payout'] - b['stake'])}**"
             elif b["odds_locked"]:
                 tail = f" @ {fmt_odds(b['odds_locked'])}"
-            lines.append(f"{BET_ICON.get(b['status'], '')} **#{b['id']}** match {b['match_id']} • {pts(b['stake'])} on {b['team']}{tail}")
+            lines.append(f"{BET_ICON.get(b['status'], '')} **#{b['id']}** match {b['match_id']} • {hcg(b['stake'])} on {b['team']}{tail}")
         embed = discord.Embed(title=f"{BRAND} • BETS • {member.name.upper()}", color=0x3498DB, description="\n".join(lines) or "No bets yet. Use `+bet`.")
-        embed.add_field(name="Balance", value=f"**{pts(balance)}**", inline=True)
         embed.add_field(name="Settled", value=f"**{int(totals['w'])}** won • **{int(totals['l'])}** lost", inline=True)
-        embed.add_field(name="Net result", value=f"**{signed_pts(totals['net'])}**", inline=True)
-        embed.set_footer(text=POINTS_NOTE)
+        embed.add_field(name="Net result", value=f"**{signed_hcg(totals['net'])}**", inline=True)
         await self._reply_embed(ctx, embed)
-
-    @commands.command(name="betbalance", aliases=["betpoints", "betwallet"])
-    @commands.guild_only()
-    async def betbalance(self, ctx, member: discord.Member = None):
-        """Your bot-points balance."""
-        member = member or ctx.author
-        with self._db() as conn:
-            balance = self._balance(conn, ctx.guild.id, member.id)
-        await ctx.reply(f"🎟️ {member.mention} has **{pts(balance)}**.", mention_author=False,
-                        allowed_mentions=discord.AllowedMentions.none())
 
     @commands.command(name="matchbets", aliases=["betlist", "oddsbets"])
     @commands.guild_only()
@@ -1691,7 +1453,7 @@ class Betting(commands.Cog):
     @commands.command(name="betboard", aliases=["betlb", "betleaders"])
     @commands.guild_only()
     async def betboard(self, ctx):
-        """Bettors ranked by net points won from settled bets."""
+        """Bettors ranked by net HCG won from settled bets."""
         with self._db() as conn:
             rows = conn.execute(
                 "SELECT user_id, SUM(payout - stake) AS net, SUM(status='won') AS w, SUM(status='lost') AS l FROM odds_bets "
@@ -1703,9 +1465,8 @@ class Betting(commands.Cog):
         lines = []
         for i, r in enumerate(rows):
             rank = medals[i] if i < 3 else "`" + str(i + 1) + ".`"
-            lines.append(f"{rank} <@{r['user_id']}> **{signed_pts(r['net'])}** • {int(r['w'])}W {int(r['l'])}L")
+            lines.append(f"{rank} <@{r['user_id']}> **{signed_hcg(r['net'])}** • {int(r['w'])}W {int(r['l'])}L")
         embed = discord.Embed(title=f"{BRAND} • BET LEADERBOARD", description="\n".join(lines), color=0xF1C40F)
-        embed.set_footer(text=POINTS_NOTE)
         await self._reply_embed(ctx, embed)
 
     async def _send_team_error(self, ctx, match_number, query, result):
@@ -1723,8 +1484,7 @@ class Betting(commands.Cog):
             return
 
         await ctx.reply(
-            f"❌ Match **{match_number}**: No saved team found for `{query}`.\n"
-            "Use `+setteamemoji <full team name> <emoji>` first.",
+            f"❌ Match **{match_number}**: No approved team found for `{query}`.",
             mention_author=False,
             allowed_mentions=discord.AllowedMentions.none(),
         )
