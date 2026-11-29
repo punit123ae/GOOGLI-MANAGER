@@ -9,6 +9,8 @@
                                 of the match. "AI pick" fills everything from the stats. Save posts your card.
 +predict view [n] [@user]       show a saved prediction card (with points once the match is scored)
 +setresult <n> <winner> | <top 5 runs> | <top 5 wickets> | <top 5 fantasy>      (admins) enter the real result
++setresult <n> auto [winner]    (admins) take the top run scorer / wicket taker / fantasy player of each team
+                                straight from the imported match stats
 +predictlb [n]                  prediction leaderboard (one match, or overall)
 """
 import asyncio
@@ -269,7 +271,7 @@ class PredictView(discord.ui.View):
             return
         await interaction.response.defer()
         try:
-            channel = self.cog.output_channel(self.ctx.guild, interaction.channel)
+            channel = await self.cog.post_target(self.ctx.guild, self.match, interaction.channel)
             if channel is None:
                 await interaction.followup.send("The configured prediction channel is missing or I no longer have Send Messages and Attach Files there. Ask an admin to run +setpredictchannel again.", ephemeral=True)
                 return
@@ -279,8 +281,9 @@ class PredictView(discord.ui.View):
                 content=f"{self.ctx.author.mention} locked in their predictions for match #{self.match['number']}!",
                 file=discord.File(io.BytesIO(png), filename="prediction.png"),
                 allowed_mentions=discord.AllowedMentions(users=[self.ctx.author]))
-            await interaction.edit_original_response(content="✅ Saved and posted. Run `+predict` again to change it.",
-                                                     view=None)
+            where = f" in {channel.mention}" if getattr(channel, "id", None) != interaction.channel_id else ""
+            await interaction.edit_original_response(
+                content=f"✅ Saved and posted{where}. Run `+predict` again to change it.", view=None)
         except Exception as exc:
             import traceback
             traceback.print_exc()
@@ -350,6 +353,10 @@ class Predictions(commands.Cog):
             "PRIMARY KEY (guild_id, number, user_id))")
         try:
             db.execute("ALTER TABLE predict_picks ADD COLUMN rank_snapshot TEXT NOT NULL DEFAULT '{}'")
+        except Exception:
+            pass
+        try:
+            db.execute("ALTER TABLE predict_matches ADD COLUMN thread_id INTEGER")
         except Exception:
             pass
         db.execute("CREATE TABLE IF NOT EXISTS predict_settings (guild_id INTEGER PRIMARY KEY, channel_id INTEGER)")
@@ -466,6 +473,60 @@ class Predictions(commands.Cog):
         row = self.bot.db.execute("SELECT closed FROM predict_matches WHERE guild_id=? AND number=?",
                                   (guild_id, number)).fetchone()
         return row is None or bool(row[0])
+
+    async def _thread_for(self, guild, match, fallback, create=True):
+        """The match's prediction thread (created under the prediction channel when it has none), or None."""
+        number = int(match["number"])
+        row = self.bot.db.execute("SELECT thread_id, closed, team_a_id, team_b_id FROM predict_matches "
+                                  "WHERE guild_id=? AND number=?", (guild.id, number)).fetchone()
+        if row is None:
+            return None
+        thread = None
+        if row["thread_id"]:
+            thread = guild.get_thread(int(row["thread_id"]))
+            if thread is None:
+                try:
+                    thread = await guild.fetch_channel(int(row["thread_id"]))
+                except discord.HTTPException:
+                    thread = None
+        if thread is not None:
+            return thread
+        if not create or row["closed"]:
+            return None
+        parent = self.output_channel(guild, fallback)
+        if parent is None or not isinstance(parent, discord.TextChannel):
+            return None
+        perms = parent.permissions_for(guild.me)
+        if not (perms.create_public_threads and perms.send_messages_in_threads):
+            return None
+        a, b = self._team_by_id(row["team_a_id"]), self._team_by_id(row["team_b_id"])
+        title = f"Match #{number}: {a['name'] if a else '?'} vs {b['name'] if b else '?'}"
+        try:
+            starter = await parent.send(
+                f"🏏 **{title}**\nPredictions are open! Run `+predict {number}` and your card will appear in the thread below.",
+                allowed_mentions=discord.AllowedMentions.none())
+            thread = await starter.create_thread(name=title[:100], auto_archive_duration=10080)
+        except discord.HTTPException as exc:
+            print(f"[predict] could not create the thread for match #{number}: {type(exc).__name__}: {exc}", flush=True)
+            return None
+        self.bot.db.execute("UPDATE predict_matches SET thread_id=? WHERE guild_id=? AND number=?",
+                            (thread.id, guild.id, number))
+        self.bot.db.commit()
+        return thread
+
+    async def post_target(self, guild, match, fallback):
+        """Where this match's cards go: its thread when it has one that I can post in, else the prediction channel."""
+        thread = await self._thread_for(guild, match, fallback)
+        if thread is not None:
+            perms = thread.permissions_for(guild.me)
+            if perms.send_messages_in_threads and perms.attach_files:
+                if getattr(thread, "archived", False):
+                    try:
+                        await thread.edit(archived=False)
+                    except discord.HTTPException:
+                        pass
+                return thread
+        return self.output_channel(guild, fallback)
 
     def load_picks(self, guild_id, number, user_id):
         row = self.bot.db.execute("SELECT picks FROM predict_picks WHERE guild_id=? AND number=? AND user_id=?",
@@ -673,8 +734,12 @@ class Predictions(commands.Cog):
         db.execute("INSERT INTO predict_matches (guild_id, number, team_a_id, team_b_id, added_by) VALUES (?,?,?,?,?)",
                    (ctx.guild.id, number, int(team_a["id"]), int(team_b["id"]), ctx.author.id))
         db.commit()
+        new_row = db.execute("SELECT * FROM predict_matches WHERE guild_id=? AND number=?", (ctx.guild.id, number)).fetchone()
+        thread = await self._thread_for(ctx.guild, new_row, ctx.channel)
+        where = (f" Predictions will be posted in {thread.mention}." if thread is not None else
+                 " (I couldn't create a thread, so cards will go in the prediction channel.)")
         await ctx.reply(f"✅ Match **#{number}** added: **{team_a['name']}** vs **{team_b['name']}**. "
-                        "Everyone can now predict it with `+predict`.", mention_author=False, allowed_mentions=none)
+                        "Everyone can now predict it with `+predict`." + where, mention_author=False, allowed_mentions=none)
 
 
 
@@ -707,7 +772,10 @@ class Predictions(commands.Cog):
                  "<top 5 fantasy>`\nWinner is `A`, `B`, a team name or `tie`. Players are mentions (best first, "
                  "up to 5); a list can be left empty. Example:\n"
                  "`+setresult 3 A | @p1 @p2 @p3 @p4 @p5 | @q1 @q2 @q3 | @r1 @r2 @r3 @r4 @r5`\n"
-                 "You can also label lists (`runs: ...`, `wickets: ...`, `fantasy: ...`) and give them in any order.")
+                 "You can also label lists (`runs: ...`, `wickets: ...`, `fantasy: ...`) and give them in any order.\n"
+                 "**Easier:** `+setresult <match> auto` reads the imported match stats and picks the top run scorer, "
+                 "wicket taker and fantasy player of each team for you (add `A`, `B` or `tie` to set the winner "
+                 "yourself, or a stats message id to choose which import to use).")
         m = re.match(r"^#?(\d+)\s*(.*)$", text.strip(), re.S)
         if not m:
             return await ctx.reply(usage, mention_author=False)
@@ -718,6 +786,9 @@ class Predictions(commands.Cog):
         team_a, team_b = self._team_by_id(row["team_a_id"]), self._team_by_id(row["team_b_id"])
         if not team_a or not team_b:
             return await ctx.reply("One of the teams in that match no longer exists.", mention_author=False)
+        auto = re.match(r"(?i)^auto\b\s*(.*)$", m.group(2).strip(), re.S)
+        if auto:
+            return await self._auto_setresult(ctx, row, team_a, team_b, number, auto.group(1).strip(), usage)
         segments = [x.strip() for x in m.group(2).split("|")]
         word = segments[0].strip().casefold()
         names = [str(team_a["name"]).casefold(), str(team_b["name"]).casefold()]
@@ -759,6 +830,112 @@ class Predictions(commands.Cog):
             return await ctx.reply("Nothing to save: give a winner and/or at least one list.\n" + usage,
                                    mention_author=False)
         result = {"winner": winner, "tops": {c: tops.get(c, []) for c, _t, _l in CATS}}
+        await self._apply_result(ctx, row, team_a, team_b, number, result)
+
+    # ------------------------------------------------------------------ results from the imported stats
+    @staticmethod
+    def _winner_word(word, team_a, team_b):
+        """(found, winner) for A / B / a team name / tie. winner is 0, 1 or None (tie)."""
+        word = (word or "").strip().casefold()
+        names = [str(team_a["name"]).casefold(), str(team_b["name"]).casefold()]
+        if word in ("a", "1", "team a"):
+            return True, 0
+        if word in ("b", "2", "team b"):
+            return True, 1
+        if word in ("tie", "draw", "tied", "nr", "none", "no result", "abandoned"):
+            return True, None
+        hits = [i for i, n in enumerate(names) if word and (word == n or (len(word) >= 3 and word in n))]
+        return (True, hits[0]) if len(hits) == 1 else (False, None)
+
+    def _stats_for_match(self, guild_id, roster_a, roster_b, source_id=None):
+        """Per-player rows of the imported match both squads played in: (source id, {uid: row}) or (None, None).
+
+        With no source id the newest import where players of BOTH teams appear is used."""
+        from .stats import fantasy_raw_points
+        everyone = list(dict.fromkeys(list(roster_a) + list(roster_b)))
+        if not everyone:
+            return None, None
+        marks = ",".join("?" for _ in everyone)
+        rows = self.bot.db.execute(
+            f"SELECT i.source_message_id AS sid, i.imported_at AS at, p.user_id, p.runs, p.balls_faced, p.runs_conceded, "
+            f"p.balls_bowled, p.wickets, p.not_out FROM player_match_stats p "
+            f"JOIN stats_imports i ON i.source_message_id=p.source_message_id "
+            f"WHERE i.guild_id=? AND p.user_id IN ({marks})", (int(guild_id), *everyone)).fetchall()
+        groups = {}
+        for r in rows:
+            groups.setdefault(r["sid"], {"at": r["at"] or "", "rows": {}})["rows"][int(r["user_id"])] = dict(r)
+        ra, rb = set(roster_a), set(roster_b)
+        usable = {sid: g for sid, g in groups.items() if g["rows"].keys() & ra and g["rows"].keys() & rb}
+        if source_id is not None:
+            g = groups.get(source_id)
+            if g is None:
+                return None, None
+            chosen = source_id
+        elif usable:
+            chosen = max(usable, key=lambda sid: (usable[sid]["at"], str(sid)))
+            g = usable[chosen]
+        else:
+            return None, None
+        for uid, r in g["rows"].items():
+            r["fantasy"] = fantasy_raw_points([r])[2]
+        return chosen, g["rows"]
+
+    async def _auto_setresult(self, ctx, row, team_a, team_b, number, rest, usage):
+        roster_a, roster_b = self._roster(team_a), self._roster(team_b)
+        source_id, winner_text = None, []
+        for token in rest.split():
+            if token.isdigit() and len(token) >= 15:
+                source_id = int(token)
+            else:
+                winner_text.append(token)
+        found_winner, winner = False, None
+        if winner_text:
+            found_winner, winner = self._winner_word(" ".join(winner_text), team_a, team_b)
+            if not found_winner:
+                return await ctx.reply(f"I couldn't tell which team won from `{' '.join(winner_text)}`. Use `A`, `B`, "
+                                       "a team name or `tie`.", mention_author=False,
+                                       allowed_mentions=discord.AllowedMentions.none())
+        sid, stats = self._stats_for_match(ctx.guild.id, roster_a, roster_b, source_id)
+        if not stats:
+            return await ctx.reply(
+                f"I couldn't find imported stats for **{team_a['name']}** vs **{team_b['name']}**. Import the match "
+                "first (`+as`), then run this again, or enter the result by hand.\n" + usage, mention_author=False,
+                allowed_mentions=discord.AllowedMentions.none())
+        ra, rb = set(roster_a), set(roster_b)
+        value_of = {"runs": lambda r: r["runs"], "wickets": lambda r: r["wickets"], "fantasy": lambda r: r["fantasy"]}
+        tops = {}
+        for cat, _t, _l in CATS:
+            ranked = sorted(((uid, value_of[cat](r)) for uid, r in stats.items() if value_of[cat](r) > 0),
+                            key=lambda item: (-item[1], item[0]))
+            tops[cat] = [uid for uid, _v in ranked[:5]]
+        estimated = False
+        if not found_winner:
+            bat_a = sum(r["runs"] for u, r in stats.items() if u in ra)
+            bat_b = sum(r["runs"] for u, r in stats.items() if u in rb)
+            conc_a = sum(r["runs_conceded"] for u, r in stats.items() if u in ra)      # what team A's bowlers gave away = B's total
+            conc_b = sum(r["runs_conceded"] for u, r in stats.items() if u in rb)
+            total_a, total_b = max(bat_a, conc_b), max(bat_b, conc_a)
+            winner = 0 if total_a > total_b else 1 if total_b > total_a else None
+            estimated = True
+        result = {"winner": winner, "tops": tops}
+        lines = [f"📊 Stats import `{sid}` used."]
+        for cat, title, _l in CATS:
+            parts = []
+            for side, team, roster in (("a", team_a, ra), ("b", team_b, rb)):
+                best = next((u for u in tops[cat] if u in roster), None)
+                parts.append(f"{team['name']}: " + (f"**{self.compare._display_name(ctx.guild, best)}** "
+                                                    f"({value_of[cat](stats[best]):g})" if best else "—"))
+            lines.append(f"{title}  •  " + "  |  ".join(parts))
+        if estimated:
+            who = "a tie / unclear" if winner is None else str((team_a, team_b)[winner]["name"])
+            lines.append(f"Winner (worked out from the scores): **{who}**. Wrong? Run `+setresult {number} auto A` "
+                         "(or `B` / `tie`) to fix it.")
+        await ctx.reply("\n".join(lines), mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+        await self._apply_result(ctx, row, team_a, team_b, number, result)
+
+    async def _apply_result(self, ctx, row, team_a, team_b, number, result):
+        """Save the official result, score everybody's picks and post the result card."""
+        roster_a, roster_b = self._roster(team_a), self._roster(team_b)
         db = self.bot.db
         db.execute("INSERT INTO predict_results (guild_id, number, result) VALUES (?,?,?) "
                    "ON CONFLICT(guild_id, number) DO UPDATE SET result=excluded.result, updated_at=CURRENT_TIMESTAMP",
@@ -785,7 +962,7 @@ class Predictions(commands.Cog):
         if wait:
             return await ctx.reply(summary + " (The result card will not be drawn yet: wait a few seconds and run it again.)",
                                    mention_author=False)
-        channel = self.output_channel(ctx.guild, ctx.channel)
+        channel = await self.post_target(ctx.guild, row, ctx.channel)
         async with ctx.typing():
             try:
                 png = await self.result_card(ctx.guild, row, team_a, team_b, result, board)
@@ -969,16 +1146,11 @@ class Predictions(commands.Cog):
                 except Exception as exc:
                     print(f"[predict] view failed: {type(exc).__name__}: {exc}", flush=True)
                     return await ctx.reply("I couldn't draw that prediction. Check the bot logs.", mention_author=False)
-            channel = self.output_channel(ctx.guild, ctx.channel)
-            if channel is None:
-                return await ctx.reply("The configured prediction channel is missing or I no longer have Send Messages and Attach Files there. Ask an admin to run +setpredictchannel again.", mention_author=False)
-            await channel.send(
+            await ctx.reply(
                 content=f"Prediction by **{target.display_name}** • Match #{number}",
                 file=discord.File(io.BytesIO(png), filename="prediction.png"),
-                allowed_mentions=none,
+                mention_author=False, allowed_mentions=none,
             )
-            if channel.id != ctx.channel.id:
-                return await ctx.reply(f"Posted {target.display_name}'s prediction in {channel.mention}.", mention_author=False)
             return
         return await self._open_predict_form(ctx, number)
 
