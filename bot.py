@@ -113,7 +113,6 @@ class GoogIManagerBot(commands.Bot):
             "cogs.fielding",
             "cogs.points table",
             "cogs.fielderlines",
-            "cogs.team_emojis",
             "cogs.h2h",
             "cogs.betting",
             "cogs.reservenumbering",
