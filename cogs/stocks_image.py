@@ -36,10 +36,20 @@ def tone(change):
     return UP if change > 0.05 else DOWN if change < -0.05 else MUTED
 
 
+def _hex(x, y, r, turn=0.0):
+    import math
+    return [(x + r * math.cos(math.radians(60 * i - 90 + turn)), y + r * math.sin(math.radians(60 * i - 90 + turn))) for i in range(6)]
+
+
 def _coin(d, x, y, r=11):
-    """A small gold coin centred on (x, y)."""
-    d.ellipse((x - r, y - r, x + r, y + r), fill=GOLD)
-    d.ellipse((x - r + 4, y - r + 4, x + r - 4, y + r - 4), outline=_mix(GOLD, _INK, 0.45), width=2)
+    """A small hexagon token with cricket-ball stitching, centred on (x, y)."""
+    r += 2
+    d.polygon(_hex(x, y, r), fill=_mix(GOLD, _INK, 0.35))
+    d.polygon(_hex(x, y, r - 2), fill=GOLD)
+    d.polygon(_hex(x, y, max(3, r - 6)), outline=_mix(GOLD, _INK, 0.5), width=2)
+    gap = max(2, r // 4)
+    d.line((x - gap, y - r // 2, x - gap, y + r // 2), fill=_mix(GOLD, _INK, 0.5), width=2)
+    d.line((x + gap, y - r // 2, x + gap, y + r // 2), fill=_mix(GOLD, _INK, 0.5), width=2)
 
 
 def signed(value):
@@ -247,35 +257,35 @@ def render_stock(data):
     d = c.seal()
     _tile_glass(c, (50, 22, 1550, 226), accent)
     ring = _round_image(_open(data.get("avatar")), 150, ring=accent, ring_w=6, initial=data["name"][:1])
-    _paste(c.image, ring, (82, 124 - ring.size[1] // 2))
+    _paste(c.image, ring, (1475 - ring.size[0], 124 - ring.size[1] // 2))
     name = data["name"].upper()
-    size = _fit(d, name, 430, 40, 20, "head")
-    _text(d, (262, 82), _clip(d, name, 430, size, "head"), size, WHITE, "lm", "head")
-    _pill(d, 262, 112, data["ticker"], 15, fill=_mix(BLUE, _INK, 0.75), fg=BLUE, pad=18, h=30)
-    _text(d, (262, 172), f"#{data['rank']} OF {data['listed']} BY PRICE  •  {data['games']} GAMES", 14, MUTED, "lm", "bold")
+    size = _fit(d, name, 330, 36, 18, "head")
+    _text(d, (82, 82), _clip(d, name, 330, size, "head"), size, WHITE, "lm", "head")
+    _pill(d, 82, 112, data["ticker"], 15, fill=_mix(BLUE, _INK, 0.75), fg=BLUE, pad=18, h=30)
+    _text(d, (82, 172), f"#{data['rank']} OF {data['listed']} BY PRICE  \u2022  {data['games']} GAMES", 13, MUTED, "lm", "bold")
     label = money(data["price"])
-    _coin(d, 760, 100, 18)
-    _text(d, (792, 100), label, 70, WHITE, "lm", "head")
-    _change_pill(d, 792, 150, data["change"], h=34, size=18)
-    _text(d, (948, 167), "SINCE LAST GAME", 12, MUTED, "lm", "bold")
+    _coin(d, 480, 100, 18)
+    _text(d, (512, 100), label, 70, WHITE, "lm", "head")
+    _change_pill(d, 512, 150, data["change"], h=34, size=18)
+    _text(d, (668, 167), "SINCE LAST GAME", 12, MUTED, "lm", "bold")
     # supply ring and the viewer's position
     left, supply = data["left"], max(1, data["supply"])
-    _donut(c, (1240, 124), 70, 54, [(supply - left, _mix(MUTED, _INK, 0.55)), (left, BLUE)] if left else
+    _donut(c, (940, 124), 70, 54, [(supply - left, _mix(MUTED, _INK, 0.55)), (left, BLUE)] if left else
            [(1, DOWN)])
-    _text(d, (1240, 116), str(left), 34, WHITE, "mm", "head")
-    _text(d, (1240, 146), "FREE", 11, MUTED, "mm", "bold")
-    _text(d, (1240, 208), f"OF {data['supply']} SHARES", 11, DIM, "mm", "bold")
+    _text(d, (940, 116), str(left), 34, WHITE, "mm", "head")
+    _text(d, (940, 146), "FREE", 11, MUTED, "mm", "bold")
+    _text(d, (940, 208), f"OF {data['supply']} SHARES", 11, DIM, "mm", "bold")
     hold = data.get("holding")
-    d.rounded_rectangle((1340, 52, 1524, 196), radius=22, fill=_mix(GOLD, _INK, 0.9), outline=_mix(GOLD, _INK, 0.5), width=2)
-    _text(d, (1432, 76), "YOU HOLD", 12, GOLD, "mm", "head")
+    d.rounded_rectangle((1060, 52, 1244, 196), radius=22, fill=_mix(GOLD, _INK, 0.9), outline=_mix(GOLD, _INK, 0.5), width=2)
+    _text(d, (1152, 76), "YOU HOLD", 12, GOLD, "mm", "head")
     if hold:
         pl = hold["value"] - hold["cost"]
-        _text(d, (1432, 116), f"{hold['shares']}", 36, WHITE, "mm", "head")
-        _text(d, (1432, 150), f"OF {data['max']} ALLOWED", 11, MUTED, "mm", "bold")
-        _text(d, (1432, 176), signed(pl), 15, tone(pl), "mm", "head")
+        _text(d, (1152, 116), f"{hold['shares']}", 36, WHITE, "mm", "head")
+        _text(d, (1152, 150), f"OF {data['max']} ALLOWED", 11, MUTED, "mm", "bold")
+        _text(d, (1152, 176), signed(pl), 15, tone(pl), "mm", "head")
     else:
-        _text(d, (1432, 120), "NONE", 28, DIM, "mm", "head")
-        _text(d, (1432, 164), f"LIMIT {data['max']} EACH", 11, MUTED, "mm", "bold")
+        _text(d, (1152, 120), "NONE", 28, DIM, "mm", "head")
+        _text(d, (1152, 164), f"LIMIT {data['max']} EACH", 11, MUTED, "mm", "bold")
     _tile_glass(c, (50, 242, 880, 852), accent)
     _text(d, (82, 278), "PRICE JOURNEY", 18, accent, "lm", "head")
     _text(d, (848, 278), f"LAST {len(data['history'])} GAMES", 12, DIM, "rm", "bold")
@@ -398,43 +408,43 @@ def render_trade(data):
     profit = data.get("profit", 0)
     accent = BLUE if buy else (UP if profit >= 0 else DOWN)
     c = _Canvas(accent, VIOLET if buy else BLUE)
-    c.card((50, 22, 520, 852), 28, 168)
-    c.card((545, 22, 1550, 520), 26, 150)
-    tiles = [(545 + i * 340, 536, 545 + i * 340 + 325, 852) for i in range(3)]
+    c.card((50, 22, 1550, 222), 28, 168)
+    c.card((50, 238, 1550, 520), 26, 150)
+    tiles = [(50 + i * 510, 536, 50 + i * 510 + 480, 852) for i in range(3)]
     for box in tiles:
         c.card(box, 24, 150)
     d = c.seal()
-    _tile_glass(c, (50, 22, 520, 852), accent)
-    ring = _round_image(_open(data.get("avatar")), 200, ring=accent, ring_w=6, initial=data["name"][:1])
-    _paste(c.image, ring, (285 - ring.size[0] // 2, 70))
+    _tile_glass(c, (50, 22, 1550, 222), accent)
+    # headline: player on the left, the deal in the middle, the portrait on the right
     name = data["name"].upper()
-    size = _fit(d, name, 400, 32, 17, "head")
-    _text(d, (285, 318), _clip(d, name, 400, size, "head"), size, WHITE, "mm", "head")
-    width = int(d.textlength(data["ticker"], font=font(15, "bold"))) + 40
-    _pill(d, 285 - width // 2, 344, data["ticker"], 15, fill=_mix(BLUE, _INK, 0.75), fg=BLUE, pad=20, h=32)
-    d.rounded_rectangle((76, 430, 494, 560), radius=26, fill=_mix(accent, _INK, 0.82), outline=accent, width=3)
-    _text(d, (285, 470), "BOUGHT" if buy else "SOLD", 30, accent, "mm", "head")
-    _text(d, (285, 520), f"{data['amount']:,} SHARE{'S' if data['amount'] != 1 else ''}", 34, WHITE, "mm", "head")
-    _text(d, (285, 610), f"AT {money(data['price'])} EACH", 16, MUTED, "mm", "bold")
-    _text(d, (285, 700), f"{data['left']} OF {data['supply']} SHARES", 13, DIM, "mm", "bold")
-    _text(d, (285, 726), "STILL ON THE MARKET", 13, DIM, "mm", "bold")
-    _tile_glass(c, (545, 22, 1550, 520), accent)
-    _text(d, (580, 58), "RECEIPT", 20, accent, "lm", "head")
-    _text(d, (1520, 58), str(data.get("guild", "")).upper(), 12, DIM, "rm")
-    lines = [(f"{data['amount']:,} × {money(data['price'])}", money(data["subtotal"]), WHITE),
-             (f"Fee ({data['fee_pct']:g}%)", ("+" if buy else "−") + money(data["fee"]), DOWN)]
+    size = _fit(d, name, 420, 40, 18, "head")
+    _text(d, (86, 84), _clip(d, name, 420, size, "head"), size, WHITE, "lm", "head")
+    _pill(d, 86, 118, data["ticker"], 15, fill=_mix(BLUE, _INK, 0.75), fg=BLUE, pad=18, h=30)
+    _text(d, (86, 176), f"{data['left']} OF {data['supply']} SHARES STILL ON THE MARKET", 13, DIM, "lm", "bold")
+    d.rounded_rectangle((560, 46, 1180, 198), radius=26, fill=_mix(accent, _INK, 0.82), outline=accent, width=3)
+    _text(d, (870, 88), "BOUGHT" if buy else "SOLD", 28, accent, "mm", "head")
+    _text(d, (870, 134), f"{data['amount']:,} SHARE{'S' if data['amount'] != 1 else ''}", 38, WHITE, "mm", "head")
+    _text(d, (870, 175), f"AT {money(data['price'])} EACH", 15, MUTED, "mm", "bold")
+    ring = _round_image(_open(data.get("avatar")), 150, ring=accent, ring_w=6, initial=data["name"][:1])
+    _paste(c.image, ring, (1514 - ring.size[0], 122 - ring.size[1] // 2))
+    # receipt
+    _tile_glass(c, (50, 238, 1550, 520), accent)
+    _text(d, (86, 276), "RECEIPT", 20, accent, "lm", "head")
+    _text(d, (760, 276), str(data.get("guild", "")).upper(), 12, DIM, "rm")
+    lines = [(f"{data['amount']:,} \u00d7 {money(data['price'])}", money(data["subtotal"]), WHITE),
+             (f"Fee ({data['fee_pct']:g}%)", ("+" if buy else "\u2212") + money(data["fee"]), DOWN)]
     for i, (lab, val, col) in enumerate(lines):
-        y = 124 + i * 66
-        _text(d, (590, y), lab.upper(), 17, MUTED, "lm", "bold")
-        _coin(d, 1520 - int(d.textlength(val, font=font(30, "head"))) - 26, y, 10)
-        _text(d, (1520, y), val, 30, col, "rm", "head")
-        d.line((580, y + 34, 1520, y + 34), fill=_mix(MUTED, _INK, 0.78), width=1)
-    d.rounded_rectangle((580, 282, 1520, 490), radius=24, fill=_mix(accent, _INK, 0.88), outline=_mix(accent, _INK, 0.45), width=2)
-    _text(d, (616, 326), "YOU PAID" if buy else "YOU RECEIVED", 18, accent, "lm", "head")
+        y = 340 + i * 70
+        _text(d, (86, y), lab.upper(), 17, MUTED, "lm", "bold")
+        _coin(d, 760 - int(d.textlength(val, font=font(30, "head"))) - 28, y, 10)
+        _text(d, (760, y), val, 30, col, "rm", "head")
+        d.line((86, y + 34, 760, y + 34), fill=_mix(MUTED, _INK, 0.78), width=1)
+    d.rounded_rectangle((800, 262, 1518, 496), radius=24, fill=_mix(accent, _INK, 0.88), outline=_mix(accent, _INK, 0.45), width=2)
+    _text(d, (836, 306), "YOU PAID" if buy else "YOU RECEIVED", 18, accent, "lm", "head")
     label = money(data["total"])
-    fs = _fit(d, label, 520, 92, 40, "head")
-    _text(d, (1486, 408), label, fs, WHITE, "rm", "head")
-    _coin(d, int(1486 - d.textlength(label, font=font(fs, "head")) - 34), 408, 18)
+    fs = _fit(d, label, 420, 92, 40, "head")
+    _text(d, (1486, 410), label, fs, WHITE, "rm", "head")
+    _coin(d, int(1486 - d.textlength(label, font=font(fs, "head")) - 36), 410, 18)
     if buy:
         facts = [("COINS LEFT", money(data["cash"]), "IN YOUR WALLET", GOLD),
                  ("NOW HOLDING", f"{data['owned']} / {data['max']}", "SHARES OF THIS PLAYER", BLUE),
@@ -448,9 +458,9 @@ def render_trade(data):
         _tile_glass(c, box, col)
         _text(d, ((x1 + x2) // 2, y1 + 48), label, 17, col, "mm", "head")
         shade = col if label == "PROFIT / LOSS" else WHITE
-        _text(d, ((x1 + x2) // 2, y1 + 150), value, _fit(d, value, 290, 58, 26, "head"), shade, "mm", "head")
+        _text(d, ((x1 + x2) // 2, y1 + 150), value, _fit(d, value, 420, 58, 26, "head"), shade, "mm", "head")
         _text(d, ((x1 + x2) // 2, y1 + 248), sub, 12, MUTED, "mm", "bold")
-    _footer(c, f"GOOGLI MANAGER  •  {'BUY' if buy else 'SELL'} RECEIPT  •  {data['ticker']}", data.get("guild"))
+    _footer(c, f"GOOGLI MANAGER  \u2022  {'BUY' if buy else 'SELL'} RECEIPT  \u2022  {data['ticker']}", data.get("guild"))
     return c.image
 
 
@@ -466,56 +476,59 @@ def render_wallet(data):
     gpct = growth / start * 100 if start else 0.0
     accent = UP if growth > 0 else DOWN if growth < 0 else GOLD
     c = _Canvas(accent, BLUE)
-    c.card((50, 22, 560, 852), 28, 168)
+    c.card((50, 22, 1550, 232), 28, 168)
+    extremes = [(50, 248, 790, 378), (810, 248, 1550, 378)]
+    for box in extremes:
+        c.card(box, 22, 150)
     tiles = []
     for i in range(8):
-        x = 576 + (i % 2) * 494
-        y = 22 + (i // 2) * 209
-        tiles.append((x, y, x + 480, y + 195))
+        x = 50 + (i % 4) * 379
+        y = 394 + (i // 4) * 235
+        tiles.append((x, y, x + 364, y + 223))
         c.card(tiles[-1], 24, 150)
     d = c.seal()
-    _tile_glass(c, (50, 22, 560, 852), accent)
+    _tile_glass(c, (50, 22, 1550, 232), accent)
     user = data["user"]
-    ring = _round_image(_open(user.get("avatar")), 150, ring=accent, ring_w=6, initial=user["name"][:1])
-    _paste(c.image, ring, (305 - ring.size[0] // 2, 56))
     name = user["name"].upper()
-    size = _fit(d, name, 430, 32, 16, "head")
-    _text(d, (305, 244), _clip(d, name, 430, size, "head"), size, WHITE, "mm", "head")
-    _text(d, (305, 278), f"RANK {data['rank']} OF {data['players']} TRADERS", 13, GOLD, "mm", "head")
-    _text(d, (305, 336), "NET WORTH", 14, MUTED, "mm", "bold")
+    size = _fit(d, name, 400, 40, 18, "head")
+    _text(d, (86, 96), _clip(d, name, 400, size, "head"), size, WHITE, "lm", "head")
+    _text(d, (86, 140), f"RANK {data['rank']} OF {data['players']} TRADERS", 15, GOLD, "lm", "head")
+    _text(d, (86, 186), "WALLET  \u2022  STOCK EXCHANGE", 12, DIM, "lm", "bold")
+    _text(d, (640, 62), "NET WORTH", 14, MUTED, "lm", "bold")
     label = money(data["net"])
-    fs = _fit(d, label, 340, 66, 30, "head")
-    _coin(d, int(305 - d.textlength(label, font=font(fs, "head")) / 2 - 26), 392, 14)
-    _text(d, (305 + 12, 392), label, fs, WHITE, "mm", "head")
-    _change_pill(d, 305 - 66, 430, gpct, h=34, size=18)
-    _text(d, (305, 492), f"{signed(growth)} SINCE STARTING WITH {money(start)}", 12, MUTED, "mm", "bold")
-    d.line((86, 530, 524, 530), fill=_mix(MUTED, _INK, 0.75), width=1)
-    for i, (lab, item, col) in enumerate((("BEST HOLDING", data.get("best"), UP), ("WEAKEST HOLDING", data.get("worst"), DOWN))):
-        y = 556 + i * 134
-        d.rounded_rectangle((80, y, 530, y + 118), radius=20, fill=_mix(col, _INK, 0.9), outline=_mix(col, _INK, 0.55), width=1)
-        _text(d, (104, y + 28), lab, 12, col, "lm", "head")
+    fs = _fit(d, label, 360, 78, 34, "head")
+    _coin(d, 654, 118, 17)
+    _text(d, (686, 118), label, fs, WHITE, "lm", "head")
+    _change_pill(d, 686, 166, gpct, h=34, size=18)
+    _text(d, (848, 183), f"{signed(growth)} SINCE STARTING WITH {money(start)}", 12, MUTED, "lm", "bold")
+    ring = _round_image(_open(user.get("avatar")), 160, ring=accent, ring_w=6, initial=user["name"][:1])
+    _paste(c.image, ring, (1514 - ring.size[0], 127 - ring.size[1] // 2))
+    for box, (lab, item, col) in zip(extremes, (("BEST HOLDING", data.get("best"), UP), ("WEAKEST HOLDING", data.get("worst"), DOWN))):
+        x1, y1, x2, y2 = box
+        _tile_glass(c, box, col)
+        _text(d, (x1 + 32, y1 + 32), lab, 13, col, "lm", "head")
         if item:
             nm = item[0].upper()
-            _text(d, (104, y + 62), _clip(d, nm, 400, 20, "head"), 20, WHITE, "lm", "head")
-            _text(d, (104, y + 94), signed(item[1]), 20, tone(item[1]), "lm", "head")
+            _text(d, (x1 + 32, y1 + 80), _clip(d, nm, 420, 26, "head"), 26, WHITE, "lm", "head")
+            _text(d, (x2 - 32, y1 + 80), signed(item[1]), 30, tone(item[1]), "rm", "head")
         else:
-            _text(d, (104, y + 72), "NO SHARES HELD", 16, DIM, "lm", "bold")
+            _text(d, (x1 + 32, y1 + 84), "NO SHARES HELD", 16, DIM, "lm", "bold")
     facts = [("COINS IN HAND", money(data["cash"]), "READY TO SPEND", GOLD),
              ("SHARES WORTH", money(data["worth"]), f"{data['holdings']} PLAYERS HELD", BLUE),
              ("PAID FOR SHARES", money(data["paid"]), "COST BASIS INCL. FEES", VIOLET),
-             ("PROFIT / LOSS ON HOLDINGS", signed(data["unrealized"]), "NOT BOOKED YET", tone(data["unrealized"])),
-             ("BOOKED PROFIT / LOSS", signed(data["realized"]), "FROM SHARES SOLD", tone(data["realized"])),
              ("FEES PAID", money(data["fees"]), "ON ALL TRADES", DOWN),
+             ("HOLDINGS P / L", signed(data["unrealized"]), "NOT BOOKED YET", tone(data["unrealized"])),
+             ("BOOKED P / L", signed(data["realized"]), "FROM SHARES SOLD", tone(data["realized"])),
              ("TRADES MADE", str(data["trades"]), "BUYS AND SELLS", BLUE),
              ("WEALTH CHANGE", pct(gpct), "NET WORTH VS START", tone(growth))]
+    colored = ("HOLDINGS P / L", "BOOKED P / L", "WEALTH CHANGE")
     for box, (label, value, sub, col) in zip(tiles, facts):
         x1, y1, x2, y2 = box
         _tile_glass(c, box, col)
-        _text(d, ((x1 + x2) // 2, y1 + 36), label, 14, col, "mm", "head")
-        shade = WHITE if col in (GOLD, BLUE, VIOLET, DOWN) and label not in ("PROFIT / LOSS ON HOLDINGS", "BOOKED PROFIT / LOSS") else col
-        _text(d, ((x1 + x2) // 2, y1 + 104), value, _fit(d, value, 420, 48, 24, "head"), shade, "mm", "head")
-        _text(d, ((x1 + x2) // 2, y1 + 164), sub, 11, MUTED, "mm", "bold")
-    _footer(c, "GOOGLI MANAGER  •  STOCK EXCHANGE  •  WALLET", data.get("guild"))
+        _text(d, ((x1 + x2) // 2, y1 + 40), label, 15, col, "mm", "head")
+        _text(d, ((x1 + x2) // 2, y1 + 114), value, _fit(d, value, 320, 50, 24, "head"), col if label in colored else WHITE, "mm", "head")
+        _text(d, ((x1 + x2) // 2, y1 + 184), sub, 11, MUTED, "mm", "bold")
+    _footer(c, "GOOGLI MANAGER  \u2022  STOCK EXCHANGE  \u2022  WALLET", data.get("guild"))
     return c.image
 
 

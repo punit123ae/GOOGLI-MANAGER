@@ -1481,8 +1481,9 @@ class Betting(commands.Cog):
         """Redraw a match's waiting staff cards so their 'Now' odds and return are never stale."""
         with self._db() as conn:
             ids = [r["id"] for r in conn.execute(
-                "SELECT id FROM odds_bets WHERE match_id=? AND guild_id=? AND status='pending' "
-                "AND staff_message_id IS NOT NULL ORDER BY id", (match_id, guild.id))]
+                "SELECT id FROM odds_bets WHERE match_id=? AND guild_id=? AND staff_message_id IS NOT NULL "
+                "AND (status='pending' OR (status='cancelled' AND handled_at >= CAST(strftime('%s','now') AS INTEGER) - 300)) "
+                "ORDER BY id", (match_id, guild.id))]
         for bet_id in ids:
             await self._redraw_card(guild, bet_id)
 
