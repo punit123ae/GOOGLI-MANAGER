@@ -54,6 +54,22 @@ def compute_odds(pool_a, pool_b, min_odds=DEFAULT_MIN_ODDS, margin=DEFAULT_MARGI
     return odds_a, round_odds(combined - odds_a)
 
 
+def cover_odds(odds_a, odds_b, real_a, real_b):
+    """Cap each side's odds so its winners can never be paid more than ALL the real HCG staked on the match.
+
+    real_a / real_b are real bets only (no staff seed, no virtual liquidity). A side's odds are limited to
+    (total staked) / (staked on that side), rounded DOWN to 2 decimals, and never below 1.00x (stake back). The odds
+    shown are therefore the odds paid, and the server can never lose. A side with no bets is not capped."""
+    total = max(0, int(real_a)) + max(0, int(real_b))
+    shown = []
+    for odds, side in ((odds_a, real_a), (odds_b, real_b)):
+        side = max(0, int(side))
+        if side > 0:
+            odds = min(odds, max(1.0, (total * 100 // side) / 100))
+        shown.append(round_odds(odds))
+    return shown[0], shown[1]
+
+
 def pool_shares(pool_a, pool_b):
     total = max(0, int(pool_a)) + max(0, int(pool_b))
     if total <= 0:
@@ -506,9 +522,12 @@ class Betting(commands.Cog):
         return (float(row["min_odds"]), float(row["margin"])) if row else (DEFAULT_MIN_ODDS, DEFAULT_MARGIN)
 
     def _odds_for(self, conn, row):
+        """The odds shown AND paid: the market odds, capped so winners are always covered by the real stakes."""
         min_odds, margin = self._config(conn, row["guild_id"])
         pool_a, pool_b = self._live_pools(conn, row)
-        return compute_odds(pool_a, pool_b, min_odds, margin)
+        real_a, real_b = self._real_stakes(conn, row)
+        odds_a, odds_b = compute_odds(pool_a, pool_b, min_odds, margin)
+        return cover_odds(odds_a, odds_b, real_a, real_b)
 
     def _fetch(self, conn, guild_id, match_id):
         if match_id is None:
@@ -555,7 +574,7 @@ class Betting(commands.Cog):
             odds_a, odds_b = row["final_odds_a"], row["final_odds_b"]
         else:
             pool_a, pool_b = self._live_pools(conn, row)
-            odds_a, odds_b = compute_odds(pool_a, pool_b, min_odds, margin)
+            odds_a, odds_b = self._odds_for(conn, row)
         share_a, share_b = pool_shares(pool_a, pool_b)
         colour = {"open": 0x2ECC71, "closed": 0xE67E22, "settled": 0x3498DB}.get(row["status"], 0x95A5A6)
         embed = discord.Embed(
@@ -573,7 +592,8 @@ class Betting(commands.Cog):
         embed.add_field(
             name="Market",
             value=(f"Combined **{fmt_odds(odds_a + odds_b)}**  •  Margin **{margin:.2f}x**  •  "
-                   f"Minimum **{fmt_odds(min_odds)}**\nPool total **{hcg(pool_a + pool_b)}**"),
+                   f"Minimum **{fmt_odds(min_odds)}**\nPool total **{hcg(pool_a + pool_b)}**\n"
+                   "A side's odds are capped so winners can always be paid from the HCG staked."),
             inline=False)
         bets = conn.execute("SELECT COUNT(*) AS n, COALESCE(SUM(stake),0) AS total FROM odds_bets WHERE match_id=? "
                             "AND status IN ('accepted','won','lost')", (row["id"],)).fetchone()
@@ -581,6 +601,10 @@ class Betting(commands.Cog):
         if bets["n"] or waiting:
             embed.add_field(name="Bets", inline=False, value=(
                 f"**{bets['n']}** accepted • **{hcg(bets['total'])}** staked" + (f" • **{waiting}** waiting for staff" if waiting else "")))
+        if row["status"] in ("open", "closed"):
+            result_a, result_b, total = self._exposure(conn, row)
+            if total:
+                embed.add_field(name="Server result if…", value=self._exposure_text(row, result_a, result_b), inline=False)
         if settled:
             embed.add_field(
                 name="Result",
@@ -788,6 +812,60 @@ class Betting(commands.Cog):
         await self._send_refunds(ctx, f"🗑️ Deleted match **#{row['id']}** ({row['team_a']} vs {row['team_b']}).",
                                  to_return, cancelled)
         await self._odds_changed(ctx.guild, row["id"])
+
+    @commands.command(name="oddsdeleteall", aliases=["betresetall"])
+    @commands.guild_only()
+    async def oddsdeleteall(self, ctx, *flags):
+        """Staff: delete EVERY match and bet on this server.
+        +oddsdeleteall (preview only) • +oddsdeleteall confirm • +oddsdeleteall confirm purge (erase from the database)"""
+        if not await self._allowed(ctx, "oddsdeleteall"):
+            return
+        words = {str(w).casefold() for w in flags}
+        confirm, purge = "confirm" in words, "purge" in words
+        gid = ctx.guild.id
+        with self._db() as conn:
+            rows = conn.execute("SELECT * FROM odds_sim_matches WHERE guild_id=? AND deleted_at IS NULL ORDER BY id", (gid,)).fetchall()
+            if not rows and not (confirm and purge):
+                return await ctx.reply("There are no matches to delete.", mention_author=False)
+            waiting = conn.execute(
+                "SELECT COALESCE(SUM(b.status='pending'),0) AS n_wait, COALESCE(SUM(b.status='accepted'),0) AS n_acc, "
+                "COALESCE(SUM(CASE WHEN b.status='accepted' THEN b.stake END),0) AS back "
+                "FROM odds_bets b JOIN odds_sim_matches m ON m.id=b.match_id "
+                "WHERE m.guild_id=? AND m.deleted_at IS NULL AND b.status IN ('pending','accepted')", (gid,)).fetchone()
+            owed = conn.execute(
+                "SELECT COALESCE(SUM(b.payout),0) AS owed, COUNT(*) AS n FROM odds_bets b JOIN odds_sim_matches m ON m.id=b.match_id "
+                "WHERE m.guild_id=? AND m.deleted_at IS NULL AND b.status='won'", (gid,)).fetchone()
+        if not confirm:
+            return await ctx.reply(
+                f"⚠️ **This would delete {len(rows)} match(es)** on this server.\n"
+                f"• Unsettled bets: **{int(waiting['n_acc'])}** accepted (**{hcg(waiting['back'])}** to give back) and "
+                f"**{int(waiting['n_wait'])}** waiting (cancelled).\n"
+                f"• Settled matches: **{int(owed['n'])}** winning bet(s) worth **{hcg(owed['owed'])}** will disappear from "
+                "`+mybets`, `+betboard` and the summaries. **Pay winners first.**\n"
+                "• Bettors' DMs are edited to show the refund / cancellation.\n\n"
+                "Run `+oddsdeleteall confirm` to delete (data stays in the database), or "
+                "`+oddsdeleteall confirm purge` to erase everything permanently (cannot be undone).",
+                mention_author=False)
+        to_return, cancelled = {}, 0
+        with self._db() as conn:
+            for row in rows:
+                part, count = self._refund_match(conn, row)
+                cancelled += count
+                for user_id, amount in part.items():
+                    to_return[user_id] = to_return.get(user_id, 0) + amount
+                conn.execute("UPDATE odds_sim_matches SET deleted_at=strftime('%s','now') WHERE guild_id=? AND id=?", (gid, row["id"]))
+        await self._send_refunds(ctx, f"🗑️ Deleted **{len(rows)}** match(es).", to_return, cancelled)
+        for row in rows:                               # bettors' DMs now show REFUNDED / CANCELLED
+            try:
+                await self._odds_changed(ctx.guild, row["id"])
+            except Exception as exc:
+                print(f"[betting] refresh after delete-all failed for match #{row['id']}: {type(exc).__name__}: {exc}", flush=True)
+        if purge:
+            with self._db() as conn:
+                for table in ("odds_bets", "odds_sim_snapshots", "odds_sim_picks", "odds_sim_matches"):
+                    conn.execute("DELETE FROM " + table + " WHERE guild_id=?", (gid,))
+            await ctx.send("🧹 Purged: every match, bet, pick and odds snapshot for this server was erased from the database.",
+                           allowed_mentions=discord.AllowedMentions.none())
 
     @commands.command(name="oddsconfig", aliases=["oddsettings"])
     @commands.guild_only()
@@ -1000,15 +1078,24 @@ class Betting(commands.Cog):
             "`+oddspick # <team>` • `+oddsboard`\n\n"
             "**Staff**\n`+setbetchannel #channel` • `+betpending`\n"
             "`+oddscreate A | B` • `+oddstest # <seedA> | <seedB>` • `+oddsclose #` • `+oddsreopen #`\n"
-            "`+setwinner # <team>` • `+oddsvoid #` • `+oddsdelete #` • `+oddsconfig`\n"
+            "`+setwinner # <team>` • `+oddsvoid #` • `+oddsdelete #` • `+oddsdeleteall` • `+oddsconfig`\n"
             f"Accept/Decline buttons need the `{STAFF_COMMAND}` permission.\n\n"
-            f"Combined odds stay at **{fmt_odds(combined_for(DEFAULT_MARGIN))}**; no side shows below **{fmt_odds(DEFAULT_MIN_ODDS)}**."))
+            f"Odds are worked out from the pools (combined **{fmt_odds(combined_for(DEFAULT_MARGIN))}**, minimum **{fmt_odds(DEFAULT_MIN_ODDS)}**), "
+            "then capped so winners can always be paid from the HCG staked. A heavily backed side can therefore show below the minimum."))
         await self._reply_embed(ctx, embed)
 
     # ------------------------------------------------------------------ bets: settings and limits
     def _bet_channel_id(self, conn, guild_id):
         row = conn.execute("SELECT channel_id FROM bet_config WHERE guild_id=?", (int(guild_id),)).fetchone()
         return row["channel_id"] if row else None
+
+    def _real_stakes(self, conn, row):
+        """Real HCG on each side: waiting, accepted, won and lost bets. No staff seed pools, no virtual liquidity."""
+        sums = conn.execute(
+            "SELECT COALESCE(SUM(CASE WHEN team=? THEN stake END),0) AS a, COALESCE(SUM(CASE WHEN team=? THEN stake END),0) AS b "
+            "FROM odds_bets WHERE match_id=? AND status IN ('pending','accepted','won','lost')",
+            (row["team_a"], row["team_b"], row["id"])).fetchone()
+        return int(sums["a"]), int(sums["b"])
 
     def _live_pools(self, conn, row):
         """Staff seed pools plus every bet that is waiting or accepted: the totals the odds are made from.
@@ -1021,6 +1108,26 @@ class Betting(commands.Cog):
             (row["team_a"], row["team_b"], row["id"])).fetchone()
         return int(row["pool_a"]) + int(sums["a"]), int(row["pool_b"]) + int(sums["b"])
 
+    def _exposure(self, conn, row):
+        """Server result in HCG if team A wins / if team B wins, at the current odds, from real bets only
+        (waiting + accepted). Positive = the server keeps HCG, negative = the server pays out more than it took in."""
+        odds_a, odds_b = self._odds_for(conn, row)
+        stakes = {row["team_a"]: 0, row["team_b"]: 0}
+        paid = {row["team_a"]: 0, row["team_b"]: 0}
+        for b in conn.execute("SELECT team, stake FROM odds_bets WHERE match_id=? AND status IN ('pending','accepted')",
+                              (row["id"],)).fetchall():
+            if b["team"] in stakes:
+                stakes[b["team"]] += b["stake"]
+                paid[b["team"]] += payout_for(b["stake"], odds_a if b["team"] == row["team_a"] else odds_b)
+        total = sum(stakes.values())
+        return total - paid[row["team_a"]], total - paid[row["team_b"]], total
+
+    @staticmethod
+    def _exposure_text(row, result_a, result_b):
+        def part(team, value):
+            return f"{'🟢' if value >= 0 else '🔴'} If **{team}** wins: **{signed_hcg(value)}**"
+        return part(row["team_a"], result_a) + "\n" + part(row["team_b"], result_b)
+
     def _odds_for_team(self, conn, row, team):
         odds = self._odds_for(conn, row)
         return odds[0] if team == row["team_a"] else odds[1]
@@ -1029,9 +1136,13 @@ class Betting(commands.Cog):
         """The odds `team` would have once a bet of `stake` on it is counted."""
         min_odds, margin = self._config(conn, row["guild_id"])
         pool_a, pool_b = self._live_pools(conn, row)
+        real_a, real_b = self._real_stakes(conn, row)
         if team == row["team_a"]:
-            return compute_odds(pool_a + stake, pool_b, min_odds, margin)[0]
-        return compute_odds(pool_a, pool_b + stake, min_odds, margin)[1]
+            pool_a, real_a = pool_a + stake, real_a + stake
+        else:
+            pool_b, real_b = pool_b + stake, real_b + stake
+        odds = cover_odds(*compute_odds(pool_a, pool_b, min_odds, margin), real_a, real_b)
+        return odds[0] if team == row["team_a"] else odds[1]
 
     @staticmethod
     def _existing_bet_error(conn, match_id, user_id):
@@ -1082,6 +1193,9 @@ class Betting(commands.Cog):
             odds = self._odds_for_team(conn, row, bet["team"])      # this bet is already counted in the pool
             embed.add_field(name="Odds now", value=f"**{fmt_odds(odds)}**", inline=True)
             embed.add_field(name="Return at these odds", value=f"**{hcg(payout_for(bet['stake'], odds))}**", inline=True)
+            result_a, result_b, total = self._exposure(conn, row)
+            embed.add_field(name=f"Server result at today's odds ({hcg(total)} staked)", inline=False,
+                            value=self._exposure_text(row, result_a, result_b))
         elif bet["status"] == "accepted":             # no number here: it would go stale as odds move
             embed.add_field(name="Odds", value="Final odds apply at the result", inline=True)
         elif bet["status"] in ("won", "lost"):
@@ -1130,7 +1244,10 @@ class Betting(commands.Cog):
                 f"<@{u}> **{hcg(n)}**" for u, n in sorted(winners.items(), key=lambda x: -x[1])], "Nobody won.")
             self._add_lines(embed, "💔 Lost", [
                 f"<@{u}> {hcg(n)}" for u, n in sorted(losers.items(), key=lambda x: -x[1])], "Nobody lost.")
-            embed.add_field(name="Total to pay", value=f"**{hcg(sum(winners.values()))}**", inline=False)
+            paid_out = sum(winners.values())
+            embed.add_field(name="Total to pay", value=f"**{hcg(paid_out)}**", inline=False)
+            embed.add_field(name="Server result", inline=False,
+                            value=f"**{signed_hcg(staked - paid_out)}**  (stakes collected {hcg(staked)} − winnings paid {hcg(paid_out)})")
         else:
             lines = [f"{BET_ICON.get(b['status'], '')} <@{b['user_id']}> **{hcg(b['stake'])}** on {b['team']} "
                      f"@ {fmt_odds(self._odds_for_team(conn, row, b['team']))}"
@@ -1224,7 +1341,7 @@ class Betting(commands.Cog):
         embed.add_field(name="Return at these odds", value=f"**{hcg(payout_for(stake, odds))}**", inline=True)
         embed.add_field(name="\u200b", inline=False,
                         value=("Odds move as others bet. You're paid at the **final** odds. You can't change or repeat this bet.\n"
-                               "If one side has far more HCG than the other, winnings can be scaled down so total payouts never exceed total stakes."))
+                               "A side's odds can't be higher than the HCG staked can pay, so a heavily backed side shows lower odds."))
         view = ConfirmView(self, interaction.user.id, match_id, team, stake)
         self._swap_menu(interaction.message, view)
         await interaction.response.edit_message(embed=embed, view=view)
@@ -1413,10 +1530,6 @@ class Betting(commands.Cog):
             odds = bet["odds_locked"]
             embed.add_field(name="Final odds", value=f"**{fmt_odds(odds)}**", inline=True)
             embed.add_field(name="You receive", value=f"**{hcg(bet['payout'])}**", inline=True)
-            if status == "won" and bet["payout"] < payout_for(bet["stake"], odds):
-                embed.add_field(name="\u200b", inline=False, value=(
-                    "One side held far more HCG than the other, so winnings were scaled down together "
-                    "to keep total payouts within total stakes."))
         elif status == "refunded":
             embed.add_field(name="Stake to be returned", value=f"**{hcg(bet['stake'])}**", inline=True)
         return bet, embed, status + ("" if odds is None else " " + fmt_odds(odds))
@@ -1478,10 +1591,9 @@ class Betting(commands.Cog):
 
     # ------------------------------------------------------------------ bets: settlement helpers
     def _settle_bets(self, conn, row, winner):
-        """Pay each side at the final odds; bets never reviewed are cancelled. Called inside the settle transaction.
-
-        SAFETY CAP: total winnings paid never exceed the total HCG staked on the match. When one side holds far more
-        money than the other, the winners' payouts are scaled down together (rounded down) so the server cannot lose."""
+        """Pay each side at the final odds (stake x final odds). Bets never reviewed are cancelled. Called inside the
+        settle transaction. The final odds are already capped by cover_odds, so the server cannot lose; the check
+        below only absorbs 1-HCG rounding differences."""
         final = {row["team_a"]: row["final_odds_a"], row["team_b"]: row["final_odds_b"]}
         bets = conn.execute("SELECT * FROM odds_bets WHERE match_id=? AND status IN ('pending','accepted') ORDER BY id",
                             (row["id"],)).fetchall()
