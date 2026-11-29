@@ -4,13 +4,17 @@ Every command is listed with a plain description, usage, aliases and who can use
 Descriptions live in CURATED below; any command that is not in that table (for example a
 command you add later) is still discovered automatically and listed with generic text.
 """
+import io
 import math
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-PER_PAGE = 5
+from .h2h import fetch_avatar, render_png
+from .help_image import render_category_png, render_home_png
+
+PER_PAGE = 7
 INTERFACE = "Interface"
 EMBED_COLOR = discord.Color.from_rgb(35, 105, 145)
 
@@ -32,6 +36,14 @@ CATEGORY_ORDER = [
     "Messaging",
     "Custom Image Commands",
     "Utility & Administration",
+    "Stock Market",
+    "Odds & Betting",
+    "Playing XI",
+    "Compare & Insights",
+    "Awards & POTD",
+    "Match Day",
+    "Points & Qualify",
+    "Moderation",
 ]
 
 CATEGORY_EMOJI = {
@@ -40,6 +52,8 @@ CATEGORY_EMOJI = {
     "Fielding": "🧤", "Results": "📢", "Reserves": "📅", "Groups & Schedules": "🧩",
     "Predictions": "🔮", "Draws": "🎲", "MVP": "⭐", "AutoLock": "🔒",
     "Messaging": "✉️", "Custom Image Commands": "🖼️", "Utility & Administration": "⚙️",
+    "Stock Market": "📈", "Odds & Betting": "🎟️", "Playing XI": "🧢", "Compare & Insights": "🔍",
+    "Awards & POTD": "🏅", "Match Day": "📣", "Points & Qualify": "🧮", "Moderation": "🛡️",
 }
 
 # Who can use a command (plain words).
@@ -289,6 +303,15 @@ COG_CATEGORIES = {
     "predictions": "Predictions", "livedraws": "Draws", "mvp": "MVP", "autolock": "AutoLock",
     "dmextension": "Messaging", "customimagecommands": "Custom Image Commands",
     "utility": "Utility & Administration", "noteam": "Team Administration",
+    "stocks": "Stock Market", "betting": "Odds & Betting", "playingxi": "Playing XI",
+    "playerh2h": "Compare & Insights", "compareteams": "Compare & Insights", "testversus": "Compare & Insights",
+    "similar": "Compare & Insights", "strengths": "Compare & Insights", "insights": "Compare & Insights",
+    "streaks": "Compare & Insights", "teamleaders": "Compare & Insights",
+    "awards": "Awards & POTD", "playeroftheday": "Awards & POTD",
+    "matchday": "Match Day", "reschedule": "Match Day", "matchnumbers": "Match Day", "matchpreview": "Match Day",
+    "pointstable": "Points & Qualify", "qualify": "Points & Qualify",
+    "batterfieldingdropstats": "Fielding", "battercatches": "Fielding", "fielderlines": "Fielding",
+    "autoresults": "Results", "reservenumbering": "Reserves", "moderation": "Moderation",
 }
 
 
@@ -401,30 +424,39 @@ def ordered_categories(entries):
     return categories
 
 
+def short_desc(text):
+    text = " ".join(str(text or "").split())
+    return text or "No description provided."
+
+
 class HelpView(discord.ui.View):
-    def __init__(self, bot, categories, entries, owner_id=None):
-        super().__init__(timeout=180)
-        self.bot = bot
+    """The help picture with a category menu, Home and Previous / Next buttons."""
+
+    def __init__(self, cog, ctx, categories, entries, start=INTERFACE):
+        super().__init__(timeout=300)
+        self.cog = cog
+        self.bot = cog.bot
+        self.ctx = ctx
+        self.owner_id = ctx.author.id
         self.categories = categories
         self.entries = entries
-        self.owner_id = owner_id
-        self.category = INTERFACE if INTERFACE in categories else categories[0]
+        self.category = start if start in categories else INTERFACE
         self.page = 0
         self.message = None
-        options = []
-        for c in categories[:25]:
+        self._cache = {}
+        options = [discord.SelectOption(label="Home", value=INTERFACE, emoji=CATEGORY_EMOJI[INTERFACE],
+                                        description="All categories", default=(self.category == INTERFACE))]
+        for c in [c for c in categories if c != INTERFACE][:24]:
             count = len(entries.get(c, []))
-            options.append(discord.SelectOption(
-                label=c[:100], value=c, default=(c == self.category),
-                emoji=CATEGORY_EMOJI.get(c), description=(f"{count} command(s)" if c != INTERFACE else "Start here"),
-            ))
+            options.append(discord.SelectOption(label=c[:100], value=c, emoji=CATEGORY_EMOJI.get(c),
+                                                description=f"{count} command(s)", default=(c == self.category)))
         self.selector = discord.ui.Select(placeholder="Choose a command category", options=options, row=1)
         self.selector.callback = self.choose_category
         self.add_item(self.selector)
         self.refresh()
 
     async def interaction_check(self, interaction):
-        if self.owner_id is not None and interaction.user.id != self.owner_id:
+        if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
                 "Only the person who ran `+help` can use this menu. Run `+help` for your own.", ephemeral=True)
             return False
@@ -438,77 +470,64 @@ class HelpView(discord.ui.View):
 
     def refresh(self):
         self.page = max(0, min(self.page, self.page_count() - 1))
-        self.prev.disabled = self.page == 0
-        self.next.disabled = self.page >= self.page_count() - 1
+        home = self.category == INTERFACE
+        self.prev.disabled = home or self.page == 0
+        self.next.disabled = home or self.page >= self.page_count() - 1
+        self.home.disabled = home
 
-    def make_embed(self):
+    async def picture(self):
+        key = (self.category, self.page)
+        if key in self._cache:
+            return self._cache[key]
+        guild = getattr(self.ctx.guild, "name", None)
         if self.category == INTERFACE:
-            total = sum(len(v) for v in self.entries.values())
-            embed = discord.Embed(
-                title="Googli Manager | Interface",
-                description=(
-                    "Welcome to the command guide. Use the category menu to browse each part of the bot, "
-                    "and use **Previous** / **Next** to move through longer lists.\n\n"
-                    "**Created and maintained by:** .q2727. / punitaec\n"
-                    "**What it does:** Manages tournament matches, teams, statistics, leaderboards, fielding, "
-                    "results, reserves, groups and schedules, draws, and server utilities.\n\n"
-                    "**How to use it:** Prefix commands start with `+`. Match-management slash commands "
-                    "start with `/` and can also be selected from Discord's slash-command menu.\n"
-                    "**Tip:** `+help <command>` shows full details for one command, e.g. `+help fieldingstats`.\n\n"
-                    "Access notes describe existing restrictions; this help menu does not grant permissions."
-                ), color=EMBED_COLOR
-            )
-            avatar = getattr(getattr(self.bot, "user", None), "display_avatar", None)
-            if avatar:
-                embed.set_thumbnail(url=avatar.url)
-            lines = [
-                f"{CATEGORY_EMOJI.get(c, '•')} **{c}** — {len(self.entries.get(c, []))}"
-                for c in self.categories if c != INTERFACE
-            ]
-            embed.add_field(name=f"Categories ({total} commands)", value="\n".join(lines)[:1024] or "None", inline=False)
-            embed.add_field(name="Access guide",
-                            value=(f"**{EVERYONE}** — anyone can run it.\n"
-                                   f"**{WHITELIST}** — the owner can give a role access with `+whitelist`.\n"
-                                   f"**{OWNER}** — cannot be delegated."),
-                            inline=False)
-            embed.set_footer(text="GOOGLI MANAGER • COMMAND GUIDE")
-            return embed
+            avatar = None
+            try:
+                avatar = await fetch_avatar(self.bot, self.bot.user)
+            except Exception:
+                pass
+            shown = [c for c in self.categories if c != INTERFACE]
+            data = {"guild": guild, "avatar": avatar, "name": "Googli Manager", "prefix": "+",
+                    "total": sum(len(v) for v in self.entries.values()),
+                    "categories": [(c, len(self.entries.get(c, []))) for c in shown]}
+            png = await render_png(render_home_png, data)
+        else:
+            shown = [c for c in self.categories if c != INTERFACE]
+            start = self.page * PER_PAGE
+            rows = [{"name": it["name"], "usage": it["usage"], "desc": short_desc(it["description"]), "access": it["access"]}
+                    for it in self.items()[start:start + PER_PAGE]]
+            data = {"guild": guild, "name": self.category, "index": shown.index(self.category), "page": self.page,
+                    "pages": self.page_count(), "count": len(self.items()), "items": rows, "per_page": PER_PAGE}
+            png = await render_png(render_category_png, data)
+        if len(self._cache) > 40:
+            self._cache.clear()
+        self._cache[key] = png
+        return png
 
-        items = self.items()
-        pages = self.page_count()
-        embed = discord.Embed(
-            title=f"{CATEGORY_EMOJI.get(self.category, '')} Googli Manager | {self.category}".strip(),
-            description=f"Commands in this category  ·  Page {self.page + 1} of {pages}",
-            color=EMBED_COLOR
-        )
-        start = self.page * PER_PAGE
-        for index, item in enumerate(items[start:start + PER_PAGE], start=start + 1):
-            value = (
-                f"{item['description']}\n"
-                f"**Usage:** `{item['usage']}`\n"
-                f"**Aliases:** {item['aliases']}\n"
-                f"**Who can use it:** {item['access']}\n​"
-            )
-            embed.add_field(name=f"{index}. `{item['name']}`"[:256], value=value[:1024], inline=False)
-        if not items:
-            embed.description = "No commands were found in this category."
-        embed.set_footer(text=f"{len(items)} command(s) in this category • Use the menu to switch categories")
-        return embed
+    async def file(self):
+        name = "help.png" if self.category == INTERFACE else f"help_{self.page + 1}.png"
+        return discord.File(io.BytesIO(await self.picture()), filename=name)
+
+    async def update(self, interaction):
+        self.refresh()
+        for option in self.selector.options:
+            option.default = option.value == self.category
+        await interaction.response.defer()
+        await interaction.edit_original_response(attachments=[await self.file()], view=self)
 
     async def choose_category(self, interaction):
         self.category = self.selector.values[0]
         self.page = 0
-        for option in self.selector.options:
-            option.default = option.value == self.category
         await self.update(interaction)
-
-    async def update(self, interaction):
-        self.refresh()
-        await interaction.response.edit_message(embed=self.make_embed(), view=self)
 
     @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary, row=0)
     async def prev(self, interaction, button):
         self.page -= 1
+        await self.update(interaction)
+
+    @discord.ui.button(label="Home", style=discord.ButtonStyle.success, row=0)
+    async def home(self, interaction, button):
+        self.category, self.page = INTERFACE, 0
         await self.update(interaction)
 
     @discord.ui.button(label="Next", style=discord.ButtonStyle.primary, row=0)
@@ -533,31 +552,36 @@ class HelpMenu(commands.Cog):
 
     @commands.command(name="help", aliases=["commands"])
     async def help_menu(self, ctx, *, command_name: str = None):
-        """Show the public interactive command guide, or details for one command."""
+        """Show the picture command guide, a category (+help stocks), or details for one command."""
         entries = build_entries(self.bot, ctx.guild)
+        categories = ordered_categories(entries)
+        start = INTERFACE
 
         if command_name:
             wanted = command_name.strip().lower().lstrip("+/").replace("  ", " ")
-            for items in entries.values():
-                for item in items:
-                    names = {item["name"].lower().lstrip("+/")}
-                    names.update(a.strip().lstrip("+").lower() for a in item["aliases"].split(",") if a.strip() != "None")
-                    if wanted in names:
-                        embed = discord.Embed(title=f"Googli Manager | {item['name']}",
-                                              description=item["description"], color=EMBED_COLOR)
-                        embed.add_field(name="Usage", value=f"`{item['usage']}`", inline=False)
-                        embed.add_field(name="Aliases", value=item["aliases"], inline=False)
-                        embed.add_field(name="Who can use it", value=item["access"], inline=False)
-                        embed.set_footer(text="Run +help for the full command guide")
-                        await ctx.reply(embed=embed, mention_author=False)
-                        return
-            await ctx.reply(f"I couldn't find a command called `{command_name}`. Run `+help` to browse all commands.",
-                            mention_author=False, allowed_mentions=discord.AllowedMentions.none())
-            return
+            for cat in categories:
+                if cat != INTERFACE and cat.lower() == wanted:
+                    start = cat
+            if start == INTERFACE:
+                for items in entries.values():
+                    for item in items:
+                        names = {item["name"].lower().lstrip("+/")}
+                        names.update(a.strip().lstrip("+").lower() for a in item["aliases"].split(",") if a.strip() != "None")
+                        if wanted in names:
+                            embed = discord.Embed(title=f"Googli Manager | {item['name']}",
+                                                  description=item["description"], color=EMBED_COLOR)
+                            embed.add_field(name="Usage", value=f"`{item['usage']}`", inline=False)
+                            embed.add_field(name="Aliases", value=item["aliases"], inline=False)
+                            embed.add_field(name="Who can use it", value=item["access"], inline=False)
+                            embed.set_footer(text="Run +help for the full command guide")
+                            await ctx.reply(embed=embed, mention_author=False)
+                            return
+                await ctx.reply(f"I couldn't find a command or category called `{command_name}`. Run `+help` to browse all commands.",
+                                mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+                return
 
-        categories = ordered_categories(entries)
-        view = HelpView(self.bot, categories, entries, owner_id=ctx.author.id)
-        view.message = await ctx.reply(embed=view.make_embed(), view=view, mention_author=False)
+        view = HelpView(self, ctx, categories, entries, start)
+        view.message = await ctx.reply(file=await view.file(), view=view, mention_author=False)
 
 
 async def setup(bot):
