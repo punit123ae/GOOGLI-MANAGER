@@ -861,6 +861,91 @@ class Betting(commands.Cog):
                         pass
         await self._odds_changed(ctx.guild, match_id)
 
+    @staticmethod
+    def _team_code(name):
+        """HV for High Voltages, DE for Destiny: initials of a long name, first two letters of a short one."""
+        words = [w for w in re.split(r"[^A-Za-z0-9]+", str(name)) if w]
+        if len(words) >= 2:
+            return "".join(w[0] for w in words[:3]).upper()
+        return (words[0][:2] if words else "??").upper()
+
+    @staticmethod
+    def _k(value):
+        """167000 -> 167K, 242150 -> 242.15K, 1500000 -> 1.5M."""
+        value = int(value)
+        if abs(value) >= 1_000_000:
+            return f"{value / 1_000_000:.2f}".rstrip("0").rstrip(".") + "M"
+        if abs(value) >= 1000:
+            return f"{value / 1000:.2f}".rstrip("0").rstrip(".") + "K"
+        return str(value)
+
+    @commands.command(name="winners", aliases=["betwinners", "paylist", "betpayouts", "winnerslist"])
+    @commands.guild_only()
+    async def winners(self, ctx, match_id=None):
+        """Post the winners list of a settled match, ready to pay: +winners [match#]"""
+        if not await self._allowed(ctx, "winners"):
+            return
+        with self._db() as conn:
+            if match_id is None:
+                row = conn.execute("SELECT * FROM odds_sim_matches WHERE guild_id=? AND deleted_at IS NULL AND "
+                                   "status='settled' ORDER BY id DESC LIMIT 1", (ctx.guild.id,)).fetchone()
+                if row is None:
+                    return await ctx.reply("No settled match yet. Settle one with `+setwinner <match#> <team>` first.",
+                                           mention_author=False)
+            else:
+                row = await self._need_match(ctx, conn, match_id, "+winners [match#]")
+                if row is None:
+                    return
+            if row["status"] != "settled":
+                return await ctx.reply(f"Match **#{row['number']}** is not settled yet. Use `+setwinner "
+                                       f"{row['number']} <team>` first.", mention_author=False)
+            bets = conn.execute("SELECT * FROM odds_bets WHERE match_id=? AND status IN ('won','lost') ORDER BY id",
+                                (row["id"],)).fetchall()
+            row = dict(row)
+        if not bets:
+            return await ctx.reply(f"Match **#{row['number']}** had no accepted bets.", mention_author=False)
+        code = {row["team_a"]: self._team_code(row["team_a"]), row["team_b"]: self._team_code(row["team_b"])}
+        if code[row["team_a"]] == code[row["team_b"]]:
+            code = {row["team_a"]: row["team_a"][:3].upper(), row["team_b"]: row["team_b"][:3].upper()}
+        arrow = "<a:arrow_arrow:1565966619291811984>"
+        won = [b for b in bets if b["status"] == "won"]
+        lost = [b for b in bets if b["status"] == "lost"]
+        staked = sum(b["stake"] for b in bets)
+        paid = sum(b["payout"] for b in won)
+        winner = row["winner"]
+        header = (f"{VS_EMOJI} **{BRAND} • MATCH #{row['number']}** {VS_EMOJI}\n"
+                  f"**{row['team_a']}** ({code[row['team_a']]}) vs **{row['team_b']}** ({code[row['team_b']]})\n"
+                  f"🏆 Winner: **{winner}** ({code.get(winner, '')})\n"
+                  f"📊 Final odds: **{code[row['team_a']]} {fmt_odds(row['final_odds_a'])}** • "
+                  f"**{code[row['team_b']]} {fmt_odds(row['final_odds_b'])}**\n"
+                  f"💰 Bets **{len(bets)}** • staked **{self._k(staked)}** • to pay **{self._k(paid)}**\n")
+        users = discord.AllowedMentions(users=True, roles=False, everyone=False)
+        quiet = discord.AllowedMentions.none()
+
+        async def send(text, mentions):
+            await ctx.send(text, allowed_mentions=mentions)
+
+        async def send_blocks(first, blocks, mentions):
+            message = first
+            for block in blocks:
+                if len(message) + len(block) + 1 > 1900:
+                    await send(message, mentions)
+                    message = ""
+                message += ("\n" if message else "") + block
+            if message.strip():
+                await send(message, mentions)
+
+        blocks = [f"{i}. <@{b['user_id']}> betted {self._k(b['stake'])} on **{code.get(b['team'], b['team'])}**\n"
+                  f"{arrow} WON **__{self._k(b['payout'])}__**\n" for i, b in enumerate(won, 1)]
+        if blocks:
+            await send_blocks(header + "\n**✅ WINNERS (to pay)**\n", blocks, users)
+        else:
+            await send(header + "\nNobody won this match.", quiet)
+        if lost:
+            blocks = [f"{i}. <@{b['user_id']}> betted {self._k(b['stake'])} on **{code.get(b['team'], b['team'])}**\n"
+                      f"{arrow} LOST **__{self._k(b['stake'])}__**\n" for i, b in enumerate(lost, 1)]
+            await send_blocks("**❌ LOST**\n", blocks, quiet)
+
     @commands.command(name="oddsdelete")
     @commands.guild_only()
     async def oddsdelete(self, ctx, match_id=None):
