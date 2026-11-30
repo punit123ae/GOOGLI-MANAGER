@@ -6,6 +6,8 @@
 +buy <player> <amount|all>  /  +sell <player> <amount|all>     each trade posts a receipt card
 +portfolio [@user]               holdings, 8 a page with buttons
 +wallet [@user]                  coins, shares worth, profit and loss, fees, trades
++cs <player> vs <player>        compare two stocks (see stocks_tools.py)
++advice [low|balanced|high]     buy / sell advisor (see stocks_tools.py)
 +stockset [name value|default]   (admins) base price, weights, share supply, limits and more
 +stockreset confirm              (admins) wipe every account and holding of this server
 
@@ -452,6 +454,7 @@ class Stocks(commands.Cog):
                 f"Only **{S['supply']}** shares exist of each player and you can hold **{S['max_per_user']}**.\n"
                 "`+stocks` market (buttons to change page)  •  `+stock <player>` one stock  •  `+stocks lb` richest\n"
                 "`+buy <player> <amount|all>`  •  `+sell <player> <amount|all>`  •  `+portfolio [@user]`  •  `+wallet [@user]`\n"
+                "`+cs <player> vs <player>` compare two stocks  •  `+advice` what to buy or sell for your risk level\n"
                 f"You start with **{S['start_cash']:,}** coins. Each buy and sell costs a {S['fee_pct']:g}% fee.",
                 mention_author=False)
         market, S = self._market(guild.id)
