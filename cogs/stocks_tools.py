@@ -1,6 +1,7 @@
 """Stock tools: compare two stocks and get buy / sell advice.
 
 +cs <player> vs <player>         compare two stocks side by side (aliases +comparestocks, +cstock)
++pricing                         everything that moves a price, with live numbers
 +hot                             the five hottest and coldest stocks by recent form
 +pricehistory <player>           match-by-match price history of one stock (+ph)
 +watch [<player>|remove <player>] your watchlist with price change since you added each stock
@@ -285,6 +286,38 @@ class StockTools(commands.Cog):
         verdict["a_score"], verdict["b_score"] = score_a, score_b
         return await stocks._draw(render_compare_png, {"guild": guild.name, "a": side(ua), "b": side(ub),
                                                        "rows": rows, "verdict": verdict})
+
+    # ------------------------------------------------------------------ +pricing
+    @commands.command(name="pricing", aliases=["howprice", "stockrules", "pricerules", "whatcounts"])
+    @commands.guild_only()
+    async def pricing(self, ctx):
+        """Everything that moves a stock price, with this server's live numbers."""
+        stocks = self.stocks
+        S = stocks._settings(ctx.guild.id)
+        embed = discord.Embed(title="📊 What moves a stock price", color=0x1ABC9C, description=(
+            f"Every player starts at **{S['base_price']:,}**. After each match their price moves by how they did "
+            "**compared with the league average**, so an average game changes nothing."))
+        embed.add_field(name="🏏 Batting", value=(
+            f"• **Runs**: {S['per_run']:g} coins per run above (or below) the average innings\n"
+            f"• **Strike rate**: {S['sr_weight']:g} coins per run above the league rate off the same balls\n"
+            f"• **Ducks**: {S['duck_penalty']:g} coins lost for a duck (fewer ducks than usual gains)"), inline=False)
+        embed.add_field(name="🎯 Bowling", value=(
+            f"• **Wickets**: {S['per_wicket']:g} coins per wicket above (or below) the average spell\n"
+            f"• **Economy**: {S['eco_weight']:g} coins per run saved against the league rate"), inline=False)
+        embed.add_field(name="🧤 Fielding", value=(
+            f"• **Catches**: {S['catch_bonus']:g} coins per catch above the average player\n"
+            f"• **Drops**: {S['drop_penalty']:g} coins lost per dropped catch above the average"), inline=False)
+        embed.add_field(name="⚖️ Fair both ways", value=(
+            "• In every match the **coins that go up equal the coins that go down**: profit and loss are equal.\n"
+            "• A great game really lifts a price and a bad one drops it: **no cap** on a single move"
+            + (f" (admins capped it at {S['max_move']:g}% per match)" if S.get("max_move") else "") + ".\n"
+            "• Moves are in percent, so +10% then -10% brings you back near where you started."), inline=False)
+        embed.add_field(name="💱 Trading", value=(
+            f"• **{S['supply']}** shares exist of each player, you can hold **{S['max_per_user']}** of one\n"
+            f"• **{S['fee_pct']:g}%** fee on every buy and sell, price never below **{S['min_price']:,}**\n"
+            f"• You start with **{S['start_cash']:,}** coins"), inline=False)
+        embed.set_footer(text="+stock <player> shows where one price came from  •  +cs compare  •  +advice picks")
+        await ctx.reply(embed=embed, mention_author=False)
 
     # ------------------------------------------------------------------ +hot
     @commands.command(name="hot", aliases=["form", "hotcold", "stockform", "trending"])

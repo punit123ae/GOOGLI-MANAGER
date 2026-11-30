@@ -80,7 +80,9 @@ def build_prices(matches_by_player, pars, S, fielding):
     A fair price with no built-in limit:
       1. each part (runs, wickets, strike rate, economy, ducks, fielding) is measured against the league average,
          so a great game lifts the price by exactly what it earned and a bad one drops it by the same rule;
-      2. optional: `max_move` > 0 squeezes each match's move through tanh (a cap, same for gains and losses) and
+      2. in every match the coins that go up equal the coins that go down (the gains and the losses are scaled to
+         their common average), so profit and loss are equal; no single move is capped;
+      2b. optional: `max_move` > 0 squeezes each match's move through tanh (a cap, same for gains and losses) and
          makes every match zero-sum; the default 0 leaves moves uncapped;
       3. moves are applied in log space (+x% then -x% lands back where it started), and a price gets harder to push
          away from the base the further it already is, so prices live between base / range and base x range."""
@@ -120,6 +122,16 @@ def build_prices(matches_by_player, pars, S, fielding):
     # the best and the worst move the same amount, which stops one huge knock from outweighing everybody's small
     # losses), then take the average move off so the match is zero-sum.
     from statistics import NormalDist
+    if not cap:
+        # No cap: nobody's move is limited, but in every match the total that goes up equals the total that goes
+        # down (both sides are scaled to their common average), so profit and loss stay equal across the league.
+        for group in by_match.values():
+            gain = sum(r["move"] for r in group if r["move"] > 0)
+            loss = -sum(r["move"] for r in group if r["move"] < 0)
+            if gain > 0 and loss > 0:
+                half = (gain + loss) / 2.0
+                for row in group:
+                    row["move"] *= half / gain if row["move"] > 0 else half / loss
     for group in (by_match.values() if cap else ()):
         n = len(group)
         if n >= 4:
