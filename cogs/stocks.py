@@ -18,7 +18,8 @@ amount off:
   what the league scores off the same balls), an economy edge (runs saved or leaked vs the league rate over the
   balls bowled), ducks against the usual duck rate, and fielding (catches above or below the average player,
   drops the other way, spread over the player's matches).
-Across the whole league the gains and losses cancel out. Each player has a limited number of shares and a
+Across the whole league the gains and losses cancel out (every match is zero-sum), and one match can only move a
+price by a few percent. Each player has a limited number of shares and a
 trader can hold only a few of each. Prices change only when stats are imported or settings change.
 """
 import asyncio
@@ -49,15 +50,19 @@ SETTINGS = {
     "maxshares": ("max_per_user", 5, 1, 10_000, "most shares of one player a trader can hold"),
     "start": ("start_cash", 1000, 0, 10 ** 12, "coins a new trader starts with"),
     "fee": ("fee_pct", 2, 0, 50, "percent charged on every buy and sell"),
+    "maxmove": ("max_move", 6, 0.5, 50, "most a price can move in one match, in percent (gains and losses use the same cap)"),
+    "range": ("price_range", 2.5, 1.1, 100, "a price stays between base / range and base x range (2.5 = 40% to 250% of base)"),
 }
-FLOAT_KEYS = {"per_run", "per_wicket", "sr_weight", "eco_weight", "duck_penalty", "catch_bonus", "drop_penalty", "fee_pct"}
-PRICE_KEYS = ("base", "run", "wicket", "sr", "eco", "duck", "catch", "drop", "minprice")
+FLOAT_KEYS = {"per_run", "per_wicket", "sr_weight", "eco_weight", "duck_penalty", "catch_bonus", "drop_penalty", "fee_pct",
+              "max_move", "price_range"}
+PRICE_KEYS = ("base", "run", "wicket", "sr", "eco", "duck", "catch", "drop", "minprice", "maxmove", "range")
 ALIASES = {"baseprice": "base", "base_price": "base", "price": "base", "runs": "run", "perrun": "run",
            "wickets": "wicket", "wkt": "wicket", "wkts": "wicket", "strikerate": "sr", "economy": "eco",
            "ducks": "duck", "catches": "catch", "fielding": "catch", "drops": "drop", "dropped": "drop",
            "min": "minprice", "minimum": "minprice", "shares": "supply", "total": "supply",
            "max": "maxshares", "limit": "maxshares", "cash": "start", "startcash": "start", "coins": "start",
-           "fees": "fee", "tax": "fee", "margin": "fee"}
+           "fees": "fee", "tax": "fee", "margin": "fee", "move": "maxmove", "maxchange": "maxmove",
+           "cap": "maxmove", "swing": "maxmove", "bounds": "range", "pricerange": "range"}
 PAGE_MARKET = 10
 PAGE_PORTFOLIO = 8
 BALLS_PER_OVER = 6
@@ -70,42 +75,87 @@ def fee_for(amount, fee_pct):
 def build_prices(matches_by_player, pars, S, fielding):
     """{uid: stock}. matches_by_player: per-match rows oldest first. pars: league averages. fielding: {uid: points}.
 
-    Every part is measured against the league average, so the league's gains and losses cancel out."""
-    out = {}
+    A fair, balanced price:
+      1. each part (runs, wickets, strike rate, economy, ducks, fielding) is measured against the league average;
+      2. the total is squeezed through tanh, so one match can never move a price by more than `max_move` percent,
+         up or down, and small moves stay (almost) exactly as measured;
+      3. in every match the average move of its players is taken off, so the gains of the match's players equal
+         their losses (the league is zero-sum, nobody farms profit while the rest cannot lose);
+      4. moves are applied in log space (+x% then -x% lands back where it started), and a price gets harder to push
+         away from the base the further it already is, so prices live between base / range and base x range."""
+    import math
+    cap = max(0.1, float(S.get("max_move", 6)))
+    limit = math.log(max(1.05, float(S.get("price_range", 2.5))))
+    base_price = max(1.0, float(S["base_price"]))
+    staged, by_match = {}, {}
     for uid, matches in matches_by_player.items():
         total = {"runs": 0.0, "wickets": 0.0, "sr": 0.0, "eco": 0.0, "duck": 0.0, "field": 0.0}
         field_each = fielding.get(uid, 0.0) / len(matches)
-        history, deltas = [], []
-        runs = balls = conceded = bowled = wickets = ducks = 0
-        value = float(S["base_price"])
-        for m in matches:
+        rows = []
+        for i, m in enumerate(matches):
             parts = dict.fromkeys(total, 0.0)
+            is_duck = False
             if m["balls_faced"] > 0:
                 parts["runs"] = (m["runs"] - pars["avg_runs"]) * S["per_run"]
                 parts["sr"] = (m["runs"] - m["balls_faced"] * pars["bat"]) * S["sr_weight"]
                 is_duck = m["runs"] == 0 and not m["not_out"]
                 parts["duck"] = -S["duck_penalty"] * ((1.0 if is_duck else 0.0) - pars["duck_rate"])
-                ducks += 1 if is_duck else 0
             if m["balls_bowled"] > 0:
                 parts["wickets"] = (m["wickets"] - pars["avg_wkts"]) * S["per_wicket"]
                 parts["eco"] = (m["balls_bowled"] * pars["bowl"] - m["runs_conceded"]) * S["eco_weight"]
             parts["field"] = field_each
             for k, v in parts.items():
                 total[k] += v
+            raw_pct = sum(parts.values()) / base_price * 10.0           # the old "percent" before squeezing
+            move = cap * math.tanh(raw_pct / cap)                       # smooth, symmetric, never beyond +-cap
+            row = {"move": move, "raw": raw_pct, "duck": is_duck, "m": m}
+            rows.append(row)
+            if m.get("sid") is not None:
+                by_match.setdefault(m["sid"], []).append(row)
+        staged[uid] = (total, rows)
+    # Per match: blend what each player did with where they ranked among the match's players (a rank is symmetric,
+    # the best and the worst move the same amount, which stops one huge knock from outweighing everybody's small
+    # losses), then take the average move off so the match is zero-sum.
+    from statistics import NormalDist
+    for group in by_match.values():
+        n = len(group)
+        if n >= 4:
+            order = sorted(range(n), key=lambda i: group[i]["raw"])
+            rank = [0.0] * n
+            i = 0
+            while i < n:
+                j = i
+                while j + 1 < n and group[order[j + 1]]["raw"] == group[order[i]]["raw"]:
+                    j += 1
+                for k in range(i, j + 1):
+                    rank[order[k]] = (i + j) / 2.0                           # ties share their average rank
+                i = j + 1
+            top = NormalDist().inv_cdf(1 - 0.5 / n)
+            for idx, row in enumerate(group):
+                q = NormalDist().inv_cdf((rank[idx] + 0.5) / n) / top
+                row["move"] = 0.5 * row["move"] + 0.5 * cap * 0.8 * max(-1.0, min(1.0, q))
+        if n >= 2:
+            mean = sum(r["move"] for r in group) / n
+            for row in group:
+                row["move"] -= mean
+
+    out = {}
+    for uid, (total, rows) in staged.items():
+        history, deltas = [], []
+        runs = balls = conceded = bowled = wickets = ducks = 0
+        value = float(S["base_price"])
+        for row in rows:
+            m = row["m"]
+            move = row["move"]
+            drift = math.log(max(value, 1e-9) / base_price)
+            if move * drift > 0:                                        # pushing further from the base: resistance
+                move *= max(0.1, 1.0 - (abs(drift) / limit) ** 2)
             before = max(S["min_price"], int(round(value)))
-
-            # Convert the performance score into a percentage of the base price.
-            # This keeps movement consistent at 100, 50k, or any other base price.
-            # Negative scores lower the stock; positive scores raise it.
-            raw_delta = sum(parts.values())
-            base_price = max(1.0, float(S["base_price"]))
-            move_pct = (raw_delta / base_price) * 10.0
-            move_pct = max(-8.0, min(8.0, move_pct))
-
-            value = max(float(S["min_price"]), value * (1.0 + move_pct / 100.0))
+            value = max(float(S["min_price"]), value * math.exp(move / 100.0))
             now = max(S["min_price"], int(round(value)))
             deltas.append(now - before)
             history.append(now)
+            ducks += 1 if row["duck"] else 0
             runs += m["runs"]; balls += m["balls_faced"]; conceded += m["runs_conceded"]
             bowled += m["balls_bowled"]; wickets += m["wickets"]
         price = history[-1]
@@ -226,9 +276,11 @@ class Stocks(commands.Cog):
         if hit and hit[0] == version:
             return hit[1], S
         rows = db.execute(
-            "SELECT p.user_id,p.runs,p.balls_faced,p.runs_conceded,p.balls_bowled,p.wickets,p.not_out "
+            "SELECT p.user_id,p.runs,p.balls_faced,p.runs_conceded,p.balls_bowled,p.wickets,p.not_out,"
+            "p.source_message_id AS sid "
             "FROM player_match_stats p JOIN stats_imports i ON i.source_message_id=p.source_message_id "
-            "WHERE i.guild_id=? AND COALESCE(i.competition,'MAIN TOURNAMENT')='MAIN TOURNAMENT' "            "ORDER BY i.imported_at, p.source_message_id", (int(guild_id),)).fetchall()
+            "WHERE i.guild_id=? AND COALESCE(i.competition,'MAIN TOURNAMENT')='MAIN TOURNAMENT' "
+            "ORDER BY i.imported_at, p.source_message_id", (int(guild_id),)).fetchall()
         per = {}
         runs = balls = conceded = bowled = wkts = innings = spells = ducks = 0
         for r in rows:

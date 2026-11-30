@@ -122,6 +122,7 @@ class GoogIManagerBot(commands.Bot):
             "cogs.matchpreview",
             "cogs.xi",
             "cogs.stocks",
+            "cogs.stocks_tools",
             "cogs.potd",
             "cogs.insights",
             "cogs.memory_trim",
