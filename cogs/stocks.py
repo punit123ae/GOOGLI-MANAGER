@@ -261,7 +261,9 @@ class Stocks(commands.Cog):
     # ------------------------------------------------------------------ settings
     def _settings(self, guild_id):
         S = {key: default for key, default, _lo, _hi, _t in SETTINGS.values()}
+        chosen = set()
         for row in self.bot.db.execute("SELECT key, value FROM stock_settings WHERE guild_id=?", (int(guild_id),)):
+            chosen.add(row["key"])
             if row["key"] in S:
                 S[row["key"]] = float(row["value"]) if row["key"] in FLOAT_KEYS else int(row["value"])
 
@@ -271,6 +273,8 @@ class Stocks(commands.Cog):
         for key in ("per_run", "per_wicket", "sr_weight", "eco_weight",
                     "duck_penalty", "catch_bonus", "drop_penalty", "min_price"):
             S[key] = S[key] * scale
+        if "start_cash" not in chosen:                      # an unchanged starting wallet grows with the base price
+            S["start_cash"] = int(round(S["start_cash"] * scale))
         return S
 
     # ------------------------------------------------------------------ market data
