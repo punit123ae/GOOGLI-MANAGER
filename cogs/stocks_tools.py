@@ -322,7 +322,7 @@ class StockTools(commands.Cog):
         await ctx.reply(embed=embed, mention_author=False)
 
     # ------------------------------------------------------------------ +hot
-    @commands.command(name="hot", aliases=["form", "hotcold", "stockform", "trending"])
+    @commands.command(name="hot", aliases=["hotcold", "stockform", "trending"])
     @commands.guild_only()
     async def hot(self, ctx):
         """The stocks in the best and the worst form over their last three matches."""
