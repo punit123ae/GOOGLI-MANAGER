@@ -55,7 +55,7 @@ SETTINGS = {
     "minprice": ("min_price", 5_000, 1, 100_000_000, "a price never drops below this"),
     "supply": ("supply", 30, 1, 10_000, "shares that exist of each player"),
     "maxshares": ("max_per_user", 5, 1, 10_000, "most shares of one player a trader can hold"),
-    "start": ("start_cash", 500_000, 0, 10 ** 12, "coins a new trader starts with"),
+    "start": ("start_cash", 1000, 0, 10 ** 12, "coins a new trader starts with"),
     "fee": ("fee_pct", 2, 0, 50, "percent charged on every buy and sell"),
 }
 FLOAT_KEYS = {"fee_pct"}
