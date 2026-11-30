@@ -123,6 +123,7 @@ class GoogIManagerBot(commands.Bot):
             "cogs.xi",
             "cogs.stocks",
             "cogs.stocks_tools",
+            "cogs.watermark",
             "cogs.potd",
             "cogs.insights",
             "cogs.memory_trim",
