@@ -135,7 +135,7 @@ class Insights(commands.Cog):
             await ctx.send("I couldn't compare those players. Check the bot logs.")
 
     # ------------------------------------------------------------------ +form
-    @commands.command(name="form", aliases=["playerform", "recentform"])
+    @commands.command(name="playerform", aliases=["recentform", "pform"])
     @commands.guild_only()
     async def form(self, ctx, *, player: str = ""):
         """Recent form: +form (you) or +form @player."""
