@@ -295,26 +295,28 @@ class StockTools(commands.Cog):
         stocks = self.stocks
         S = stocks._settings(ctx.guild.id)
         embed = discord.Embed(title="📊 What moves a stock price", color=0x1ABC9C, description=(
-            f"Every player starts at **{S['base_price']:,}**. After each match their price moves by how they did "
-            "**compared with the league average**, so an average game changes nothing."))
+            f"Every player starts at **{S['base_price']:,}**. After each match the price changes by these coin rules "
+            f"(no averages): gains add, losses take away. It never drops below **{S['min_price']:,}**."))
         embed.add_field(name="🏏 Batting", value=(
-            f"• **Runs**: {S['per_run']:g} coins per run above (or below) the average innings\n"
-            f"• **Strike rate**: {S['sr_weight']:g} coins per run above the league rate off the same balls\n"
-            f"• **Ducks**: {S['duck_penalty']:g} coins lost for a duck (fewer ducks than usual gains)"), inline=False)
+            f"• **{S['run_threshold']} runs or more**: **{S['per_run']:g}** coins for every run\n"
+            f"• **Under {S['run_threshold']} runs**: **{S['run_low']:g}** coins for every run\n"
+            f"• **Out cheaply**: -{S['pen_u20']:g} (10-19), -{S['pen_u10']:g} (5-9), -{S['pen_u5']:g} (1-4)\n"
+            f"• **Duck** (out for 0): -{S['duck_penalty']:g}\n"
+            f"• **Batting average** (after 3 innings): +{S['bat_avg_bonus']:g} at 30+, +{S['bat_avg_bonus'] / 2:g} at 20+, "
+            f"-{S['bat_avg_bonus'] / 2:g} under 10"), inline=False)
         embed.add_field(name="🎯 Bowling", value=(
-            f"• **Wickets**: {S['per_wicket']:g} coins per wicket above (or below) the average spell\n"
-            f"• **Economy**: {S['eco_weight']:g} coins per run saved against the league rate"), inline=False)
+            f"• **Wicket**: +{S['per_wicket']:g} each\n"
+            f"• **Runs conceded**: -{S['run_conceded']:g} each\n"
+            f"• **Strike rate** (balls per wicket): under 6 = +{S['bowl_sr_bonus']:g}, under 9 = +{S['bowl_sr_bonus'] / 2:g}, "
+            f"18+ or no wicket = -{S['bowl_sr_bonus'] / 2:g}\n"
+            f"• **Economy** (2+ overs): 6 or less = +{S['eco_bonus']:g}, 8 or less = +{S['eco_bonus'] / 2:g}, "
+            f"10+ = -{S['eco_bonus'] / 2:g}, 12+ = -{S['eco_bonus']:g}"), inline=False)
         embed.add_field(name="🧤 Fielding", value=(
-            f"• **Catches**: {S['catch_bonus']:g} coins per catch above the average player\n"
-            f"• **Drops**: {S['drop_penalty']:g} coins lost per dropped catch above the average"), inline=False)
-        embed.add_field(name="⚖️ Fair both ways", value=(
-            "• In every match the **coins that go up equal the coins that go down**: profit and loss are equal.\n"
-            "• A great game really lifts a price and a bad one drops it: **no cap** on a single move"
-            + (f" (admins capped it at {S['max_move']:g}% per match)" if S.get("max_move") else "") + ".\n"
-            "• Moves are in percent, so +10% then -10% brings you back near where you started."), inline=False)
+            f"• **Catch**: +{S['catch_bonus']:g} each\n"
+            f"• **Dropped catch**: -{S['drop_penalty']:g} each"), inline=False)
         embed.add_field(name="💱 Trading", value=(
             f"• **{S['supply']}** shares exist of each player, you can hold **{S['max_per_user']}** of one\n"
-            f"• **{S['fee_pct']:g}%** fee on every buy and sell, price never below **{S['min_price']:,}**\n"
+            f"• **{S['fee_pct']:g}%** fee on every buy and sell\n"
             f"• You start with **{S['start_cash']:,}** coins"), inline=False)
         embed.set_footer(text="+stock <player> shows where one price came from  •  +cs compare  •  +advice picks")
         await ctx.reply(embed=embed, mention_author=False)

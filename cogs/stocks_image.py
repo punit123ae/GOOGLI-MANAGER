@@ -296,9 +296,9 @@ def render_stock(data):
     _tile_glass(c, (896, 242, 1550, 852), BLUE)
     _text(d, (928, 278), "WHERE THE COINS CAME FROM", 18, BLUE, "lm", "head")
     _waterfall(c, (896, 242, 1550, 852), data)
-    facts = [("STRIKE RATE", f"{data['sr']:.0f}", f"LEAGUE {data['sr_par']:.0f}", BLUE),
+    facts = [("STRIKE RATE", f"{data['sr']:.0f}", "RUNS / 100 BALLS", BLUE),
              ("WICKETS", str(data["wickets"]), f"{data['wpo']:.1f} / OVER", VIOLET),
-             ("ECONOMY", f"{data['eco']:.1f}", f"LEAGUE {data['eco_par']:.1f}", GOLD),
+             ("ECONOMY", f"{data['eco']:.1f}", "RUNS / OVER", GOLD),
              ("DUCKS", str(data["ducks"]), "OUT FOR 0", DOWN),
              ("CATCHES", str(data["catches"]), "TAKEN", UP),
              ("DROPS", str(data["drops"]), "DROPPED", DOWN)]
