@@ -1,6 +1,9 @@
 """Stock tools: compare two stocks and get buy / sell advice.
 
 +cs <player> vs <player>         compare two stocks side by side (aliases +comparestocks, +cstock)
++hot                             the five hottest and coldest stocks by recent form
++pricehistory <player>           match-by-match price history of one stock (+ph)
++watch [<player>|remove <player>] your watchlist with price change since you added each stock
 +advice [low|balanced|high] [balance|free]
                                  the stock advisor: asks how much risk you want and whether to plan around your
                                  coin balance, then shows what to buy and which of your shares to sell or hold
@@ -171,6 +174,9 @@ class AdviceView(discord.ui.View):
 class StockTools(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        bot.db.execute("CREATE TABLE IF NOT EXISTS stock_watch (guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, "
+                       "player_id INTEGER NOT NULL, price INTEGER NOT NULL, PRIMARY KEY (guild_id, user_id, player_id))")
+        bot.db.commit()
 
     @property
     def stocks(self):
@@ -280,6 +286,111 @@ class StockTools(commands.Cog):
         return await stocks._draw(render_compare_png, {"guild": guild.name, "a": side(ua), "b": side(ub),
                                                        "rows": rows, "verdict": verdict})
 
+    # ------------------------------------------------------------------ +hot
+    @commands.command(name="hot", aliases=["form", "hotcold", "stockform", "trending"])
+    @commands.guild_only()
+    async def hot(self, ctx):
+        """The stocks in the best and the worst form over their last three matches."""
+        stocks = self.stocks
+        market, S = stocks._market(ctx.guild.id)
+        if not market:
+            return await stocks._empty(ctx)
+        tickers = stocks._tickers(ctx.guild, market)
+        base = S["base_price"]
+        form = {u: features(s, base)["mom"] for u, s in market.items() if s["games"] >= 2}
+        if not form:
+            return await ctx.reply("Not enough matches yet: stocks need at least 2 games.", mention_author=False)
+        order = sorted(form, key=lambda u: (-form[u], u))
+
+        def line(u):
+            s = market[u]
+            return (f"`{tickers[u]:<5}` **{stocks._name(ctx.guild, u)}**: {form[u]:+.1f}% over 3 games "
+                    f"(price {s['price']:,})")
+        embed = discord.Embed(title="🔥 Hot and ❄️ cold stocks", color=0xF39C12)
+        embed.add_field(name="🔥 Hottest form", value="\n".join(line(u) for u in order[:5]), inline=False)
+        embed.add_field(name="❄️ Coldest form", value="\n".join(line(u) for u in reversed(order[-5:])), inline=False)
+        embed.set_footer(text="Form = how much the price moved over the last 3 matches. Try +advice for picks.")
+        await ctx.reply(embed=embed, mention_author=False)
+
+    # ------------------------------------------------------------------ +pricehistory
+    @commands.command(name="pricehistory", aliases=["ph", "stockhistory", "phistory"])
+    @commands.guild_only()
+    async def pricehistory(self, ctx, *, player: str = ""):
+        """Match-by-match price history of one stock: +pricehistory <player>"""
+        stocks = self.stocks
+        market, S = stocks._market(ctx.guild.id)
+        if not market:
+            return await stocks._empty(ctx)
+        if not player.strip():
+            return await ctx.reply("Usage: `+pricehistory <player>`", mention_author=False)
+        tickers = stocks._tickers(ctx.guild, market)
+        uid, error = stocks._find(ctx.guild, market, tickers, player.strip())
+        if error:
+            return await ctx.reply(error, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+        s = market[uid]
+        rows, prev = [], S["base_price"]
+        for i, price in enumerate(s["history"], 1):
+            pct = (price - prev) / prev * 100 if prev else 0.0
+            rows.append(f"`{i:>2}` {'🟢' if price > prev else '🔴' if price < prev else '⚪'} "
+                        f"{price:,} ({price - prev:+,}, {pct:+.1f}%)")
+            prev = price
+        top, low = max(s["history"]), min(s["history"])
+        embed = discord.Embed(title=f"📜 {stocks._name(ctx.guild, uid)} ({tickers[uid]}) price history",
+                              description="\n".join(rows[-15:]), color=0x3498DB)
+        embed.set_footer(text=f"Now {s['price']:,}  •  High {top:,}  •  Low {low:,}  •  Start {S['base_price']:,}"
+                              f"{'  •  last 15 matches shown' if len(rows) > 15 else ''}")
+        await ctx.reply(embed=embed, mention_author=False)
+
+    # ------------------------------------------------------------------ +watch
+    @commands.command(name="watch", aliases=["watchlist", "wl", "follow"])
+    @commands.guild_only()
+    async def watch(self, ctx, action: str = "", *, player: str = ""):
+        """Your watchlist: +watch <player> to add, +watch remove <player>, +watch to see it with price changes."""
+        stocks = self.stocks
+        market, S = stocks._market(ctx.guild.id)
+        if not market:
+            return await stocks._empty(ctx)
+        db, gid, me = self.bot.db, ctx.guild.id, ctx.author.id
+        tickers = stocks._tickers(ctx.guild, market)
+        word = action.casefold()
+        removing = word in ("remove", "rm", "delete", "del", "unwatch")
+        adding = word in ("add", "+")
+        query = player.strip() if (removing or adding) else f"{action} {player}".strip()
+        if query:
+            uid, error = stocks._find(ctx.guild, market, tickers, query)
+            if error:
+                return await ctx.reply(error, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+            name = stocks._name(ctx.guild, uid)
+            if removing:
+                db.execute("DELETE FROM stock_watch WHERE guild_id=? AND user_id=? AND player_id=?", (gid, me, uid))
+                db.commit()
+                return await ctx.reply(f"Removed **{name}** from your watchlist.", mention_author=False,
+                                       allowed_mentions=discord.AllowedMentions.none())
+            count = db.execute("SELECT COUNT(*) FROM stock_watch WHERE guild_id=? AND user_id=?", (gid, me)).fetchone()[0]
+            if count >= 15:
+                return await ctx.reply("Your watchlist is full (15). Remove one with `+watch remove <player>`.",
+                                       mention_author=False)
+            db.execute("INSERT OR REPLACE INTO stock_watch (guild_id, user_id, player_id, price) VALUES (?,?,?,?)",
+                       (gid, me, uid, market[uid]["price"]))
+            db.commit()
+            return await ctx.reply(f"👀 Watching **{name}** from **{market[uid]['price']:,}**. "
+                                   "`+watch` shows how it has moved since.", mention_author=False,
+                                   allowed_mentions=discord.AllowedMentions.none())
+        rows = db.execute("SELECT player_id, price FROM stock_watch WHERE guild_id=? AND user_id=?", (gid, me)).fetchall()
+        rows = [(int(r[0]), int(r[1])) for r in rows if int(r[0]) in market]
+        if not rows:
+            return await ctx.reply("Your watchlist is empty. Add a stock with `+watch <player>`.", mention_author=False)
+        lines = []
+        for uid, start in rows:
+            s = market[uid]
+            pct = (s["price"] - start) / start * 100 if start else 0.0
+            lines.append(f"{'🟢' if pct > 0 else '🔴' if pct < 0 else '⚪'} `{tickers[uid]:<5}` "
+                         f"**{stocks._name(ctx.guild, uid)}**: {s['price']:,} "
+                         f"({pct:+.1f}% since you added it at {start:,}, last game {s['change']:+.1f}%)")
+        embed = discord.Embed(title="👀 Your watchlist", description="\n".join(lines), color=0x9B59B6)
+        embed.set_footer(text="+watch <player> adds  •  +watch remove <player> removes")
+        await ctx.reply(embed=embed, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+
     # ------------------------------------------------------------------ +advice
     def advise(self, guild, user, risk, mode):
         """The advisor's picks as plain data (no images)."""
@@ -337,7 +448,7 @@ class StockTools(commands.Cog):
                 no_buy = "NO STOCKS WITH ROOM LEFT"
 
         take_profit, stop_loss = SELL_RULES[risk]
-        ceiling = base * S["price_range"] * 0.85
+        ceiling = base * S["price_range"] * 0.85 if S.get("price_range") else float("inf")
         sells = []
         for uid, h in holdings.items():
             s = market.get(uid)

@@ -52,8 +52,8 @@ SETTINGS = {
     "maxshares": ("max_per_user", 5, 1, 10_000, "most shares of one player a trader can hold"),
     "start": ("start_cash", 1000, 0, 10 ** 12, "coins a new trader starts with"),
     "fee": ("fee_pct", 2, 0, 50, "percent charged on every buy and sell"),
-    "maxmove": ("max_move", 6, 0.5, 50, "most a price can move in one match, in percent (gains and losses use the same cap)"),
-    "range": ("price_range", 2.5, 1.1, 100, "a price stays between base / range and base x range (2.5 = 40% to 250% of base)"),
+    "maxmove": ("max_move", 0, 0, 50, "optional cap on one match's move, in percent (0 = no cap: a great game lifts a price as much as it earns, a bad one drops it the same way)"),
+    "range": ("price_range", 0, 0, 100, "optional: keep a price between base / range and base x range (0 = no limit, 2.5 = 40% to 250% of base)"),
 }
 FLOAT_KEYS = {"per_run", "per_wicket", "sr_weight", "eco_weight", "duck_penalty", "catch_bonus", "drop_penalty", "fee_pct",
               "max_move", "price_range"}
@@ -77,17 +77,18 @@ def fee_for(amount, fee_pct):
 def build_prices(matches_by_player, pars, S, fielding):
     """{uid: stock}. matches_by_player: per-match rows oldest first. pars: league averages. fielding: {uid: points}.
 
-    A fair, balanced price:
-      1. each part (runs, wickets, strike rate, economy, ducks, fielding) is measured against the league average;
-      2. the total is squeezed through tanh, so one match can never move a price by more than `max_move` percent,
-         up or down, and small moves stay (almost) exactly as measured;
-      3. in every match the average move of its players is taken off, so the gains of the match's players equal
-         their losses (the league is zero-sum, nobody farms profit while the rest cannot lose);
-      4. moves are applied in log space (+x% then -x% lands back where it started), and a price gets harder to push
+    A fair price with no built-in limit:
+      1. each part (runs, wickets, strike rate, economy, ducks, fielding) is measured against the league average,
+         so a great game lifts the price by exactly what it earned and a bad one drops it by the same rule;
+      2. optional: `max_move` > 0 squeezes each match's move through tanh (a cap, same for gains and losses) and
+         makes every match zero-sum; the default 0 leaves moves uncapped;
+      3. moves are applied in log space (+x% then -x% lands back where it started), and a price gets harder to push
          away from the base the further it already is, so prices live between base / range and base x range."""
     import math
-    cap = max(0.1, float(S.get("max_move", 6)))
-    limit = math.log(max(1.05, float(S.get("price_range", 2.5))))
+    cap = float(S.get("max_move", 0) or 0)                       # 0 = no cap
+    cap = max(0.5, cap) if cap > 0 else 0.0
+    rng = float(S.get("price_range", 0) or 0)
+    limit = math.log(max(1.05, rng)) if rng > 0 else 0.0         # 0 = no soft range
     base_price = max(1.0, float(S["base_price"]))
     staged, by_match = {}, {}
     for uid, matches in matches_by_player.items():
@@ -109,7 +110,7 @@ def build_prices(matches_by_player, pars, S, fielding):
             for k, v in parts.items():
                 total[k] += v
             raw_pct = sum(parts.values()) / base_price * 10.0           # the old "percent" before squeezing
-            move = cap * math.tanh(raw_pct / cap)                       # smooth, symmetric, never beyond +-cap
+            move = cap * math.tanh(raw_pct / cap) if cap else raw_pct  # uncapped: moves exactly as earned
             row = {"move": move, "raw": raw_pct, "duck": is_duck, "m": m}
             rows.append(row)
             if m.get("sid") is not None:
@@ -119,7 +120,7 @@ def build_prices(matches_by_player, pars, S, fielding):
     # the best and the worst move the same amount, which stops one huge knock from outweighing everybody's small
     # losses), then take the average move off so the match is zero-sum.
     from statistics import NormalDist
-    for group in by_match.values():
+    for group in (by_match.values() if cap else ()):
         n = len(group)
         if n >= 4:
             order = sorted(range(n), key=lambda i: group[i]["raw"])
@@ -150,7 +151,7 @@ def build_prices(matches_by_player, pars, S, fielding):
             m = row["m"]
             move = row["move"]
             drift = math.log(max(value, 1e-9) / base_price)
-            if move * drift > 0:                                        # pushing further from the base: resistance
+            if limit and move * drift > 0:                                        # pushing further from the base: resistance
                 move *= max(0.1, 1.0 - (abs(drift) / limit) ** 2)
             before = max(S["min_price"], int(round(value)))
             value = max(float(S["min_price"]), value * math.exp(move / 100.0))
