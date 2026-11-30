@@ -983,7 +983,8 @@ class Predictions(commands.Cog):
         if wait:
             return await ctx.reply(summary + " (The result card will not be drawn yet: wait a few seconds and run it again.)",
                                    mention_author=False)
-        channel = await self.post_target(ctx.guild, row, ctx.channel)
+        # Official result cards always go to the configured prediction channel, never a match thread.
+        channel = self.output_channel(ctx.guild, ctx.channel)
         async with ctx.typing():
             try:
                 png = await self.result_card(ctx.guild, row, team_a, team_b, result, board)
