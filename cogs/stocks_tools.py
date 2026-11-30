@@ -296,7 +296,8 @@ class StockTools(commands.Cog):
         S = stocks._settings(ctx.guild.id)
         embed = discord.Embed(title="📊 What moves a stock price", color=0x1ABC9C, description=(
             f"Every player starts at **{S['base_price']:,}**. After each match the price changes by these coin rules "
-            f"(no averages): gains add, losses take away. It never drops below **{S['min_price']:,}**."))
+            f"(no averages): gains add, losses take away. It never drops below **{S['min_price']:,}**"
+            + (f" and stays within **{S['price_spread']:g}%** of the base (moves slow down near the edge)." if S.get("price_spread") else ".")))
         embed.add_field(name="🏏 Batting", value=(
             f"• **{S['run_threshold']} runs or more**: **{S['per_run']:g}** coins for every run\n"
             f"• **Under {S['run_threshold']} runs**: **{S['run_low']:g}** coins for every run\n"

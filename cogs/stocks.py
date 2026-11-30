@@ -52,6 +52,8 @@ SETTINGS = {
     "eco": ("eco_bonus", 150, 0, 1_000_000, "economy bonus (2+ overs): 6 or less full, 8 or less half, 10+ loses half, 12+ loses full"),
     "catch": ("catch_bonus", 200, 0, 1_000_000, "coins per catch taken"),
     "drop": ("drop_penalty", 200, 0, 1_000_000, "coins lost per dropped catch"),
+    "spread": ("price_spread", 25, 0, 1000, "how far (in percent) a price can stray from the base: 25 keeps prices between 75% and 125% of base, "
+                                            "moves slow down as a price nears the edge (0 = no limit)"),
     "minprice": ("min_price", 5_000, 1, 100_000_000, "a price never drops below this"),
     "supply": ("supply", 30, 1, 10_000, "shares that exist of each player"),
     "maxshares": ("max_per_user", 5, 1, 10_000, "most shares of one player a trader can hold"),
@@ -60,7 +62,7 @@ SETTINGS = {
 }
 FLOAT_KEYS = {"fee_pct"}
 PRICE_KEYS = ("base", "run", "runlow", "threshold", "under20", "under10", "under5", "duck", "batavg", "wicket",
-              "conceded", "bowlsr", "eco", "catch", "drop", "minprice")
+              "conceded", "bowlsr", "eco", "catch", "drop", "minprice", "spread")
 ALIASES = {"baseprice": "base", "base_price": "base", "price": "base", "runs": "run", "perrun": "run",
            "lowrun": "runlow", "lowruns": "runlow", "wickets": "wicket", "wkt": "wicket", "wkts": "wicket",
            "economy": "eco", "ducks": "duck", "catches": "catch", "fielding": "catch", "drops": "drop",
@@ -68,7 +70,7 @@ ALIASES = {"baseprice": "base", "base_price": "base", "price": "base", "runs": "
            "max": "maxshares", "limit": "maxshares", "cash": "start", "startcash": "start", "coins": "start",
            "fees": "fee", "tax": "fee", "margin": "fee", "runsconceded": "conceded", "concede": "conceded",
            "bowlingsr": "bowlsr", "bowlsrate": "bowlsr", "average": "batavg", "avg": "batavg", "batavg": "batavg",
-           "u5": "under5", "u10": "under10", "u20": "under20", "under5": "under5", "under10": "under10",
+           "range": "spread", "limitpct": "spread", "maxspread": "spread", "bounds": "spread", "u5": "under5", "u10": "under10", "u20": "under20", "under5": "under5", "under10": "under10",
            "under20": "under20", "thr": "threshold", "cutoff": "threshold"}
 PAGE_MARKET = 10
 PAGE_PORTFOLIO = 8
@@ -88,8 +90,10 @@ def build_prices(matches_by_player, pars, S, fielding):
       bowling   wickets x per_wicket, minus runs conceded x run_conceded, a bonus or loss for bowling strike rate
                 (balls per wicket, under 6 is good) and for economy (2+ overs)
       fielding  catches x catch_bonus minus drops x drop_penalty, spread over the player's matches
-    The price never falls below min_price."""
+    Prices stay within `price_spread` percent of the base (moves slow down near the edge). Never below min_price."""
     out = {}
+    base = float(S["base_price"])
+    limit = float(S.get("price_spread", 0) or 0) / 100.0
     for uid, matches in matches_by_player.items():
         total = {"runs": 0.0, "wickets": 0.0, "sr": 0.0, "eco": 0.0, "duck": 0.0, "field": 0.0}
         field_each = fielding.get(uid, 0.0) / len(matches)
@@ -138,7 +142,15 @@ def build_prices(matches_by_player, pars, S, fielding):
             for k, v in parts.items():
                 total[k] += v
             before = value
-            value = max(int(S["min_price"]), int(round(value + sum(parts.values()))))
+            move = sum(parts.values())
+            if limit:                                           # the further from base, the harder to push further
+                dev = (value - base) / base
+                if move * dev > 0:
+                    move *= max(0.15, 1.0 - (abs(dev) / limit) ** 2)
+            value = value + move
+            if limit:
+                value = min(max(value, base * (1 - limit)), base * (1 + limit))
+            value = max(int(S["min_price"]), int(round(value)))
             deltas.append(value - before)
             history.append(value)
             runs += m["runs"]; balls += m["balls_faced"]; conceded += m["runs_conceded"]
