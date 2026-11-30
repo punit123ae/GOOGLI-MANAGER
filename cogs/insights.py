@@ -271,4 +271,7 @@ class Insights(commands.Cog):
 
 
 async def setup(bot):
+    # The scouting command is owned by Insights. Remove any legacy command/alias
+    # named `scout` left by older cogs before registering the new implementation.
+    bot.remove_command("scout")
     await bot.add_cog(Insights(bot))
