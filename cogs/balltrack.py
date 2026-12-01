@@ -196,6 +196,8 @@ class BallTrack(commands.Cog):
                 f"gaps (several balls between two versions): **{st['gaps']}**\n"
                 f"Timeline = score checks: ✅ **{st['timeline_ok']}**  ❌ **{st['timeline_bad']}**\n"
                 f"Strike-change checks: ✅ **{st['strike_ok']}**  ❌ **{st['strike_bad']}**\n"
+                f"Bonus balls (team got more than the batter, like 3+3): **{st['bonus_balls']}**"
+                + (f"  •  strike followed the batter's runs **{st['bonus_strike_bat']}**, the team's runs **{st['bonus_strike_team']}**" if st["bonus_balls"] else "") + "\n"
                 + (f"Timeline emoji learned: {learned}\n" if learned else "")
                 + (f"Emoji I could not decode: {', '.join(list(result['unknown_tokens'])[:8])}\n" if result["unknown_tokens"] else ""))
         problems = result["problems"]
@@ -214,10 +216,10 @@ class BallTrack(commands.Cog):
         balls = ballparse.analyse(self._versions(ctx.channel.id))["balls"]
         if not balls:
             return await ctx.reply("No balls proven yet. Run `+balltrack check` to see why.", mention_author=False)
-        out = ["innings,ball,over,striker,non_striker,bowler,runs,wicket"]
+        out = ["innings,ball,over,striker,non_striker,bowler,team_runs,bat_runs,bonus,bowler_runs,wicket"]
         for b in balls:
             out.append(",".join(str(x).replace(",", " ") for x in (
-                b["innings"], b["ball"], b["over"], b["striker"], b["non_striker"], b["bowler"], b["runs"], int(b["wicket"]))))
+                b["innings"], b["ball"], b["over"], b["striker"], b["non_striker"], b["bowler"], b["runs"], b["bat_runs"], b["bonus"], b["bowler_runs"], int(b["wicket"]))))
         await ctx.reply(f"{len(balls)} balls.", mention_author=False,
                         file=discord.File(io.BytesIO("\n".join(out).encode()), filename="balls.csv"))
 

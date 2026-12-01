@@ -6,6 +6,7 @@ every version into a snapshot (innings, overs, team scores, batters, bowler, tim
   * the FIRST batter listed is on strike; strike swaps after 1, 3 or 5 runs and at the end of every over
   * one new ball between two snapshots becomes a ball event (striker, bowler, runs, wicket)
   * more than one new ball is a GAP: nothing is guessed, it is reported
+  * a bonus ball (3+3) gives the batter 3 but the team 6: the ball keeps both numbers (bat_runs, runs, bonus)
   * every snapshot is cross-checked: timeline runs == team runs, timeline wickets == wickets, balls == overs
 Anything that fails a check is listed by `analyse`, so a wrong number can never slip in silently.
 """
@@ -167,7 +168,7 @@ def analyse(versions, learned=None):
     if learned is None:
         learned, conflicts = learn_tokens(versions)
         problems.extend(conflicts)
-    stats = {"snapshots": 0, "balls": 0, "gaps": 0, "timeline_ok": 0, "timeline_bad": 0, "strike_ok": 0, "strike_bad": 0}
+    stats = {"snapshots": 0, "balls": 0, "gaps": 0, "timeline_ok": 0, "timeline_bad": 0, "strike_ok": 0, "strike_bad": 0, "bonus_balls": 0, "bonus_strike_bat": 0, "bonus_strike_team": 0}
     prev_by_message = {}
     for message_id, ts, embeds in versions:
         snap = parse_status(embeds)
@@ -207,24 +208,38 @@ def analyse(versions, learned=None):
         runs = team["runs"] - pteam["runs"]
         wicket = team["wickets"] - pteam["wickets"]
         striker = prev["batters"][0]["name"]
+        sb = next((b for b in snap["batters"] if b["name"] == striker), None)
+        pb = prev["batters"][0]
+        bat_runs = (sb["runs"] - pb["runs"]) if (sb is not None and not wicket) else None
+        bowler_runs = None
+        if snap["bowler"] and prev["bowler"] and snap["bowler"]["name"] == prev["bowler"]["name"]:
+            bowler_runs = snap["bowler"]["runs"] - prev["bowler"]["runs"]
+        if bat_runs is None:
+            bat_runs = runs if not wicket else 0
+        bonus = runs - bat_runs if not wicket else 0
         ball = {"innings": snap["innings"], "ball": snap["overs"], "over": (snap["overs"] - 1) // BALLS_PER_OVER + 1,
                 "striker": striker, "non_striker": prev["batters"][1]["name"] if len(prev["batters"]) > 1 else None,
-                "bowler": snap["bowler"]["name"] if snap["bowler"] else None, "runs": runs, "wicket": bool(wicket),
-                "ts": ts}
+                "bowler": snap["bowler"]["name"] if snap["bowler"] else None, "runs": runs, "bat_runs": bat_runs,
+                "bonus": bonus, "bowler_runs": bowler_runs, "wicket": bool(wicket), "ts": ts}
         stats["balls"] += 1
         balls.append(ball)
+        if bonus < 0 or (bonus and bat_runs < 0):
+            problems.append(f"msg {message_id} ball {snap['overs']}: team +{runs} but {striker} +{bat_runs}")
+        if bonus > 0:
+            stats["bonus_balls"] += 1
         if not wicket and len(prev["batters"]) > 1 and len(snap["batters"]) > 1:
-            swap = (runs % 2 == 1) != (snap["overs"] % BALLS_PER_OVER == 0)
+            end_of_over = snap["overs"] % BALLS_PER_OVER == 0
             now_first = snap["batters"][0]["name"]
-            expected = prev["batters"][1]["name"] if swap else striker
-            if now_first == expected:
+            swapped = now_first != striker
+            by_bat = (bat_runs % 2 == 1) != end_of_over
+            by_team = (runs % 2 == 1) != end_of_over
+            if bonus > 0 and by_bat != by_team:
+                # the two readings disagree: record which one the game follows, never a failure
+                stats["bonus_strike_bat" if swapped == by_bat else "bonus_strike_team"] += 1
+            elif swapped == by_bat:
                 stats["strike_ok"] += 1
             else:
                 stats["strike_bad"] += 1
-                problems.append(f"msg {message_id} ball {snap['overs']}: {runs} run(s), strike should "
-                                f"{'swap' if swap else 'stay'} but {now_first} is first")
-        sb = next((b for b in snap["batters"] if b["name"] == striker), None)
-        pb = prev["batters"][0]
-        if sb is not None and not wicket and sb["runs"] - pb["runs"] != runs:
-            problems.append(f"msg {message_id} ball {snap['overs']}: team +{runs} but {striker} +{sb['runs'] - pb['runs']}")
+                problems.append(f"msg {message_id} ball {snap['overs']}: {bat_runs} run(s) off the bat, strike should "
+                                f"{'swap' if by_bat else 'stay'} but {now_first} is first")
     return {"balls": balls, "problems": problems, "unknown_tokens": unknown, "stats": stats, "learned": learned}
