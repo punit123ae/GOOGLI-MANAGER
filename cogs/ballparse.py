@@ -1,0 +1,230 @@
+"""Ball-by-ball parser for Hand Cricket "Match Status" embeds (pure functions, no Discord needed).
+
+A Match Status message is edited live, so the saved versions of one message are a film of the innings. The parser turns
+every version into a snapshot (innings, overs, team scores, batters, bowler, timeline) and then compares neighbours:
+
+  * the FIRST batter listed is on strike; strike swaps after 1, 3 or 5 runs and at the end of every over
+  * one new ball between two snapshots becomes a ball event (striker, bowler, runs, wicket)
+  * more than one new ball is a GAP: nothing is guessed, it is reported
+  * every snapshot is cross-checked: timeline runs == team runs, timeline wickets == wickets, balls == overs
+Anything that fails a check is listed by `analyse`, so a wrong number can never slip in silently.
+"""
+import re
+
+BALLS_PER_OVER = 6
+HEADERS = ("innings", "overs", "host", "timeline", "batters", "bowler", "partnership")
+TEAM_LINE = re.compile(r"(\d+)\s*/\s*(\d+)\s*\(\s*(\d+)\.(\d+)\s*overs?\s*\)(?:\s*\(\s*RR:\s*([\d.]+)\s*\))?", re.I)
+BATTER_LINE = re.compile(r"^(.{1,64}?)\s*:\s*(\d+)\s*\(\s*(\d+)\s*\)\s*runs?\s*$", re.I)
+BOWLER_LINE = re.compile(r"^(.{1,64}?)\s*:\s*(\d+)\s*-\s*(\d+)\s*\(\s*(\d+)\.(\d+)\s*overs?\s*\)\s*$", re.I)
+OVERS_LINE = re.compile(r"^(\d+)\.(\d+)\s*/\s*(\d+)\.(\d+)$")
+EMOJI = re.compile(r"<a?:([A-Za-z0-9_]+):(\d+)>")
+WORDS = {"zero": 0, "dot": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+
+
+def clean(text):
+    return re.sub(r"[*_`~]", "", text or "").strip()
+
+
+def balls_of(overs, extra):
+    return int(overs) * BALLS_PER_OVER + int(extra)
+
+
+def lines_of(embed):
+    """Every visible line of an embed dict, in order (works for field layouts and description layouts alike)."""
+    out = []
+    if embed.get("description"):
+        out.extend(str(embed["description"]).splitlines())
+    for field in embed.get("fields") or []:
+        out.append(str(field.get("name") or ""))
+        out.extend(str(field.get("value") or "").splitlines())
+    return [ln for ln in (x.strip() for x in out) if ln]
+
+
+def decode_token(token, learned=None):
+    """One timeline entry -> ('runs', n) | ('wicket', 0) | ('unknown', raw). `learned` maps raw token -> decoded."""
+    raw = token.strip()
+    if learned and raw in learned:
+        return learned[raw]
+    m = EMOJI.fullmatch(raw)
+    word = (m.group(1) if m else raw).strip().lower()
+    word = re.sub(r"^(ball|run|runs|score|tl|timeline)_?", "", word)
+    if word in ("w", "wk", "wkt", "wicket", "out"):
+        return ("wicket", 0)
+    if word.isdigit():
+        return ("runs", int(word))
+    if word in WORDS:
+        return ("runs", WORDS[word])
+    if "+" in word:
+        parts = [p for p in word.split("+") if p.isdigit()]
+        if parts and len(parts) == len(word.split("+")):
+            return ("runs", sum(int(p) for p in parts))
+    return ("unknown", raw)
+
+
+def parse_status(embeds):
+    """Snapshot dict from the raw embeds of one Match Status version, or None when it is not one."""
+    for embed in embeds or []:
+        lines = lines_of(embed)
+        low = [clean(x).lower() for x in lines]
+        title = clean(embed.get("title")).lower()
+        if title != "match status" and "match status" not in low:
+            continue
+        snap = {"innings": None, "overs": None, "max_overs": None, "timeline": [], "teams": [], "batters": [],
+                "lone_batter": False, "bowler": None, "partnership": None, "ended": False}
+        section = None
+        for idx, (line, key) in enumerate(zip(lines, low)):
+            following = clean(lines[idx + 1]) if idx + 1 < len(lines) else ""
+            if TEAM_LINE.search(clean(line)) and not BATTER_LINE.match(clean(line)) and not BOWLER_LINE.match(clean(line)):
+                section = None                                   # a team's score line
+                continue
+            if TEAM_LINE.search(following) and key not in HEADERS:
+                section = None                                   # a team's name line
+                continue
+            if key in HEADERS:
+                section = key
+                continue
+            if key.startswith("match has ended"):
+                snap["ended"] = True
+                continue
+            if section == "innings" and snap["innings"] is None:
+                snap["innings"] = clean(line).upper()
+            elif section == "overs":
+                m = OVERS_LINE.match(clean(line))
+                if m:
+                    snap["overs"] = balls_of(m.group(1), m.group(2))
+                    snap["max_overs"] = balls_of(m.group(3), m.group(4))
+            elif section == "timeline":
+                snap["timeline_raw"] = line
+                snap["timeline"] = [t for t in (x.strip() for x in line.split("|")) if t]
+            elif section == "batters":
+                if "no batsman" in key:
+                    snap["lone_batter"] = True
+                    continue
+                m = BATTER_LINE.match(clean(line))
+                if m:
+                    snap["batters"].append({"name": m.group(1).strip(), "runs": int(m.group(2)), "balls": int(m.group(3))})
+            elif section == "bowler":
+                m = BOWLER_LINE.match(clean(line))
+                if m:
+                    snap["bowler"] = {"name": m.group(1).strip(), "runs": int(m.group(2)), "wickets": int(m.group(3)),
+                                      "balls": balls_of(m.group(4), m.group(5))}
+            elif section == "partnership":
+                m = re.match(r"^(\d+)\s*\(\s*(\d+)\s*\)$", clean(line))
+                if m:
+                    snap["partnership"] = (int(m.group(1)), int(m.group(2)))
+        # team lines: a "TEAM X" header line followed by "runs/wkts (o.b overs) (RR: x)"
+        for i, line in enumerate(lines):
+            m = TEAM_LINE.search(clean(line))
+            if m and i > 0 and low[i - 1] not in HEADERS and not BATTER_LINE.match(clean(line)):
+                snap["teams"].append({"name": clean(lines[i - 1]), "runs": int(m.group(1)), "wickets": int(m.group(2)),
+                                      "balls": balls_of(m.group(3), m.group(4))})
+        if snap["overs"] is None:
+            return None
+        return snap
+    return None
+
+
+def batting_team(snap):
+    """The team that is batting now: the one whose ball count equals the overs shown (the other is 0 or finished)."""
+    live = [t for t in snap["teams"] if t["balls"] == snap["overs"]]
+    if len(live) == 1 or (live and all((t["runs"], t["wickets"]) == (live[0]["runs"], live[0]["wickets"]) for t in live)):
+        return live[0]                                           # both teams at 0 balls look identical: same numbers
+    return None
+
+
+def learn_tokens(versions):
+    """Work out what each custom timeline emoji means from the games themselves: when exactly one ball is added, the
+    new last timeline entry must be what the score just did. Returns ({token: decoded}, [conflicts])."""
+    seen, prev_by_message = {}, {}
+    for message_id, _ts, embeds in versions:
+        snap = parse_status(embeds)
+        if snap is None:
+            continue
+        prev = prev_by_message.get(message_id)
+        prev_by_message[message_id] = snap
+        if prev is None or prev["innings"] != snap["innings"] or not snap["timeline"]:
+            continue
+        team, pteam = batting_team(snap), batting_team(prev)
+        if team is None or pteam is None or snap["overs"] - prev["overs"] != 1:
+            continue
+        if len(snap["timeline"]) != len(prev["timeline"]) + 1 or snap["timeline"][:-1] != prev["timeline"]:
+            continue
+        value = ("wicket", 0) if team["wickets"] > pteam["wickets"] else ("runs", team["runs"] - pteam["runs"])
+        seen.setdefault(snap["timeline"][-1], {}).setdefault(value, 0)
+        seen[snap["timeline"][-1]][value] += 1
+    learned, conflicts = {}, []
+    for token, values in seen.items():
+        if len(values) == 1:
+            learned[token] = next(iter(values))
+        else:
+            conflicts.append(f"timeline token {token} meant different things: {dict(values)}")
+    return learned, conflicts
+
+
+def analyse(versions, learned=None):
+    """versions: [(message_id, ts, embeds)] oldest first. Returns {"balls": [...], "problems": [...], "stats": {...}}."""
+    balls, problems, unknown = [], [], {}
+    if learned is None:
+        learned, conflicts = learn_tokens(versions)
+        problems.extend(conflicts)
+    stats = {"snapshots": 0, "balls": 0, "gaps": 0, "timeline_ok": 0, "timeline_bad": 0, "strike_ok": 0, "strike_bad": 0}
+    prev_by_message = {}
+    for message_id, ts, embeds in versions:
+        snap = parse_status(embeds)
+        if snap is None:
+            continue
+        stats["snapshots"] += 1
+        decoded = [decode_token(t, learned) for t in snap["timeline"]]
+        for kind, raw in decoded:
+            if kind == "unknown":
+                unknown[raw] = unknown.get(raw, 0) + 1
+        team = batting_team(snap)
+        if snap["timeline"] and team and all(k != "unknown" for k, _ in decoded):
+            runs = sum(v for k, v in decoded if k == "runs")
+            wk = sum(1 for k, _ in decoded if k == "wicket")
+            if len(decoded) == snap["overs"] and runs == team["runs"] and wk == team["wickets"]:
+                stats["timeline_ok"] += 1
+            else:
+                stats["timeline_bad"] += 1
+                problems.append(f"msg {message_id} @ {snap['overs']} balls: timeline says {runs}/{wk} in {len(decoded)} "
+                                f"balls, status says {team['runs']}/{team['wickets']} in {snap['overs']}")
+        prev = prev_by_message.get(message_id)
+        prev_by_message[message_id] = snap
+        if prev is None or prev["innings"] != snap["innings"] or not prev["batters"] or team is None:
+            continue
+        step = snap["overs"] - prev["overs"]
+        if step == 0:
+            continue
+        pteam = batting_team(prev)
+        if step < 0 or pteam is None:
+            problems.append(f"msg {message_id}: overs went from {prev['overs']} to {snap['overs']} (new innings or reset)")
+            continue
+        if step > 1:
+            stats["gaps"] += 1
+            problems.append(f"msg {message_id}: {step} balls between two saved versions ({prev['overs']} -> {snap['overs']}); "
+                            "individual balls not proven")
+            continue
+        runs = team["runs"] - pteam["runs"]
+        wicket = team["wickets"] - pteam["wickets"]
+        striker = prev["batters"][0]["name"]
+        ball = {"innings": snap["innings"], "ball": snap["overs"], "over": (snap["overs"] - 1) // BALLS_PER_OVER + 1,
+                "striker": striker, "non_striker": prev["batters"][1]["name"] if len(prev["batters"]) > 1 else None,
+                "bowler": snap["bowler"]["name"] if snap["bowler"] else None, "runs": runs, "wicket": bool(wicket),
+                "ts": ts}
+        stats["balls"] += 1
+        balls.append(ball)
+        if not wicket and len(prev["batters"]) > 1 and len(snap["batters"]) > 1:
+            swap = (runs % 2 == 1) != (snap["overs"] % BALLS_PER_OVER == 0)
+            now_first = snap["batters"][0]["name"]
+            expected = prev["batters"][1]["name"] if swap else striker
+            if now_first == expected:
+                stats["strike_ok"] += 1
+            else:
+                stats["strike_bad"] += 1
+                problems.append(f"msg {message_id} ball {snap['overs']}: {runs} run(s), strike should "
+                                f"{'swap' if swap else 'stay'} but {now_first} is first")
+        sb = next((b for b in snap["batters"] if b["name"] == striker), None)
+        pb = prev["batters"][0]
+        if sb is not None and not wicket and sb["runs"] - pb["runs"] != runs:
+            problems.append(f"msg {message_id} ball {snap['overs']}: team +{runs} but {striker} +{sb['runs'] - pb['runs']}")
+    return {"balls": balls, "problems": problems, "unknown_tokens": unknown, "stats": stats, "learned": learned}

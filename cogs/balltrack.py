@@ -9,6 +9,8 @@ ball parser can be written and checked against real matches and re-run on the sa
 +balltrack status          which channels are tracked, how much is saved
 +balltrack sample [n]      show the last n captured messages as plain text
 +balltrack export [all]    send the raw capture of this channel (or every channel) as a JSON file
++balltrack check           read the saved Match Status versions as balls and verify them (totals, strike, gaps)
++balltrack balls           the ball-by-ball list of this channel as a CSV file
 +balltrack clear           delete this channel's saved capture
 """
 import hashlib
@@ -19,6 +21,7 @@ import time
 import discord
 from discord.ext import commands
 
+from . import ballparse
 from .utility import owner_or_whitelisted
 
 HANDCRICKET_BOT_ID = 753191385296928808
@@ -173,6 +176,50 @@ class BallTrack(commands.Cog):
         payload = json.dumps(data, indent=1, ensure_ascii=False).encode("utf-8")
         await ctx.reply(f"📦 {len(data)} captured versions.", mention_author=False,
                         file=discord.File(io.BytesIO(payload), filename="balltrack_raw.json"))
+
+    def _versions(self, channel_id):
+        rows = self.bot.db.execute("SELECT message_id, ts, embeds FROM ball_raw WHERE channel_id=? ORDER BY id",
+                                   (channel_id,)).fetchall()
+        return [(int(r["message_id"]), float(r["ts"]), json.loads(r["embeds"] or "[]")) for r in rows]
+
+    @balltrack.command(name="check", aliases=["verify"])
+    async def bt_check(self, ctx):
+        if not await self._allowed(ctx):
+            return
+        result = ballparse.analyse(self._versions(ctx.channel.id))
+        st = result["stats"]
+        if not st["snapshots"]:
+            return await ctx.reply("No Match Status versions captured in this channel yet.", mention_author=False)
+        learned = ", ".join(f"{k} = {'W' if v[0] == 'wicket' else v[1]}" for k, v in list(result["learned"].items())[:12])
+        text = (f"**Ball tracking check**\n"
+                f"Match Status versions read: **{st['snapshots']}**  •  balls proven one by one: **{st['balls']}**  •  "
+                f"gaps (several balls between two versions): **{st['gaps']}**\n"
+                f"Timeline = score checks: ✅ **{st['timeline_ok']}**  ❌ **{st['timeline_bad']}**\n"
+                f"Strike-change checks: ✅ **{st['strike_ok']}**  ❌ **{st['strike_bad']}**\n"
+                + (f"Timeline emoji learned: {learned}\n" if learned else "")
+                + (f"Emoji I could not decode: {', '.join(list(result['unknown_tokens'])[:8])}\n" if result["unknown_tokens"] else ""))
+        problems = result["problems"]
+        if problems:
+            text += "\n**Problems** (first 8):\n" + "\n".join("• " + p[:180] for p in problems[:8])
+            if len(problems) > 8:
+                text += f"\n…and {len(problems) - 8} more"
+        else:
+            text += "\n✅ Nothing wrong found."
+        await ctx.reply(text[:1950], mention_author=False)
+
+    @balltrack.command(name="balls")
+    async def bt_balls(self, ctx):
+        if not await self._allowed(ctx):
+            return
+        balls = ballparse.analyse(self._versions(ctx.channel.id))["balls"]
+        if not balls:
+            return await ctx.reply("No balls proven yet. Run `+balltrack check` to see why.", mention_author=False)
+        out = ["innings,ball,over,striker,non_striker,bowler,runs,wicket"]
+        for b in balls:
+            out.append(",".join(str(x).replace(",", " ") for x in (
+                b["innings"], b["ball"], b["over"], b["striker"], b["non_striker"], b["bowler"], b["runs"], int(b["wicket"]))))
+        await ctx.reply(f"{len(balls)} balls.", mention_author=False,
+                        file=discord.File(io.BytesIO("\n".join(out).encode()), filename="balls.csv"))
 
     @balltrack.command(name="clear")
     async def bt_clear(self, ctx):
