@@ -124,6 +124,7 @@ class GoogIManagerBot(commands.Bot):
             "cogs.stocks",
             "cogs.stocks_tools",
             "cogs.watermark",
+            "cogs.balltrack",
             "cogs.potd",
             "cogs.insights",
             "cogs.memory_trim",

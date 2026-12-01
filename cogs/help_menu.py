@@ -303,7 +303,7 @@ COG_CATEGORIES = {
     "predictions": "Predictions", "livedraws": "Draws", "mvp": "MVP", "autolock": "AutoLock",
     "dmextension": "Messaging", "customimagecommands": "Custom Image Commands",
     "utility": "Utility & Administration", "noteam": "Team Administration",
-    "stocks": "Stock Market", "stocktools": "Stock Market", "betting": "Odds & Betting", "playingxi": "Playing XI",
+    "stocks": "Stock Market", "stocktools": "Stock Market", "balltrack": "Fielding", "betting": "Odds & Betting", "playingxi": "Playing XI",
     "playerh2h": "Compare & Insights", "compareteams": "Compare & Insights", "testversus": "Compare & Insights",
     "similar": "Compare & Insights", "strengths": "Compare & Insights", "insights": "Compare & Insights",
     "streaks": "Compare & Insights", "teamleaders": "Compare & Insights",
