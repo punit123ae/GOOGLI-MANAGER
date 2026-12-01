@@ -244,6 +244,17 @@ class BallTrack(commands.Cog):
         await ctx.reply(f"📦 {len(data)} captured versions ({name}).", mention_author=False,
                         file=discord.File(io.BytesIO(payload), filename=name))
 
+    @staticmethod
+    def _resolver(guild):
+        """name shown in the status embed -> Discord user id (None when unknown or when two members share the name)."""
+        names = {}
+        for member in guild.members:
+            for label in {member.name, getattr(member, "global_name", None), member.display_name}:
+                if label:
+                    key = label.strip().casefold()
+                    names[key] = member.id if names.get(key, member.id) == member.id else 0
+        return lambda name: names.get((name or "").strip().casefold()) or None
+
     def _versions(self, channel_id, match=None):
         rows = self._match_rows(channel_id, match) if match else self.bot.db.execute(
             "SELECT message_id, ts, embeds FROM ball_raw WHERE channel_id=? ORDER BY id", (channel_id,)).fetchall()
@@ -256,7 +267,7 @@ class BallTrack(commands.Cog):
         match, error = self._pick(ctx.channel.id, which)
         if match is None:
             return await ctx.reply(error, mention_author=False)
-        result = ballparse.analyse(self._versions(ctx.channel.id, match))
+        result = ballparse.analyse(self._versions(ctx.channel.id, match), resolver=self._resolver(ctx.guild))
         st = result["stats"]
         if not st["snapshots"]:
             return await ctx.reply("No Match Status versions captured for that match.", mention_author=False)
@@ -273,6 +284,9 @@ class BallTrack(commands.Cog):
                    if st["bonus_balls"] else "") + "\n"
                 + (f"Timeline emoji learned: {learned}\n" if learned else "")
                 + (f"Emoji I could not decode: {', '.join(list(result['unknown_tokens'])[:8])}\n" if result["unknown_tokens"] else ""))
+        if result["unresolved_names"]:
+            text += ("⚠️ Names I could not match to a server member (not bots): "
+                     + ", ".join(f"{n} ({c})" for n, c in list(result["unresolved_names"].items())[:8]) + "\n")
         problems = result["problems"]
         if problems:
             text += "\n**Problems** (first 8):\n" + "\n".join("• " + p[:180] for p in problems[:8])
@@ -289,13 +303,14 @@ class BallTrack(commands.Cog):
         match, error = self._pick(ctx.channel.id, which)
         if match is None:
             return await ctx.reply(error, mention_author=False)
-        balls = ballparse.analyse(self._versions(ctx.channel.id, match))["balls"]
+        balls = ballparse.analyse(self._versions(ctx.channel.id, match), resolver=self._resolver(ctx.guild))["balls"]
         if not balls:
             return await ctx.reply("No balls proven for that match. Run `+balltrack check` to see why.", mention_author=False)
-        out = ["innings,ball,over,striker,non_striker,bowler,team_runs,bat_runs,bonus,bowler_runs,wicket"]
+        out = ["innings,ball,over,striker,striker_id,non_striker,non_striker_id,bowler,bowler_id,team_runs,bat_runs,bonus,bowler_runs,wicket"]
         for b in balls:
             out.append(",".join(str(x).replace(",", " ") for x in (
-                b["innings"], b["ball"], b["over"], b["striker"], b["non_striker"], b["bowler"], b["runs"], b["bat_runs"],
+                b["innings"], b["ball"], b["over"], b["striker"], b.get("striker_id") or "", b["non_striker"],
+                b.get("non_striker_id") or "", b["bowler"], b.get("bowler_id") or "", b["runs"], b["bat_runs"],
                 b["bonus"], b["bowler_runs"], int(b["wicket"]))))
         await ctx.reply(f"{len(balls)} balls (match #{match['number']}).", mention_author=False,
                         file=discord.File(io.BytesIO("\n".join(out).encode()), filename=f"balls_match{match['number']}.csv"))

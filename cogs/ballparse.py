@@ -22,6 +22,24 @@ EMOJI = re.compile(r"<a?:([A-Za-z0-9_]+):(\d+)>")
 WORDS = {"zero": 0, "dot": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
 
 
+BOT_PLAYER = re.compile(r"^Bot\s*\d+$", re.I)
+
+
+def is_bot_player(name):
+    """Hand Cricket fills short teams with 'Bot1', 'Bot2' ...: they have no Discord account."""
+    return bool(BOT_PLAYER.match((name or "").strip()))
+
+
+def who(name, resolver):
+    """(user id or None, kind) for a name from the status embed: 'bot' | 'user' | 'unknown'."""
+    if name is None:
+        return None, None
+    if is_bot_player(name):
+        return None, "bot"
+    uid = resolver(name) if resolver else None
+    return (uid, "user") if uid else (None, "unknown")
+
+
 def clean(text):
     return re.sub(r"[*_`~]", "", text or "").strip()
 
@@ -210,13 +228,14 @@ def _fill(balls, stats, snap, decoded, first, last, ts):
         balls.append({"innings": snap["innings"], "ball": n, "over": (n - 1) // BALLS_PER_OVER + 1, "striker": None,
                       "non_striker": None, "bowler": None, "runs": value if kind == "runs" else 0,
                       "bat_runs": None, "bonus": None, "bowler_runs": None, "wicket": kind == "wicket", "ts": ts,
-                      "source": "timeline"})
+                      "source": "timeline", "striker_id": None, "non_striker_id": None, "bowler_id": None,
+                      "striker_kind": None, "non_striker_kind": None, "bowler_kind": None})
     stats["timeline_balls"] = sum(1 for b in balls if b.get("source") == "timeline")
 
 
-def analyse(versions, learned=None):
+def analyse(versions, learned=None, resolver=None):
     """versions: [(message_id, ts, embeds)] oldest first. Returns {"balls": [...], "problems": [...], "stats": {...}}."""
-    balls, problems, unknown = [], [], {}
+    balls, problems, unknown, unresolved = [], [], {}, {}
     if learned is None:
         learned, conflicts = learn_tokens(versions)
         problems.extend(conflicts)
@@ -282,6 +301,10 @@ def analyse(versions, learned=None):
                 "striker": striker, "non_striker": prev["batters"][1]["name"] if len(prev["batters"]) > 1 else None,
                 "bowler": snap["bowler"]["name"] if snap["bowler"] else None, "runs": runs, "bat_runs": bat_runs,
                 "bonus": bonus, "bowler_runs": bowler_runs, "wicket": bool(wicket), "ts": ts}
+        for role in ("striker", "non_striker", "bowler"):
+            ball[role + "_id"], ball[role + "_kind"] = who(ball[role], resolver)
+            if ball[role + "_kind"] == "unknown" and resolver is not None:
+                unresolved[ball[role]] = unresolved.get(ball[role], 0) + 1
         stats["balls"] += 1
         balls.append(ball)
         if bonus < 0 or (bonus and bat_runs < 0):
@@ -303,4 +326,4 @@ def analyse(versions, learned=None):
                 stats["strike_bad"] += 1
                 problems.append(f"msg {message_id} ball {snap['overs']}: {bat_runs} run(s) off the bat, strike should "
                                 f"{'swap' if by_bat else 'stay'} but {now_first} is first")
-    return {"balls": balls, "problems": problems, "unknown_tokens": unknown, "stats": stats, "learned": learned}
+    return {"balls": balls, "problems": problems, "unknown_tokens": unknown, "stats": stats, "learned": learned, "unresolved_names": unresolved}
