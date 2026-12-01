@@ -24,7 +24,7 @@ ALL_COMMANDS = "*"
 NEVER_GRANTABLE = {
     "whitelist", "unwhitelist", "whitelistlist",
     "addbotowner", "removebotowner", "botban", "botunban", "botbanlist",
-    "backupdata", "backuplist", "restoredata", "adminlog", "auditteams", "resolveauditteams", "dm",
+    "backupdata", "backuplist", "restoredata", "adminlog", "auditteams", "resolveauditteams", "dm", "botservers",
 }
 # Kept for the list shown by +whitelistlist: nothing is held back from "all" except NEVER_GRANTABLE.
 NOT_IN_ALL = set()
@@ -353,6 +353,60 @@ class Utility(commands.Cog):
     def _database_paths(self):
         # Both databases are used by this bot's loaded cogs.
         return [Path("matches.db"), Path("team_registration.db")]
+
+    @commands.command(name="botservers", aliases=["serverslist", "guildlist"])
+    async def botservers(self, ctx):
+        """Owner-only inventory of servers this bot has joined; sends the report privately."""
+        if not is_real_bot_owner(self.bot, ctx.author.id):
+            await ctx.reply("Only the bot owner can use this command.", mention_author=False)
+            return
+
+        guilds = sorted(self.bot.guilds, key=lambda guild: guild.name.casefold())
+        if not guilds:
+            await ctx.reply("Googli Manager isn't currently in any servers.", mention_author=False)
+            return
+
+        entries = []
+        for guild in guilds:
+            me = guild.me or guild.get_member(self.bot.user.id)
+            joined_at = getattr(me, "joined_at", None)
+            joined_text = joined_at.strftime("%d %b %Y, %H:%M UTC") if joined_at else "Unavailable"
+
+            invite_url = getattr(guild, "vanity_url", None)
+            if not invite_url and me and me.guild_permissions.manage_guild:
+                try:
+                    invites = await guild.invites()
+                    if invites:
+                        invite_url = invites[0].url
+                except (discord.Forbidden, discord.HTTPException):
+                    pass
+
+            safe_name = discord.utils.escape_markdown(guild.name)
+            link_text = invite_url if invite_url else "Unavailable (no accessible existing invite)"
+            entries.append((safe_name, f"**Server ID:** `{guild.id}`\n**Joined:** {joined_text}\n**Invite:** {link_text}"))
+
+        embeds = []
+        for start in range(0, len(entries), 20):
+            embed = discord.Embed(
+                title=f"Googli Manager — Server List ({len(guilds)} total)",
+                description="Servers currently containing this bot. Invite links are existing accessible links; this command does not create new invites.",
+                color=discord.Color.blurple(),
+            )
+            for name, value in entries[start:start + 20]:
+                embed.add_field(name=name[:256], value=value[:1024], inline=False)
+            embed.set_footer(text=f"Page {len(embeds) + 1}/{(len(entries) + 19) // 20}")
+            embeds.append(embed)
+
+        try:
+            for embed in embeds:
+                await ctx.author.send(embed=embed)
+        except discord.Forbidden:
+            await ctx.reply("I couldn't DM you the server list. Enable DMs from server members and run `+botservers` again.", mention_author=False)
+            return
+        if ctx.guild:
+            await ctx.reply(f"Sent the server list for **{len(guilds)}** servers to your DMs.", mention_author=False)
+        else:
+            await ctx.reply(f"Sent the server list for **{len(guilds)}** servers above.", mention_author=False)
 
     @commands.command(name="adminlog")
     @commands.guild_only()
