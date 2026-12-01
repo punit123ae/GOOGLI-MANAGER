@@ -99,14 +99,15 @@ def parse_status(embeds):
                     snap["max_overs"] = balls_of(m.group(3), m.group(4))
             elif section == "timeline":
                 snap["timeline_raw"] = line
-                snap["timeline"] = [t for t in (x.strip() for x in line.split("|")) if t]
+                snap["timeline"] = [t for t in (x.strip() for x in line.split("|")) if t.replace("\u200b", "").strip()]
             elif section == "batters":
                 if "no batsman" in key:
                     snap["lone_batter"] = True
                     continue
                 m = BATTER_LINE.match(clean(line))
                 if m:
-                    snap["batters"].append({"name": m.group(1).strip(), "runs": int(m.group(2)), "balls": int(m.group(3))})
+                    snap["batters"].append({"name": m.group(1).strip(), "runs": int(m.group(2)), "balls": int(m.group(3)),
+                                            "bold": line.lstrip().startswith("**")})
             elif section == "bowler":
                 m = BOWLER_LINE.match(clean(line))
                 if m:
@@ -136,6 +137,11 @@ def batting_team(snap):
     return None
 
 
+def seen_value(seen):
+    """Tokens that already have exactly one observed meaning."""
+    return {t: next(iter(v)) for t, v in seen.items() if len(v) == 1}
+
+
 def learn_tokens(versions):
     """Work out what each custom timeline emoji means from the games themselves: when exactly one ball is added, the
     new last timeline entry must be what the score just did. Returns ({token: decoded}, [conflicts])."""
@@ -156,7 +162,33 @@ def learn_tokens(versions):
         value = ("wicket", 0) if team["wickets"] > pteam["wickets"] else ("runs", team["runs"] - pteam["runs"])
         seen.setdefault(snap["timeline"][-1], {}).setdefault(value, 0)
         seen[snap["timeline"][-1]][value] += 1
+    # a token still unknown can be solved from the totals: when a timeline holds just that one unknown emoji (k times)
+    # plus known ones, its value is (team runs - known runs) / k
+    solved = {}
+    for message_id, _ts, embeds in versions:
+        snap = parse_status(embeds)
+        team = batting_team(snap) if snap else None
+        if not snap or team is None or not snap["timeline"] or len(snap["timeline"]) != snap["overs"]:
+            continue
+        known = {t: decode_token(t, {t2: v2 for t2, v2 in seen_value(seen).items()}) for t in set(snap["timeline"])}
+        unknown = [t for t, v in known.items() if v[0] == "unknown"]
+        if len(unknown) != 1:
+            continue
+        token = unknown[0]
+        count = snap["timeline"].count(token)
+        runs_known = sum(v[1] for t, v in ((t, known[t]) for t in snap["timeline"]) if v[0] == "runs")
+        wk_known = sum(1 for t in snap["timeline"] if known[t][0] == "wicket")
+        if team["wickets"] != wk_known:
+            continue                                             # the unknown one would have to be a wicket: not solvable here
+        left = team["runs"] - runs_known
+        if left >= 0 and left % count == 0:
+            solved.setdefault(token, set()).add(left // count)
     learned, conflicts = {}, []
+    for token, values in solved.items():
+        if len(values) == 1 and token not in seen:
+            learned[token] = ("runs", next(iter(values)))
+        elif len(values) > 1:
+            conflicts.append(f"timeline token {token} could be several values: {sorted(values)}")
     for token, values in seen.items():
         if len(values) == 1:
             learned[token] = next(iter(values))
@@ -165,13 +197,30 @@ def learn_tokens(versions):
     return learned, conflicts
 
 
+def _fill(balls, stats, snap, decoded, first, last, ts):
+    """Balls nobody saw one by one: the runs come from the timeline, who faced them is unknown."""
+    if snap["innings"] not in ("ONE", "TWO") or len(decoded) != snap["overs"] \
+            or any(k == "unknown" for k, _ in decoded[first - 1:last]):
+        return
+    have = {(b["innings"], b["ball"]) for b in balls}
+    for n in range(first, last + 1):
+        if (snap["innings"], n) in have:
+            continue                                             # this ball was already seen one by one
+        kind, value = decoded[n - 1]
+        balls.append({"innings": snap["innings"], "ball": n, "over": (n - 1) // BALLS_PER_OVER + 1, "striker": None,
+                      "non_striker": None, "bowler": None, "runs": value if kind == "runs" else 0,
+                      "bat_runs": None, "bonus": None, "bowler_runs": None, "wicket": kind == "wicket", "ts": ts,
+                      "source": "timeline"})
+    stats["timeline_balls"] = sum(1 for b in balls if b.get("source") == "timeline")
+
+
 def analyse(versions, learned=None):
     """versions: [(message_id, ts, embeds)] oldest first. Returns {"balls": [...], "problems": [...], "stats": {...}}."""
     balls, problems, unknown = [], [], {}
     if learned is None:
         learned, conflicts = learn_tokens(versions)
         problems.extend(conflicts)
-    stats = {"snapshots": 0, "balls": 0, "gaps": 0, "timeline_ok": 0, "timeline_bad": 0, "strike_ok": 0, "strike_bad": 0, "bonus_balls": 0, "bonus_strike_bat": 0, "bonus_strike_team": 0}
+    stats = {"snapshots": 0, "balls": 0, "gaps": 0, "timeline_ok": 0, "timeline_bad": 0, "strike_ok": 0, "strike_bad": 0, "bonus_balls": 0, "timeline_balls": 0, "bonus_strike_bat": 0, "bonus_strike_team": 0}
     prev_by_message = {}
     for message_id, ts, embeds in versions:
         snap = parse_status(embeds)
@@ -183,6 +232,12 @@ def analyse(versions, learned=None):
             if kind == "unknown":
                 unknown[raw] = unknown.get(raw, 0) + 1
         team = batting_team(snap)
+        bold = [b for b in snap["batters"] if b.get("bold")]
+        if len(snap["batters"]) == 2 and len(bold) == 1:           # the game also writes the striker in bold
+            if snap["batters"][0].get("bold"):
+                stats["bold_first_ok"] = stats.get("bold_first_ok", 0) + 1
+            else:
+                problems.append(f"msg {message_id} @ {snap['overs']} balls: the bold batter {bold[0]['name']} is not listed first")
         if snap["timeline"] and team and all(k != "unknown" for k, _ in decoded):
             runs = sum(v for k, v in decoded if k == "runs")
             wk = sum(1 for k, _ in decoded if k == "wicket")
@@ -194,6 +249,8 @@ def analyse(versions, learned=None):
                                 f"balls, status says {team['runs']}/{team['wickets']} in {snap['overs']}")
         prev = prev_by_message.get(message_id)
         prev_by_message[message_id] = snap
+        if prev is None and team is not None and snap["overs"] > 0:
+            _fill(balls, stats, snap, decoded, 1, snap["overs"], ts)         # the first saved version is already mid-over
         if prev is None or prev["innings"] != snap["innings"] or not prev["batters"] or team is None:
             continue
         step = snap["overs"] - prev["overs"]
@@ -205,6 +262,7 @@ def analyse(versions, learned=None):
             continue
         if step > 1:
             stats["gaps"] += 1
+            _fill(balls, stats, snap, decoded, prev["overs"] + 1, snap["overs"], ts)
             problems.append(f"msg {message_id}: {step} balls between two saved versions ({prev['overs']} -> {snap['overs']}); "
                             "individual balls not proven")
             continue

@@ -169,15 +169,28 @@ class BallTrack(commands.Cog):
         rows = self.bot.db.execute(
             "SELECT message_id, MIN(ts) AS first, MAX(ts) AS last, COUNT(*) AS n FROM ball_raw "
             "WHERE channel_id=? AND embeds LIKE '%Match Status%' GROUP BY message_id ORDER BY first", (channel_id,)).fetchall()
+        starts = []                                              # indexes of rows that begin a match
+        snaps = []
+        for r in rows:
+            first = self.bot.db.execute("SELECT embeds FROM ball_raw WHERE message_id=? ORDER BY id LIMIT 1",
+                                        (r["message_id"],)).fetchone()
+            snaps.append(ballparse.parse_status(json.loads(first["embeds"] or "[]")) if first else None)
+        for i, snap in enumerate(snaps):
+            # a match has one Match Status message per stage (innings one, break, innings two): a new match begins
+            # when a fresh Match Status message starts at innings ONE (or when nothing has started yet)
+            if not starts or (snap is not None and (snap["innings"] or "") == "ONE"):
+                starts.append(i)
         out = []
-        for i, r in enumerate(rows):
-            start = float(r["first"]) - 60
-            end = float(rows[i + 1]["first"]) - 60 if i + 1 < len(rows) else float("inf")
+        for n, i in enumerate(starts):
+            j = starts[n + 1] if n + 1 < len(starts) else len(rows)
+            group = rows[i:j]
             last = self.bot.db.execute("SELECT embeds FROM ball_raw WHERE message_id=? ORDER BY id DESC LIMIT 1",
-                                       (r["message_id"],)).fetchone()
+                                       (group[-1]["message_id"],)).fetchone()
             snap = ballparse.parse_status(json.loads(last["embeds"] or "[]")) if last else None
-            out.append({"number": i + 1, "message_id": int(r["message_id"]), "start": start, "end": end,
-                        "first": float(r["first"]), "versions": int(r["n"]), "snap": snap})
+            start = float(rows[i]["first"]) - 60
+            end = float(rows[j]["first"]) - 60 if j < len(rows) else float("inf")
+            out.append({"number": n + 1, "message_id": int(rows[i]["message_id"]), "start": start, "end": end,
+                        "first": float(rows[i]["first"]), "versions": sum(int(g["n"]) for g in group), "snap": snap})
         return out
 
     def _pick(self, channel_id, which):
@@ -252,6 +265,8 @@ class BallTrack(commands.Cog):
                 f"Match Status versions read: **{st['snapshots']}**  •  balls proven one by one: **{st['balls']}**  •  "
                 f"gaps (several balls between two versions): **{st['gaps']}**\n"
                 f"Timeline = score checks: ✅ **{st['timeline_ok']}**  ❌ **{st['timeline_bad']}**\n"
+                f"Bold batter is the first listed: ✅ **{st.get('bold_first_ok', 0)}**\n"
+                f"Balls known only from the timeline (who faced them unknown): **{st.get('timeline_balls', 0)}**\n"
                 f"Strike-change checks: ✅ **{st['strike_ok']}**  ❌ **{st['strike_bad']}**\n"
                 f"Bonus balls (team got more than the batter, like 3+3): **{st['bonus_balls']}**"
                 + (f"  •  strike followed the batter's runs **{st['bonus_strike_bat']}**, the team's runs **{st['bonus_strike_team']}**"
