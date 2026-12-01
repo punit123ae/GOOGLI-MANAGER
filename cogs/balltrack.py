@@ -8,9 +8,10 @@ ball parser can be written and checked against real matches and re-run on the sa
 +balltrack stop            stop capturing here (saved data is kept)
 +balltrack status          which channels are tracked, how much is saved
 +balltrack sample [n]      show the last n captured messages as plain text
-+balltrack export [all]    send the raw capture of this channel (or every channel) as a JSON file
-+balltrack check           read the saved Match Status versions as balls and verify them (totals, strike, gaps)
-+balltrack balls           the ball-by-ball list of this channel as a CSV file
++balltrack matches        list the matches captured in this channel (#1, #2 ...) with score and status
++balltrack export [n|all]  raw capture of match n (default: the latest match) or of the whole channel
++balltrack check [n]       read the saved Match Status versions as balls and verify them (totals, strike, gaps)
++balltrack balls [n]       the ball-by-ball list of this channel as a CSV file
 +balltrack clear           delete this channel's saved capture
 """
 import hashlib
@@ -160,44 +161,101 @@ class BallTrack(commands.Cog):
             out.append(f"**#{r['id']}** msg `{r['message_id']}` {r['kind']}\n```\n{body[:700]}\n```")
         await ctx.reply("\n".join(out)[:1950], mention_author=False)
 
+    # ------------------------------------------------------------------ matches
+    def _matches(self, channel_id):
+        """The matches captured in a channel. Each match has its own live Match Status message, so the matches are the
+        distinct Match Status messages, numbered by when they first appeared. Messages between one match's start and
+        the next match's start (a minute earlier, to include the innings-start card) belong to that match."""
+        rows = self.bot.db.execute(
+            "SELECT message_id, MIN(ts) AS first, MAX(ts) AS last, COUNT(*) AS n FROM ball_raw "
+            "WHERE channel_id=? AND embeds LIKE '%Match Status%' GROUP BY message_id ORDER BY first", (channel_id,)).fetchall()
+        out = []
+        for i, r in enumerate(rows):
+            start = float(r["first"]) - 60
+            end = float(rows[i + 1]["first"]) - 60 if i + 1 < len(rows) else float("inf")
+            last = self.bot.db.execute("SELECT embeds FROM ball_raw WHERE message_id=? ORDER BY id DESC LIMIT 1",
+                                       (r["message_id"],)).fetchone()
+            snap = ballparse.parse_status(json.loads(last["embeds"] or "[]")) if last else None
+            out.append({"number": i + 1, "message_id": int(r["message_id"]), "start": start, "end": end,
+                        "first": float(r["first"]), "versions": int(r["n"]), "snap": snap})
+        return out
+
+    def _pick(self, channel_id, which):
+        """(match dict or None, error text or None) for '', '2', 'latest'."""
+        matches = self._matches(channel_id)
+        if not matches:
+            return None, "No match captured in this channel yet (I look for the live Match Status message)."
+        token = (which or "").strip().lower()
+        if token in ("", "latest", "last"):
+            return matches[-1], None
+        if token.isdigit() and 1 <= int(token) <= len(matches):
+            return matches[int(token) - 1], None
+        return None, f"Match `{which}` not found. This channel has matches 1 to {len(matches)}: see `+balltrack matches`."
+
+    def _match_rows(self, channel_id, match):
+        return self.bot.db.execute("SELECT * FROM ball_raw WHERE channel_id=? AND ts>=? AND ts<? ORDER BY id",
+                                   (channel_id, match["start"], match["end"])).fetchall()
+
+    @balltrack.command(name="matches", aliases=["list"])
+    async def bt_matches(self, ctx):
+        matches = self._matches(ctx.channel.id)
+        if not matches:
+            return await ctx.reply("No match captured in this channel yet.", mention_author=False)
+        lines = []
+        for m in matches[-15:]:
+            snap = m["snap"]
+            score = " vs ".join(f"{t['name']} {t['runs']}/{t['wickets']}" for t in snap["teams"]) if snap and snap["teams"] else "?"
+            state = "✅ ended" if snap and snap["ended"] else f"🟢 {snap['innings'].title()}" if snap and snap["innings"] else "⚪"
+            lines.append(f"**#{m['number']}** <t:{int(m['first'])}:f> • {score} • {state} • {m['versions']} versions")
+        await ctx.reply("\n".join(lines) + "\nUse `+balltrack export <n>`, `check <n>` or `balls <n>`.", mention_author=False)
+
     @balltrack.command(name="export")
-    async def bt_export(self, ctx, scope: str = ""):
+    async def bt_export(self, ctx, which: str = ""):
         if not await self._allowed(ctx):
             return
-        if scope.casefold() == "all":
-            rows = self.bot.db.execute("SELECT * FROM ball_raw WHERE guild_id=? ORDER BY id", (ctx.guild.id,)).fetchall()
-        else:
+        if which.lower() == "all":
             rows = self.bot.db.execute("SELECT * FROM ball_raw WHERE channel_id=? ORDER BY id", (ctx.channel.id,)).fetchall()
+            name = "balltrack_all.json"
+        else:
+            match, error = self._pick(ctx.channel.id, which)
+            if match is None:
+                return await ctx.reply(error, mention_author=False)
+            rows = self._match_rows(ctx.channel.id, match)
+            name = f"balltrack_match{match['number']}.json"
         if not rows:
             return await ctx.reply("Nothing captured to export.", mention_author=False)
         data = [{"id": r["id"], "channel_id": r["channel_id"], "message_id": r["message_id"], "kind": r["kind"],
                  "ts": r["ts"], "content": r["content"], "embeds": json.loads(r["embeds"] or "[]"),
                  "components": json.loads(r["components"] or "[]")} for r in rows]
         payload = json.dumps(data, indent=1, ensure_ascii=False).encode("utf-8")
-        await ctx.reply(f"📦 {len(data)} captured versions.", mention_author=False,
-                        file=discord.File(io.BytesIO(payload), filename="balltrack_raw.json"))
+        await ctx.reply(f"📦 {len(data)} captured versions ({name}).", mention_author=False,
+                        file=discord.File(io.BytesIO(payload), filename=name))
 
-    def _versions(self, channel_id):
-        rows = self.bot.db.execute("SELECT message_id, ts, embeds FROM ball_raw WHERE channel_id=? ORDER BY id",
-                                   (channel_id,)).fetchall()
+    def _versions(self, channel_id, match=None):
+        rows = self._match_rows(channel_id, match) if match else self.bot.db.execute(
+            "SELECT message_id, ts, embeds FROM ball_raw WHERE channel_id=? ORDER BY id", (channel_id,)).fetchall()
         return [(int(r["message_id"]), float(r["ts"]), json.loads(r["embeds"] or "[]")) for r in rows]
 
     @balltrack.command(name="check", aliases=["verify"])
-    async def bt_check(self, ctx):
+    async def bt_check(self, ctx, which: str = ""):
         if not await self._allowed(ctx):
             return
-        result = ballparse.analyse(self._versions(ctx.channel.id))
+        match, error = self._pick(ctx.channel.id, which)
+        if match is None:
+            return await ctx.reply(error, mention_author=False)
+        result = ballparse.analyse(self._versions(ctx.channel.id, match))
         st = result["stats"]
         if not st["snapshots"]:
-            return await ctx.reply("No Match Status versions captured in this channel yet.", mention_author=False)
+            return await ctx.reply("No Match Status versions captured for that match.", mention_author=False)
         learned = ", ".join(f"{k} = {'W' if v[0] == 'wicket' else v[1]}" for k, v in list(result["learned"].items())[:12])
-        text = (f"**Ball tracking check**\n"
+        text = (f"**Ball tracking check: match #{match['number']}**\n"
                 f"Match Status versions read: **{st['snapshots']}**  •  balls proven one by one: **{st['balls']}**  •  "
                 f"gaps (several balls between two versions): **{st['gaps']}**\n"
                 f"Timeline = score checks: ✅ **{st['timeline_ok']}**  ❌ **{st['timeline_bad']}**\n"
                 f"Strike-change checks: ✅ **{st['strike_ok']}**  ❌ **{st['strike_bad']}**\n"
                 f"Bonus balls (team got more than the batter, like 3+3): **{st['bonus_balls']}**"
-                + (f"  •  strike followed the batter's runs **{st['bonus_strike_bat']}**, the team's runs **{st['bonus_strike_team']}**" if st["bonus_balls"] else "") + "\n"
+                + (f"  •  strike followed the batter's runs **{st['bonus_strike_bat']}**, the team's runs **{st['bonus_strike_team']}**"
+                   if st["bonus_balls"] else "") + "\n"
                 + (f"Timeline emoji learned: {learned}\n" if learned else "")
                 + (f"Emoji I could not decode: {', '.join(list(result['unknown_tokens'])[:8])}\n" if result["unknown_tokens"] else ""))
         problems = result["problems"]
@@ -210,18 +268,22 @@ class BallTrack(commands.Cog):
         await ctx.reply(text[:1950], mention_author=False)
 
     @balltrack.command(name="balls")
-    async def bt_balls(self, ctx):
+    async def bt_balls(self, ctx, which: str = ""):
         if not await self._allowed(ctx):
             return
-        balls = ballparse.analyse(self._versions(ctx.channel.id))["balls"]
+        match, error = self._pick(ctx.channel.id, which)
+        if match is None:
+            return await ctx.reply(error, mention_author=False)
+        balls = ballparse.analyse(self._versions(ctx.channel.id, match))["balls"]
         if not balls:
-            return await ctx.reply("No balls proven yet. Run `+balltrack check` to see why.", mention_author=False)
+            return await ctx.reply("No balls proven for that match. Run `+balltrack check` to see why.", mention_author=False)
         out = ["innings,ball,over,striker,non_striker,bowler,team_runs,bat_runs,bonus,bowler_runs,wicket"]
         for b in balls:
             out.append(",".join(str(x).replace(",", " ") for x in (
-                b["innings"], b["ball"], b["over"], b["striker"], b["non_striker"], b["bowler"], b["runs"], b["bat_runs"], b["bonus"], b["bowler_runs"], int(b["wicket"]))))
-        await ctx.reply(f"{len(balls)} balls.", mention_author=False,
-                        file=discord.File(io.BytesIO("\n".join(out).encode()), filename="balls.csv"))
+                b["innings"], b["ball"], b["over"], b["striker"], b["non_striker"], b["bowler"], b["runs"], b["bat_runs"],
+                b["bonus"], b["bowler_runs"], int(b["wicket"]))))
+        await ctx.reply(f"{len(balls)} balls (match #{match['number']}).", mention_author=False,
+                        file=discord.File(io.BytesIO("\n".join(out).encode()), filename=f"balls_match{match['number']}.csv"))
 
     @balltrack.command(name="clear")
     async def bt_clear(self, ctx):

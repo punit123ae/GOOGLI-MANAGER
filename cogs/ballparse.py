@@ -38,6 +38,9 @@ def lines_of(embed):
     for field in embed.get("fields") or []:
         out.append(str(field.get("name") or ""))
         out.extend(str(field.get("value") or "").splitlines())
+    footer = (embed.get("footer") or {}).get("text")
+    if footer:
+        out.append(str(footer))                                  # "Match has ended." lives in the footer
     return [ln for ln in (x.strip() for x in out) if ln]
 
 
