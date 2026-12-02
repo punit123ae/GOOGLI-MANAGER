@@ -12,6 +12,7 @@ ball parser can be written and checked against real matches and re-run on the sa
 +balltrack export [n|all]  raw capture of match n (default: the latest match) or of the whole channel
 +balltrack check [n]       read the saved Match Status versions as balls and verify them (totals, strike, gaps)
 +balltrack balls [n]       the ball-by-ball list of this channel as a CSV file
++balltrack emoji           what each timeline emoji means (+balltrack emoji set <id> <runs|W>)
 +balltrack clear           delete this channel's saved capture
 """
 import hashlib
@@ -49,6 +50,7 @@ class BallTrack(commands.Cog):
         db.execute("CREATE TABLE IF NOT EXISTS ball_raw (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, "
                    "channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL, kind TEXT NOT NULL, ts REAL NOT NULL, "
                    "content TEXT, embeds TEXT, components TEXT, digest TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS ball_emoji (emoji_id TEXT PRIMARY KEY, kind TEXT NOT NULL, value INTEGER NOT NULL)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_ball_raw_channel ON ball_raw(channel_id, id)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_ball_raw_message ON ball_raw(message_id, id)")
         db.commit()
@@ -255,6 +257,50 @@ class BallTrack(commands.Cog):
                     names[key] = member.id if names.get(key, member.id) == member.id else 0
         return lambda name: names.get((name or "").strip().casefold()) or None
 
+    def _fixed(self):
+        """The timeline emoji table: the built-in one plus anything set with +balltrack emoji set."""
+        table = dict(ballparse.FIXED_EMOJI)
+        for r in self.bot.db.execute("SELECT emoji_id, kind, value FROM ball_emoji"):
+            table[r["emoji_id"]] = (r["kind"], int(r["value"]))
+        return table
+
+    @balltrack.group(name="emoji", invoke_without_command=True)
+    async def bt_emoji(self, ctx):
+        """Show what each timeline emoji means and which ones in this channel are still unknown."""
+        table = self._fixed()
+        lines = [f"<:e:{eid}> `{eid}` = **{'W' if kind == 'wicket' else str(value) + ' runs'}**"
+                 for eid, (kind, value) in sorted(table.items(), key=lambda kv: (kv[1][0], kv[1][1]))]
+        unknown = {}
+        for _mid, _ts, embeds in self._versions(ctx.channel.id)[-400:]:
+            snap = ballparse.parse_status(embeds)
+            for token in (snap or {}).get("timeline", []):
+                eid = ballparse.emoji_id(token)
+                if eid and eid not in table:
+                    unknown[eid] = token
+        text = "**Timeline emoji**\n" + "\n".join(lines)
+        if unknown:
+            text += "\n\n⚠️ **Not set yet** (balls with these are not trusted): " + ", ".join(
+                f"{t} `{e}`" for e, t in list(unknown.items())[:8]) + "\nSet one with `+balltrack emoji set <id> <runs|W>`."
+        await ctx.reply(text[:1950], mention_author=False)
+
+    @bt_emoji.command(name="set")
+    async def bt_emoji_set(self, ctx, emoji: str, value: str):
+        if not await self._allowed(ctx):
+            return
+        eid = ballparse.emoji_id(emoji) or (emoji if emoji.isdigit() else None)
+        if not eid:
+            return await ctx.reply("Give the emoji id (the long number) or paste the emoji itself.", mention_author=False)
+        word = value.strip().lower()
+        if word in ("w", "wicket", "out"):
+            kind, number = "wicket", 0
+        elif word.isdigit():
+            kind, number = "runs", int(word)
+        else:
+            return await ctx.reply("Value must be a number of runs or `W`.", mention_author=False)
+        self.bot.db.execute("INSERT OR REPLACE INTO ball_emoji (emoji_id, kind, value) VALUES (?,?,?)", (eid, kind, number))
+        self.bot.db.commit()
+        await ctx.reply(f"✅ Emoji `{eid}` now means **{'W' if kind == 'wicket' else str(number) + ' runs'}**.", mention_author=False)
+
     def _versions(self, channel_id, match=None):
         rows = self._match_rows(channel_id, match) if match else self.bot.db.execute(
             "SELECT message_id, ts, embeds FROM ball_raw WHERE channel_id=? ORDER BY id", (channel_id,)).fetchall()
@@ -267,7 +313,7 @@ class BallTrack(commands.Cog):
         match, error = self._pick(ctx.channel.id, which)
         if match is None:
             return await ctx.reply(error, mention_author=False)
-        result = ballparse.analyse(self._versions(ctx.channel.id, match), resolver=self._resolver(ctx.guild))
+        result = ballparse.analyse(self._versions(ctx.channel.id, match), resolver=self._resolver(ctx.guild), fixed=self._fixed())
         st = result["stats"]
         if not st["snapshots"]:
             return await ctx.reply("No Match Status versions captured for that match.", mention_author=False)
@@ -277,6 +323,7 @@ class BallTrack(commands.Cog):
                 f"gaps (several balls between two versions): **{st['gaps']}**\n"
                 f"Timeline = score checks: ✅ **{st['timeline_ok']}**  ❌ **{st['timeline_bad']}**\n"
                 f"Bold batter is the first listed: ✅ **{st.get('bold_first_ok', 0)}**\n"
+                f"Last-ball checks after 12 balls (timeline shows only 12): ✅ **{st.get('tail_ok', 0)}**\n"
                 f"Balls known only from the timeline (who faced them unknown): **{st.get('timeline_balls', 0)}**\n"
                 f"Strike-change checks: ✅ **{st['strike_ok']}**  ❌ **{st['strike_bad']}**\n"
                 f"Bonus balls (team got more than the batter, like 3+3): **{st['bonus_balls']}**"
@@ -303,7 +350,7 @@ class BallTrack(commands.Cog):
         match, error = self._pick(ctx.channel.id, which)
         if match is None:
             return await ctx.reply(error, mention_author=False)
-        balls = ballparse.analyse(self._versions(ctx.channel.id, match), resolver=self._resolver(ctx.guild))["balls"]
+        balls = ballparse.analyse(self._versions(ctx.channel.id, match), resolver=self._resolver(ctx.guild), fixed=self._fixed())["balls"]
         if not balls:
             return await ctx.reply("No balls proven for that match. Run `+balltrack check` to see why.", mention_author=False)
         out = ["innings,ball,over,striker,striker_id,non_striker,non_striker_id,bowler,bowler_id,team_runs,bat_runs,bonus,bowler_runs,wicket"]

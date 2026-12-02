@@ -41,7 +41,7 @@ def who(name, resolver):
 
 
 def clean(text):
-    return re.sub(r"[*_`~]", "", text or "").strip()
+    return re.sub(r"[*`~]", "", text or "").strip()          # markdown only: '_' stays, it is part of names like snorlax_2902
 
 
 def balls_of(overs, extra):
@@ -62,9 +62,35 @@ def lines_of(embed):
     return [ln for ln in (x.strip() for x in out) if ln]
 
 
-def decode_token(token, learned=None):
-    """One timeline entry -> ('runs', n) | ('wicket', 0) | ('unknown', raw). `learned` maps raw token -> decoded."""
+# What each Hand Cricket timeline emoji means, by Discord emoji id (the same in every server). Verified against real
+# matches: timeline runs added up to the team score on every ball. More can be added with +balltrack emoji set.
+FIXED_EMOJI = {
+    "964873483333042256": ("runs", 0),
+    "964873524906971236": ("runs", 2),
+    "964873576874381353": ("runs", 3),
+    "964873629349343262": ("runs", 4),
+    "964873674844946452": ("runs", 5),
+    "964873753144221716": ("runs", 6),
+    "964873804864159744": ("wicket", 0),
+    "964972200903995502": ("runs", 8),            # PP4_emoji_33: the 4+4 ball, the team gets 8
+}
+TIMELINE_WINDOW = 12                              # the timeline only shows the last 12 balls
+
+
+def emoji_id(token):
+    m = EMOJI.fullmatch(token.strip())
+    return m.group(2) if m else None
+
+
+def decode_token(token, learned=None, fixed=None):
+    """One timeline entry -> ('runs', n) | ('wicket', 0) | ('unknown', raw).
+    Order: the fixed emoji table, then what the game itself taught us, then name guesses."""
     raw = token.strip()
+    eid = emoji_id(raw)
+    if eid is not None:
+        table = FIXED_EMOJI if fixed is None else fixed
+        if eid in table:
+            return table[eid]
     if learned and raw in learned:
         return learned[raw]
     m = EMOJI.fullmatch(raw)
@@ -160,7 +186,14 @@ def seen_value(seen):
     return {t: next(iter(v)) for t, v in seen.items() if len(v) == 1}
 
 
-def learn_tokens(versions):
+def appended(prev_tl, new_tl):
+    """True when new_tl is prev_tl plus exactly one ball (the timeline only keeps the last 12)."""
+    if len(prev_tl) < TIMELINE_WINDOW:
+        return len(new_tl) == len(prev_tl) + 1 and new_tl[:-1] == prev_tl
+    return len(new_tl) == TIMELINE_WINDOW and new_tl[:-1] == prev_tl[1:]
+
+
+def learn_tokens(versions, fixed=None):
     """Work out what each custom timeline emoji means from the games themselves: when exactly one ball is added, the
     new last timeline entry must be what the score just did. Returns ({token: decoded}, [conflicts])."""
     seen, prev_by_message = {}, {}
@@ -175,7 +208,7 @@ def learn_tokens(versions):
         team, pteam = batting_team(snap), batting_team(prev)
         if team is None or pteam is None or snap["overs"] - prev["overs"] != 1:
             continue
-        if len(snap["timeline"]) != len(prev["timeline"]) + 1 or snap["timeline"][:-1] != prev["timeline"]:
+        if not appended(prev["timeline"], snap["timeline"]):
             continue
         value = ("wicket", 0) if team["wickets"] > pteam["wickets"] else ("runs", team["runs"] - pteam["runs"])
         seen.setdefault(snap["timeline"][-1], {}).setdefault(value, 0)
@@ -187,8 +220,8 @@ def learn_tokens(versions):
         snap = parse_status(embeds)
         team = batting_team(snap) if snap else None
         if not snap or team is None or not snap["timeline"] or len(snap["timeline"]) != snap["overs"]:
-            continue
-        known = {t: decode_token(t, {t2: v2 for t2, v2 in seen_value(seen).items()}) for t in set(snap["timeline"])}
+            continue                                             # (a full timeline only exists up to 12 balls)
+        known = {t: decode_token(t, {t2: v2 for t2, v2 in seen_value(seen).items()}, fixed) for t in set(snap["timeline"])}
         unknown = [t for t, v in known.items() if v[0] == "unknown"]
         if len(unknown) != 1:
             continue
@@ -207,7 +240,10 @@ def learn_tokens(versions):
             learned[token] = ("runs", next(iter(values)))
         elif len(values) > 1:
             conflicts.append(f"timeline token {token} could be several values: {sorted(values)}")
+    table = FIXED_EMOJI if fixed is None else fixed
     for token, values in seen.items():
+        if emoji_id(token) in table and any(v != table[emoji_id(token)] for v in values):
+            conflicts.append(f"timeline emoji {token} is fixed as {table[emoji_id(token)]} but the game showed {sorted(values)}")
         if len(values) == 1:
             learned[token] = next(iter(values))
         else:
@@ -216,15 +252,16 @@ def learn_tokens(versions):
 
 
 def _fill(balls, stats, snap, decoded, first, last, ts):
-    """Balls nobody saw one by one: the runs come from the timeline, who faced them is unknown."""
-    if snap["innings"] not in ("ONE", "TWO") or len(decoded) != snap["overs"] \
-            or any(k == "unknown" for k, _ in decoded[first - 1:last]):
+    """Balls nobody saw one by one: the runs come from the timeline (its last 12 balls), who faced them is unknown."""
+    offset = snap["overs"] - len(decoded)                        # balls that scrolled out of the 12-ball window
+    if snap["innings"] not in ("ONE", "TWO") or offset < 0 or len(decoded) != min(snap["overs"], TIMELINE_WINDOW) \
+            or first - 1 < offset or any(k == "unknown" for k, _ in decoded[first - 1 - offset:last - offset]):
         return
     have = {(b["innings"], b["ball"]) for b in balls}
     for n in range(first, last + 1):
         if (snap["innings"], n) in have:
             continue                                             # this ball was already seen one by one
-        kind, value = decoded[n - 1]
+        kind, value = decoded[n - 1 - offset]
         balls.append({"innings": snap["innings"], "ball": n, "over": (n - 1) // BALLS_PER_OVER + 1, "striker": None,
                       "non_striker": None, "bowler": None, "runs": value if kind == "runs" else 0,
                       "bat_runs": None, "bonus": None, "bowler_runs": None, "wicket": kind == "wicket", "ts": ts,
@@ -233,11 +270,11 @@ def _fill(balls, stats, snap, decoded, first, last, ts):
     stats["timeline_balls"] = sum(1 for b in balls if b.get("source") == "timeline")
 
 
-def analyse(versions, learned=None, resolver=None):
+def analyse(versions, learned=None, resolver=None, fixed=None):
     """versions: [(message_id, ts, embeds)] oldest first. Returns {"balls": [...], "problems": [...], "stats": {...}}."""
     balls, problems, unknown, unresolved = [], [], {}, {}
     if learned is None:
-        learned, conflicts = learn_tokens(versions)
+        learned, conflicts = learn_tokens(versions, fixed)
         problems.extend(conflicts)
     stats = {"snapshots": 0, "balls": 0, "gaps": 0, "timeline_ok": 0, "timeline_bad": 0, "strike_ok": 0, "strike_bad": 0, "bonus_balls": 0, "timeline_balls": 0, "bonus_strike_bat": 0, "bonus_strike_team": 0}
     prev_by_message = {}
@@ -246,7 +283,7 @@ def analyse(versions, learned=None, resolver=None):
         if snap is None:
             continue
         stats["snapshots"] += 1
-        decoded = [decode_token(t, learned) for t in snap["timeline"]]
+        decoded = [decode_token(t, learned, fixed) for t in snap["timeline"]]
         for kind, raw in decoded:
             if kind == "unknown":
                 unknown[raw] = unknown.get(raw, 0) + 1
@@ -260,7 +297,9 @@ def analyse(versions, learned=None, resolver=None):
         if snap["timeline"] and team and all(k != "unknown" for k, _ in decoded):
             runs = sum(v for k, v in decoded if k == "runs")
             wk = sum(1 for k, _ in decoded if k == "wicket")
-            if len(decoded) == snap["overs"] and runs == team["runs"] and wk == team["wickets"]:
+            if snap["overs"] > TIMELINE_WINDOW:
+                pass                                             # only the last 12 balls are shown: checked ball by ball below
+            elif len(decoded) == snap["overs"] and runs == team["runs"] and wk == team["wickets"]:
                 stats["timeline_ok"] += 1
             else:
                 stats["timeline_bad"] += 1
@@ -305,6 +344,13 @@ def analyse(versions, learned=None, resolver=None):
             ball[role + "_id"], ball[role + "_kind"] = who(ball[role], resolver)
             if ball[role + "_kind"] == "unknown" and resolver is not None:
                 unresolved[ball[role]] = unresolved.get(ball[role], 0) + 1
+        if decoded and snap["overs"] > TIMELINE_WINDOW and all(k != "unknown" for k, _ in decoded[-1:]):
+            last_kind, last_value = decoded[-1]
+            if (last_kind == "wicket") == bool(wicket) and (last_kind == "wicket" or last_value == runs):
+                stats["tail_ok"] = stats.get("tail_ok", 0) + 1
+            else:
+                problems.append(f"msg {message_id} ball {snap['overs']}: timeline's last ball is {decoded[-1]} "
+                                f"but the score moved {runs} run(s){' + wicket' if wicket else ''}")
         stats["balls"] += 1
         balls.append(ball)
         if bonus < 0 or (bonus and bat_runs < 0):
