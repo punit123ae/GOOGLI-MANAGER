@@ -392,7 +392,7 @@ class BallTrack(commands.Cog):
             return message.message_snapshots[0]
         return message
 
-    @commands.command(name="syncemojis", aliases=["syncemoji", "emojisync", "syncemojis"])
+    @commands.command(name="syncemojis", aliases=["syncemoji", "emojisync"])
     @commands.guild_only()
     async def syncemojis(self, ctx, *, values: str = ""):
         """Reply to (or forward) an old Match Status and run this: it reads the timeline emoji in order and learns them."""
