@@ -12,6 +12,8 @@ ball parser can be written and checked against real matches and re-run on the sa
 +balltrack export [n|all]  raw capture of match n (default: the latest match) or of the whole channel
 +balltrack check [n]       read the saved Match Status versions as balls and verify them (totals, strike, gaps)
 +balltrack balls [n]       the ball-by-ball list of this channel as a CSV file
++syncemojis               reply to / forward an old Match Status: reads its timeline emoji in order and learns them
++balltrack emoji remove <id>  delete an emoji you saved
 +balltrack emoji           what each timeline emoji means (+balltrack emoji set <id> <runs|W>)
 +balltrack clear           delete this channel's saved capture
 """
@@ -349,6 +351,125 @@ class BallTrack(commands.Cog):
         self.bot.db.commit()
         shown = "W" if kind == "wicket" else (f"{label} (team {number})" if label else f"{number} runs")
         await ctx.reply(f"✅ Emoji `{eid}` now means **{shown}**.", mention_author=False)
+
+    @bt_emoji.command(name="remove", aliases=["delete", "del", "rm"])
+    async def bt_emoji_remove(self, ctx, emoji: str):
+        """Remove an emoji you added (built-in ones can be changed with `set`, not removed)."""
+        if not await self._allowed(ctx):
+            return
+        eid = ballparse.emoji_id(emoji) or (emoji if emoji.isdigit() else None)
+        if not eid:
+            return await ctx.reply("Give the emoji id (the long number) or paste the emoji itself.", mention_author=False)
+        cur = self.bot.db.execute("DELETE FROM ball_emoji WHERE emoji_id=?", (eid,))
+        self.bot.db.commit()
+        if cur.rowcount:
+            return await ctx.reply(f"🗑️ Removed `{eid}` from the saved emoji.", mention_author=False)
+        if eid in ballparse.FIXED_EMOJI:
+            return await ctx.reply(f"`{eid}` is a built-in emoji, so it can't be removed. Use `+balltrack emoji set {eid} "
+                                   "<value>` to change what it means.", mention_author=False)
+        await ctx.reply(f"`{eid}` is not saved.", mention_author=False)
+
+    async def _timeline_message(self, ctx, arg):
+        """The message to read: the one you replied to (or forwarded), else a message id / link in the command."""
+        message = None
+        ref = ctx.message.reference
+        if ref and ref.message_id:
+            try:
+                message = ref.resolved if isinstance(ref.resolved, discord.Message) else await ctx.channel.fetch_message(ref.message_id)
+            except discord.HTTPException:
+                message = None
+        snapshots = list(getattr(ctx.message, "message_snapshots", None) or [])
+        if message is None and snapshots:
+            return snapshots[0]                                   # a forwarded message carries its own copy of the embeds
+        if message is None and arg:
+            digits = arg.strip().rstrip("/").split("/")[-1]
+            if digits.isdigit():
+                try:
+                    message = await ctx.channel.fetch_message(int(digits))
+                except discord.HTTPException:
+                    message = None
+        if message is not None and not message.embeds and getattr(message, "message_snapshots", None):
+            return message.message_snapshots[0]
+        return message
+
+    @commands.command(name="syncemojis", aliases=["syncemoji", "emojisync", "syncemojis"])
+    @commands.guild_only()
+    async def syncemojis(self, ctx, *, values: str = ""):
+        """Reply to (or forward) an old Match Status and run this: it reads the timeline emoji in order and learns them."""
+        if not await self._allowed(ctx):
+            return
+        words = values.split()
+        arg = words[0] if words and (words[0].isdigit() and len(words[0]) > 12 or "discord.com/channels" in words[0]) else ""
+        if arg:
+            words = words[1:]
+        message = await self._timeline_message(ctx, arg)
+        if message is None:
+            return await ctx.reply("Reply to an old Match Status message (or forward one here) and run `+syncemojis` again. "
+                                   "You can also give its message id or link.", mention_author=False)
+        snap = ballparse.parse_status([e.to_dict() for e in message.embeds])
+        if snap is None or not snap["timeline"]:
+            return await ctx.reply("That message has no Match Status timeline to read.", mention_author=False)
+        table, labels = self._fixed(), self._labels()
+        plan = ballparse.sync_plan(snap, table, labels)
+
+        saved, notes = {}, []
+        force = bool(words) and words[-1].lower() == "force"
+        if force:
+            words = words[:-1]
+        if words:                                                # values typed by the user, in timeline order
+            if len(words) != len(plan["rows"]):
+                return await ctx.reply(f"That timeline has **{len(plan['rows'])}** balls but you gave **{len(words)}** values. "
+                                       "Give one value per ball, in order (`6 W 4 4+4`).", mention_author=False)
+            for (pos, token, eid, meaning), word in zip(plan["rows"], words):
+                w = word.lower()
+                if w in ("w", "wicket", "out"):
+                    new = ("wicket", 0, None)
+                elif w.isdigit():
+                    new = ("runs", int(w), None)
+                elif "+" in w and all(x.isdigit() for x in w.split("+")):
+                    new = ("runs", sum(int(x) for x in w.split("+")), w)
+                else:
+                    return await ctx.reply(f"`{word}` is not a value (use a number, `W` or `a+b`).", mention_author=False)
+                if eid is None:
+                    continue
+                if eid in saved and saved[eid] != new:
+                    return await ctx.reply(f"Ball {pos} gives `{eid}` a different value than an earlier ball with the same emoji. "
+                                           "Same emoji must mean the same thing: check the order.", mention_author=False)
+                if meaning is not None and meaning[:2] != new[:2] and not force:
+                    notes.append(f"⚠️ ball {pos}: `{eid}` is already **{meaning[1] if meaning[0] == 'runs' else 'W'}**, not saved "
+                                 "(add `force` at the end to overwrite)")
+                    continue
+                saved[eid] = new
+        else:
+            saved = dict(plan["solved"])
+        for eid, (kind, value, label) in saved.items():
+            self.bot.db.execute("INSERT OR REPLACE INTO ball_emoji (emoji_id, kind, value, label) VALUES (?,?,?,?)",
+                                (eid, kind, value, label))
+        if saved:
+            self.bot.db.commit()
+            table = self._fixed()
+            labels = self._labels()
+
+        def show(eid, meaning):
+            if meaning is None:
+                return "❓ unknown"
+            if meaning[0] == "wicket":
+                return "**W**"
+            return f"**{labels[eid]}** (team {meaning[1]})" if eid in labels else f"**{meaning[1]}**"
+        lines = [f"{pos}. {token} `{eid}` → {show(eid, table.get(eid))}" for pos, token, eid, _m in plan["rows"][:20]]
+        title = "**Timeline read in order** (ball 1 first):"
+        text = title + "\n" + "\n".join(lines)
+        if saved:
+            text += "\n\n✅ Saved: " + ", ".join(
+                f"`{e}` = {'W' if k == 'wicket' else (lb or str(v))}" for e, (k, v, lb) in saved.items())
+        if plan["proof"]:
+            text += "\n\n🔎 " + plan["proof"]
+        if notes:
+            text += "\n" + "\n".join(notes)
+        if not saved and any(m is None for _p, _t, _e, m in plan["rows"]):
+            text += ("\n\nSome emoji are still unknown. Run `+syncemojis <value for each ball in order>` as a reply to the same "
+                     "message, for example `+syncemojis 6 W 4 4+4`.")
+        await ctx.reply(text[:1950], mention_author=False)
 
     def _versions(self, channel_id, match=None):
         rows = self._match_rows(channel_id, match) if match else self.bot.db.execute(

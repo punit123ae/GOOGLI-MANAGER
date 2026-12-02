@@ -379,3 +379,58 @@ def analyse(versions, learned=None, resolver=None, fixed=None):
                 problems.append(f"msg {message_id} ball {snap['overs']}: {bat_runs} run(s) off the bat, strike should "
                                 f"{'swap' if by_bat else 'stay'} but {now_first} is first")
     return {"balls": balls, "problems": problems, "unknown_tokens": unknown, "stats": stats, "learned": learned, "unresolved_names": unresolved}
+
+
+def sync_plan(snap, table, labels=None):
+    """Read the timeline of one (old) Match Status in order and work out what each emoji must be.
+
+    Returns {"rows": [(position, token, emoji id, meaning or None)], "solved": {emoji id: (kind, value, label)},
+             "proof": text or None}. An emoji is solved only when the totals prove it: the timeline holds exactly one
+    unknown emoji and the team score leaves one possible value for it."""
+    labels = labels or {}
+    tokens = snap["timeline"]
+    rows = []
+    for i, token in enumerate(tokens, 1):
+        eid = emoji_id(token)
+        rows.append((i, token, eid, table.get(eid) if eid else None))
+    plan = {"rows": rows, "solved": {}, "proof": None}
+    team = batting_team(snap)
+    unknown = sorted({eid for _, _, eid, meaning in rows if eid and meaning is None})
+    if team is None or len(tokens) != snap["overs"] or len(unknown) != 1:
+        if len(tokens) != snap["overs"] and unknown:
+            plan["proof"] = ("This status shows more than 12 balls, so only the last 12 are in the timeline: "
+                             "its total can't prove an emoji.")
+        elif len(unknown) > 1:
+            plan["proof"] = "More than one emoji here is unknown, so the total alone can't tell them apart."
+        return plan
+    eid = unknown[0]
+    count = sum(1 for _, _, e, _ in rows if e == eid)
+    known_runs = sum(m[1] for _, _, _, m in rows if m and m[0] == "runs")
+    known_wk = sum(1 for _, _, _, m in rows if m and m[0] == "wicket")
+    wk_left, runs_left = team["wickets"] - known_wk, team["runs"] - known_runs
+    if wk_left == count and runs_left == 0:
+        plan["solved"][eid] = ("wicket", 0, None)
+        plan["proof"] = (f"Known emoji add up to {known_runs} runs and {known_wk} wicket(s); the team is "
+                         f"{team['runs']}/{team['wickets']}. The {count} unknown emoji must be exactly the {wk_left} missing wicket(s).")
+        return plan
+    if wk_left == 0 and runs_left >= 0 and runs_left % count == 0:
+        value = runs_left // count
+        plain = [e for e, m in table.items() if m == ("runs", value) and e not in labels]
+        label = None
+        note = ""
+        if (plain or value > 6) and value >= 2 and value % 2 == 0:
+            label = f"{value // 2}+{value // 2}"                 # no single ball scores this: it is the bonus ball
+            note = (f" A normal {value}-run emoji already exists, so this one is the bonus ball {label}." if plain else
+                    f" No single ball is worth more than 6, so this is the bonus ball {label}.")
+        elif plain or value > 6:
+            plan["proof"] = (f"It is worth {value} per ball, but a normal {value}-run emoji already exists and {value} can't "
+                             "split into equal bonus halves: set it yourself with `+syncemojis <values in order>`.")
+            return plan
+        plan["solved"][eid] = ("runs", value, label)
+        plan["proof"] = (f"Known emoji add up to {known_runs} runs; the team has {team['runs']}. The remaining {runs_left} "
+                         f"runs over {count} ball(s) of the unknown emoji = {value} each.{note}")
+        if not plain and value not in (0, 1, 2, 3, 4, 5, 6):
+            plan["proof"] += " (Unusual value: check it, or set it with a label like `4+4`.)"
+    else:
+        plan["proof"] = (f"The totals don't fit one value: {runs_left} runs and {wk_left} wicket(s) are left for {count} ball(s).")
+    return plan
