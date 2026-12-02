@@ -177,10 +177,28 @@ class BallTrack(commands.Cog):
             first = self.bot.db.execute("SELECT embeds FROM ball_raw WHERE message_id=? ORDER BY id LIMIT 1",
                                         (r["message_id"],)).fetchone()
             snaps.append(ballparse.parse_status(json.loads(first["embeds"] or "[]")) if first else None)
+        def last_before(message_id, ts):
+            row = self.bot.db.execute("SELECT embeds FROM ball_raw WHERE message_id=? AND ts<=? ORDER BY id DESC LIMIT 1",
+                                      (message_id, ts)).fetchone()
+            return ballparse.parse_status(json.loads(row["embeds"] or "[]")) if row else None
+
         for i, snap in enumerate(snaps):
-            # a match has one Match Status message per stage (innings one, break, innings two): a new match begins
-            # when a fresh Match Status message starts at innings ONE (or when nothing has started yet)
-            if not starts or (snap is not None and (snap["innings"] or "") == "ONE"):
+            # a match has one Match Status message per stage (innings one, break, innings two) and the game sometimes
+            # re-sends the same status as a fresh message. So a new innings-ONE status starts a new match only when it
+            # does NOT continue the match so far: the last status was final, or time passed, or the score went back
+            if not starts:
+                starts.append(i)
+                continue
+            if snap is None or (snap["innings"] or "") != "ONE":
+                continue
+            prev = last_before(rows[i - 1]["message_id"], float(rows[i]["first"]))
+            ta = ballparse.batting_team(snap) if snap else None
+            tb = ballparse.batting_team(prev) if prev else None
+            continues = (prev is not None and not prev["ended"] and (prev["innings"] or "") == "ONE"
+                         and snap["overs"] >= prev["overs"] and ta is not None and tb is not None
+                         and ta["name"] == tb["name"] and ta["runs"] >= tb["runs"] and ta["wickets"] >= tb["wickets"]
+                         and float(rows[i]["first"]) - float(rows[i - 1]["last"]) < 1800)
+            if not continues:
                 starts.append(i)
         out = []
         for n, i in enumerate(starts):

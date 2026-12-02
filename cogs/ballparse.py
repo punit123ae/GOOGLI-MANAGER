@@ -201,8 +201,10 @@ def learn_tokens(versions, fixed=None):
         snap = parse_status(embeds)
         if snap is None:
             continue
-        prev = prev_by_message.get(message_id)
-        prev_by_message[message_id] = snap
+        prev = prev_by_message.get(0)                            # the latest snapshot of the match, whichever message it came from
+        if prev is not None and prev["innings"] == snap["innings"] and snap["overs"] < prev["overs"]:
+            continue                                             # an old, resent message being edited late: ignore it
+        prev_by_message[0] = snap
         if prev is None or prev["innings"] != snap["innings"] or not snap["timeline"]:
             continue
         team, pteam = batting_team(snap), batting_team(prev)
@@ -305,9 +307,11 @@ def analyse(versions, learned=None, resolver=None, fixed=None):
                 stats["timeline_bad"] += 1
                 problems.append(f"msg {message_id} @ {snap['overs']} balls: timeline says {runs}/{wk} in {len(decoded)} "
                                 f"balls, status says {team['runs']}/{team['wickets']} in {snap['overs']}")
-        prev = prev_by_message.get(message_id)
-        prev_by_message[message_id] = snap
-        if prev is None and team is not None and snap["overs"] > 0:
+        prev = prev_by_message.get(0)                            # the latest snapshot of the match, whichever message it came from
+        if prev is not None and prev["innings"] == snap["innings"] and snap["overs"] < prev["overs"]:
+            continue                                             # an old, resent message being edited late: ignore it
+        prev_by_message[0] = snap
+        if (prev is None or prev["innings"] != snap["innings"]) and team is not None and snap["overs"] > 0:
             _fill(balls, stats, snap, decoded, 1, snap["overs"], ts)         # the first saved version is already mid-over
         if prev is None or prev["innings"] != snap["innings"] or not prev["batters"] or team is None:
             continue
