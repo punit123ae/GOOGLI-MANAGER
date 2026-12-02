@@ -50,7 +50,12 @@ class BallTrack(commands.Cog):
         db.execute("CREATE TABLE IF NOT EXISTS ball_raw (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, "
                    "channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL, kind TEXT NOT NULL, ts REAL NOT NULL, "
                    "content TEXT, embeds TEXT, components TEXT, digest TEXT NOT NULL)")
-        db.execute("CREATE TABLE IF NOT EXISTS ball_emoji (emoji_id TEXT PRIMARY KEY, kind TEXT NOT NULL, value INTEGER NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS ball_emoji (emoji_id TEXT PRIMARY KEY, kind TEXT NOT NULL, value INTEGER NOT NULL, "
+                   "label TEXT)")
+        try:
+            db.execute("ALTER TABLE ball_emoji ADD COLUMN label TEXT")
+        except Exception:
+            pass                                                 # column already there
         db.execute("CREATE INDEX IF NOT EXISTS idx_ball_raw_channel ON ball_raw(channel_id, id)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_ball_raw_message ON ball_raw(message_id, id)")
         db.commit()
@@ -282,42 +287,68 @@ class BallTrack(commands.Cog):
             table[r["emoji_id"]] = (r["kind"], int(r["value"]))
         return table
 
+    def _labels(self):
+        labels = dict(ballparse.EMOJI_LABELS)
+        for r in self.bot.db.execute("SELECT emoji_id, label FROM ball_emoji WHERE label IS NOT NULL AND label != ''"):
+            labels[r["emoji_id"]] = r["label"]
+        return labels
+
     @balltrack.group(name="emoji", invoke_without_command=True)
     async def bt_emoji(self, ctx):
         """Show what each timeline emoji means and which ones in this channel are still unknown."""
-        table = self._fixed()
-        lines = [f"<:e:{eid}> `{eid}` = **{'W' if kind == 'wicket' else str(value) + ' runs'}**"
-                 for eid, (kind, value) in sorted(table.items(), key=lambda kv: (kv[1][0], kv[1][1]))]
+        table, labels = self._fixed(), self._labels()
+        names = {}                                               # emoji id -> the emoji as the game writes it
         unknown = {}
         for _mid, _ts, embeds in self._versions(ctx.channel.id)[-400:]:
             snap = ballparse.parse_status(embeds)
             for token in (snap or {}).get("timeline", []):
                 eid = ballparse.emoji_id(token)
-                if eid and eid not in table:
-                    unknown[eid] = token
+                if eid:
+                    names[eid] = token
+                    if eid not in table:
+                        unknown[eid] = token
+
+        def meaning(eid, kind, value):
+            if kind == "wicket":
+                return "**W** (wicket)"
+            if eid in labels:
+                return f"**{labels[eid]}** (the team gets {value})"
+            return f"**{value}** run{'s' if value != 1 else ''}"
+        lines = [f"{names.get(eid, '')} `{eid}` = {meaning(eid, kind, value)}"
+                 for eid, (kind, value) in sorted(table.items(), key=lambda kv: (kv[1][0], kv[1][1], kv[0]))]
         text = "**Timeline emoji**\n" + "\n".join(lines)
         if unknown:
             text += "\n\n⚠️ **Not set yet** (balls with these are not trusted): " + ", ".join(
-                f"{t} `{e}`" for e, t in list(unknown.items())[:8]) + "\nSet one with `+balltrack emoji set <id> <runs|W>`."
+                f"{t} `{e}`" for e, t in list(unknown.items())[:8])
+            text += "\nSet one with `+balltrack emoji set <id> <runs|W|3+3>`."
+        text += ("\n\nTo find an emoji id: run `+balltrack export` and search the file for `Timeline`, or just read the "
+                 "`Not set yet` list above. The id is the long number inside `<:name:id>`; you do not need to be in the "
+                 "server that owns the emoji.")
         await ctx.reply(text[:1950], mention_author=False)
 
     @bt_emoji.command(name="set")
     async def bt_emoji_set(self, ctx, emoji: str, value: str):
+        """+balltrack emoji set <id or emoji> <runs | W | a+b>"""
         if not await self._allowed(ctx):
             return
         eid = ballparse.emoji_id(emoji) or (emoji if emoji.isdigit() else None)
         if not eid:
             return await ctx.reply("Give the emoji id (the long number) or paste the emoji itself.", mention_author=False)
-        word = value.strip().lower()
+        word = value.strip().lower().replace(" ", "")
+        label = None
         if word in ("w", "wicket", "out"):
             kind, number = "wicket", 0
         elif word.isdigit():
             kind, number = "runs", int(word)
+        elif "+" in word and all(part.isdigit() for part in word.split("+")):
+            kind, number, label = "runs", sum(int(part) for part in word.split("+")), word
         else:
-            return await ctx.reply("Value must be a number of runs or `W`.", mention_author=False)
-        self.bot.db.execute("INSERT OR REPLACE INTO ball_emoji (emoji_id, kind, value) VALUES (?,?,?)", (eid, kind, number))
+            return await ctx.reply("Value must be runs (`4`), `W`, or a bonus like `4+4`.", mention_author=False)
+        self.bot.db.execute("INSERT OR REPLACE INTO ball_emoji (emoji_id, kind, value, label) VALUES (?,?,?,?)",
+                            (eid, kind, number, label))
         self.bot.db.commit()
-        await ctx.reply(f"✅ Emoji `{eid}` now means **{'W' if kind == 'wicket' else str(number) + ' runs'}**.", mention_author=False)
+        shown = "W" if kind == "wicket" else (f"{label} (team {number})" if label else f"{number} runs")
+        await ctx.reply(f"✅ Emoji `{eid}` now means **{shown}**.", mention_author=False)
 
     def _versions(self, channel_id, match=None):
         rows = self._match_rows(channel_id, match) if match else self.bot.db.execute(

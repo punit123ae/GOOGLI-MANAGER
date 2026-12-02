@@ -74,6 +74,8 @@ FIXED_EMOJI = {
     "964873804864159744": ("wicket", 0),
     "964972200903995502": ("runs", 8),            # PP4_emoji_33: the 4+4 ball, the team gets 8
 }
+# How a bonus ball is written ("4+4": the batter gets 4, the team gets 8), by emoji id. Shown by +balltrack emoji.
+EMOJI_LABELS = {"964972200903995502": "4+4"}
 TIMELINE_WINDOW = 12                              # the timeline only shows the last 12 balls
 
 
