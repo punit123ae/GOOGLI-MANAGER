@@ -760,3 +760,10 @@ def parse_raw_rows(content):
             nums = [int(x) for x in parts]
             rows.append(tuple(nums) if len(nums) == 7 else tuple(nums) + (None,))
     return rows
+
+
+def over_ball(ball):
+    """Ball number (1-based) as over.ball: 2 -> "0.2" would be confusing, so it is the ball being bowled: 2 -> "1.2", 7 -> "2.1"."""
+    if ball is None:
+        return "?"
+    return f"{(ball - 1) // BALLS_PER_OVER + 1}.{(ball - 1) % BALLS_PER_OVER + 1}"
