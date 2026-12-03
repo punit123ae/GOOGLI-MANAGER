@@ -105,7 +105,7 @@ class BallTrack(commands.Cog):
     @commands.guild_only()
     async def balltrack(self, ctx):
         """Ball-by-ball tracking: start, stop, status, sample, export, clear."""
-        await ctx.reply("Use `+balltrack start [label]`, `stop`, `status`, `sample [n]`, `export [all]` or `clear`.",
+        await ctx.reply("Use `+balltrack start [label]`, `stop`, `status`, `matches`, `check [n]`, `afks [n]`, `rawverify [n]`, `info [n]`, `balls [n]`, `export [all]`, `emoji` or `clear`.",
                         mention_author=False)
 
     async def _allowed(self, ctx):
@@ -504,6 +504,16 @@ class BallTrack(commands.Cog):
         if result["unresolved_names"]:
             text += ("⚠️ Names I could not match to a server member (not bots): "
                      + ", ".join(f"{n} ({c})" for n, c in list(result["unresolved_names"].items())[:8]) + "\n")
+        if result["afks"]:
+            text += f"AFK notices: **{len(result['afks'])}** (see `+balltrack afks {match['number']}`)\n"
+        odd = [e for e in result["events"] if not e.get("expected")]
+        if odd:
+            text += f"⚠️ Non-ball changes to look at: **{len(odd)}** — " + "; ".join(e["detail"][:70] for e in odd[:3]) + "\n"
+        raw = self._raw_rows(self._info_rows(ctx.channel.id, match))
+        if raw:
+            v = ballparse.verify_raw(result["balls"], raw)
+            text += (f"Raw stats of the game: ✅ **{len(v['ok'])}** players match" + (f"  ❌ **{len(v['bad'])}** differences" if v["bad"] else "")
+                     + (f"  ⚠️ {len(v['skipped'])} unchecked" if v["skipped"] else "") + "\n")
         problems = result["problems"]
         if problems:
             text += "\n**Problems** (first 8):\n" + "\n".join("• " + p[:180] for p in problems[:8])
@@ -512,6 +522,94 @@ class BallTrack(commands.Cog):
         else:
             text += "\n✅ Nothing wrong found."
         await ctx.reply(text[:1950], mention_author=False)
+
+    def _info_rows(self, channel_id, match):
+        """Every saved message of this match including the lobby that came before its first Match Status."""
+        matches = self._matches(channel_id)
+        prev_end = 0
+        for m in matches:
+            if m["number"] < match["number"]:
+                prev_end = m["end"]
+        return self.bot.db.execute("SELECT * FROM ball_raw WHERE channel_id=? AND ts>=? AND ts<? ORDER BY id",
+                                   (channel_id, prev_end, match["end"])).fetchall()
+
+    def _raw_rows(self, rows):
+        from .stats import parse_raw_stats
+        found = []
+        for r in rows:
+            if "raw statistics" in (r["content"] or "").lower():
+                try:
+                    found = parse_raw_stats(r["content"])
+                except Exception:
+                    pass
+        return found
+
+    @balltrack.command(name="afks", aliases=["afk"])
+    async def bt_afks(self, ctx, which: str = ""):
+        """AFK notices of a match, per player, with where each stands on the 3 / 6 AFK rules."""
+        if not await self._allowed(ctx):
+            return
+        match, error = self._pick(ctx.channel.id, which)
+        if match is None:
+            return await ctx.reply(error, mention_author=False)
+        result = ballparse.analyse(self._versions(ctx.channel.id, match), resolver=self._resolver(ctx.guild), fixed=self._fixed())
+        afks = result["afks"]
+        if not afks:
+            return await ctx.reply(f"No AFK notice captured in match #{match['number']}.", mention_author=False)
+        lines = [f"**AFKs in match #{match['number']}** ({len(afks)} notices)"]
+        for (name, role), count in sorted(ballparse.afk_totals(afks).items(), key=lambda kv: -kv[1]):
+            lines.append(f"• **{name}** ({role}): {count} → {ballparse.afk_status(role, count)}")
+        lines.append("\nNotices: " + ", ".join(f"{a['name']} @ {a['footer'] or '?'}" for a in afks[:15]))
+        lines.append("Rules used: batter 3rd AFK = retires out and bats last, 6th = out; bowler 3rd = replaced, 6th = no more bowling.")
+        await ctx.reply("\n".join(lines)[:1950], mention_author=False)
+
+    @balltrack.command(name="rawverify", aliases=["rawcheck", "vs"])
+    async def bt_rawverify(self, ctx, which: str = ""):
+        """Compare the ball log with the game's own 'Raw statistics' message."""
+        if not await self._allowed(ctx):
+            return
+        match, error = self._pick(ctx.channel.id, which)
+        if match is None:
+            return await ctx.reply(error, mention_author=False)
+        rows = self._info_rows(ctx.channel.id, match)
+        raw = self._raw_rows(rows)
+        if not raw:
+            return await ctx.reply("No 'Raw statistics of the match' message was captured for this match.", mention_author=False)
+        result = ballparse.analyse(self._versions(ctx.channel.id, match), resolver=self._resolver(ctx.guild), fixed=self._fixed())
+        v = ballparse.verify_raw(result["balls"], raw)
+        text = f"**Ball log vs the game's raw stats: match #{match['number']}**\nPlayers matching exactly: ✅ **{len(v['ok'])}** of {len(raw)}"
+        if v["skipped"]:
+            text += f"\n⚠️ {v['unattributed']} balls are known only from the timeline (no batter/bowler), so {len(v['skipped'])} players could not be checked."
+        if v["bad"]:
+            text += "\n❌ Differences (player id, field, game says, log says):\n" + "\n".join(
+                f"• <@{u}> {f}: game {w}, log {g}" for u, f, w, g in v["bad"][:12])
+        elif not v["skipped"]:
+            text += "\n✅ Every run, ball, wicket and not-out flag agrees."
+        await ctx.reply(text[:1950], mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+
+    @balltrack.command(name="info")
+    async def bt_info(self, ctx, which: str = ""):
+        """Settings, teams, result, MVP and duration of a match."""
+        if not await self._allowed(ctx):
+            return
+        match, error = self._pick(ctx.channel.id, which)
+        if match is None:
+            return await ctx.reply(error, mention_author=False)
+        rows = self._info_rows(ctx.channel.id, match)
+        info = ballparse.match_info([(r["content"], json.loads(r["embeds"] or "[]")) for r in rows])
+        lines = [f"**Match #{match['number']} info**"]
+        if info["settings"]:
+            lines.append("Settings: " + " • ".join(f"{k}: {v}" for k, v in info["settings"].items()))
+        for t in info["rosters"]:
+            cap = f" (captain <@{t['captain']}>)" if t["captain"] else ""
+            lines.append(f"**{t['team']}**{cap}: {', '.join(t['players']) or '-'}")
+        lines.append(f"Result: {info['result'] or 'not captured'}")
+        if info["mvp"]:
+            lines.append(f"MVP: <@{info['mvp']}>")
+        if info["duration"]:
+            lines.append(f"Duration: {info['duration']}")
+        lines.append("Raw stats message: " + ("captured ✅" if info["raw"] else "not captured"))
+        await ctx.reply("\n".join(lines)[:1950], mention_author=False, allowed_mentions=discord.AllowedMentions.none())
 
     @balltrack.command(name="balls")
     async def bt_balls(self, ctx, which: str = ""):
