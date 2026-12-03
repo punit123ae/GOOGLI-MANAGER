@@ -11,6 +11,7 @@ every version into a snapshot (innings, overs, team scores, batters, bowler, tim
 Anything that fails a check is listed by `analyse`, so a wrong number can never slip in silently.
 """
 import re
+import time
 
 BALLS_PER_OVER = 6
 HEADERS = ("innings", "overs", "host", "timeline", "batters", "bowler", "partnership")
@@ -76,6 +77,36 @@ def parse_afk(embeds, content=""):
         if AFK_TEXT.search(text):
             names = [n.strip() for n in re.findall(r"\*\*(.+?)\*\*", text) if n.strip()]
             return {"names": names or [clean(text)[:60]], "footer": footer}
+    return None
+
+
+AFK_FOOTER = re.compile(r"Over\s+(\d+)\.(\d+)")
+
+
+def afk_balls(footer):
+    """Balls already bowled when an AFK notice was posted ("Over 0.1" = 1 ball done, so ball 2 is replayed), or None."""
+    m = AFK_FOOTER.search(footer or "")
+    return int(m.group(1)) * BALLS_PER_OVER + int(m.group(2)) if m else None
+
+
+def _afk_innings(latest, done):
+    """(innings, is_new_innings) of an AFK notice. On the first ball of innings TWO the last status the tracker saw is
+    still innings ONE or the "INNINGS BREAK" one, so the notice belongs to the next innings and its role is filled in
+    when the first status of that innings arrives."""
+    if latest is None:
+        return "ONE", True
+    if latest["innings"] not in ("ONE", "TWO"):                  # the "INNINGS BREAK" status: the next ball is in innings TWO
+        return "TWO", True
+    if latest["innings"] == "ONE" and done is not None and done < latest["overs"]:
+        return "TWO", True
+    return latest["innings"], False
+
+
+def _role_of(snap, name):
+    if snap["bowler"] and snap["bowler"]["name"] == name:
+        return "bowler"
+    if any(b["name"] == name for b in snap["batters"]):
+        return "batter"
     return None
 
 
@@ -332,6 +363,7 @@ def analyse(versions, learned=None, resolver=None, fixed=None):
     balls, problems, unknown, unresolved = [], [], {}, {}
     afks, events, seen_afk = [], [], set()
     declared, explained = {}, set()                       # declared-out wickets per innings; (innings, balls) where a retire explains a change
+    declared_ids, pos_hint = set(), None                  # users declared out; (innings, balls) the latest AFK notice points at
     if learned is None:
         learned, conflicts = learn_tokens(versions, fixed)
         problems.extend(conflicts)
@@ -343,8 +375,8 @@ def analyse(versions, learned=None, resolver=None, fixed=None):
             if message_id not in seen_afk:
                 seen_afk.add(message_id)
                 latest = prev_by_message.get(0)
-                inn = latest["innings"] if latest else None
-                balls_now = latest["overs"] if latest else None
+                inn = pos_hint[0] if pos_hint else (latest["innings"] if latest else None)
+                balls_now = pos_hint[1] if pos_hint else (latest["overs"] if latest else None)
                 events.append({"kind": ret["kind"], "role": ret["role"], "name": ret["name"], "afk": ret["afk"], "innings": inn,
                                "ball": balls_now, "expected": True, "ts": ts,
                                "detail": f"{ret['name']} ({ret['role']}) {'declared out' if ret['kind'] == 'declared_out' else 'retired'} "
@@ -352,21 +384,22 @@ def analyse(versions, learned=None, resolver=None, fixed=None):
                 explained.add((inn, balls_now))
                 if ret["kind"] == "declared_out" and ret["role"] == "batter":
                     declared[inn] = declared.get(inn, 0) + 1
+                    uid, _kind = who(ret["name"], resolver)
+                    if uid:
+                        declared_ids.add(uid)
             continue
         afk = parse_afk(embeds)
         if afk:
             if message_id not in seen_afk:                       # the notice is created and then edited: count it once
                 seen_afk.add(message_id)
                 latest = prev_by_message.get(0)
+                done = afk_balls(afk["footer"])
+                inn, new_innings = _afk_innings(latest, done)
+                pos_hint = (inn, done) if done is not None else None
                 for name in afk["names"]:
-                    role = None
-                    if latest:
-                        if latest["bowler"] and latest["bowler"]["name"] == name:
-                            role = "bowler"
-                        elif any(b["name"] == name for b in latest["batters"]):
-                            role = "batter"
+                    role = _role_of(latest, name) if latest and not new_innings else None
                     afks.append({"name": name, "role": role, "footer": afk["footer"], "ts": ts, "message_id": message_id,
-                                 "innings": latest["innings"] if latest else None})
+                                 "innings": inn, "balls": done, "pending": new_innings})   # pending: role known at the next status
             continue
         snap = parse_status(embeds)
         if snap is None:
@@ -399,6 +432,11 @@ def analyse(versions, learned=None, resolver=None, fixed=None):
         if prev is not None and prev["innings"] == snap["innings"] and snap["overs"] < prev["overs"]:
             continue                                             # an old, resent message being edited late: ignore it
         prev_by_message[0] = snap
+        pos_hint = None
+        for a in afks:
+            if a["pending"] and a["innings"] == snap["innings"]:
+                a["role"] = _role_of(snap, a["name"])            # first status of a new innings: now we can tell batter from bowler
+                a["pending"] = False
         if (prev is None or prev["innings"] != snap["innings"]) and team is not None and snap["overs"] > 0:
             _fill(balls, stats, snap, decoded, 1, snap["overs"], ts)         # the first saved version is already mid-over
         if prev is None or prev["innings"] != snap["innings"] or not prev["batters"] or team is None:
@@ -435,7 +473,7 @@ def analyse(versions, learned=None, resolver=None, fixed=None):
         runs = team["runs"] - pteam["runs"]
         wicket = team["wickets"] - pteam["wickets"]
         if snap["bowler"] and prev["bowler"] and snap["bowler"]["name"] != prev["bowler"]["name"] \
-                and snap["overs"] % BALLS_PER_OVER != 0:
+                and snap["overs"] % BALLS_PER_OVER != 0 and (snap["innings"], prev["overs"]) not in explained:
             events.append({"kind": "bowler_change_mid_over", "innings": snap["innings"], "ball": snap["overs"], "ts": ts,
                            "detail": f"bowler {prev['bowler']['name']} -> {snap['bowler']['name']} mid-over"})
         striker = prev["batters"][0]["name"]
@@ -487,7 +525,7 @@ def analyse(versions, learned=None, resolver=None, fixed=None):
                 problems.append(f"msg {message_id} ball {snap['overs']}: {bat_runs} run(s) off the bat, strike should "
                                 f"{'swap' if by_bat else 'stay'} but {now_first} is first")
     return {"balls": balls, "problems": problems, "unknown_tokens": unknown, "stats": stats, "learned": learned, "unresolved_names": unresolved,
-            "afks": afks, "events": events,
+            "afks": afks, "events": events, "declared_ids": declared_ids,
             "retires": [e for e in events if e["kind"] in ("retire", "declared_out")]}
 
 
@@ -555,11 +593,70 @@ def afk_totals(afks):
     return out
 
 
-def verify_raw(balls, raw_rows):
+BALLS_CSV_HEADER = ("innings,ball,over,striker,striker_id,non_striker,non_striker_id,bowler,bowler_id,team_runs,bat_runs,"
+                    "bonus,bowler_runs,wicket,afk_batter,afk_bowler,afk_names,afk_event")
+
+
+def _cell(value):
+    return "" if value is None else str(value).replace(",", " ").replace("\n", " ")
+
+
+def balls_csv(result):
+    """The ball-by-ball CSV text. Missing values (no non-striker, timeline-only balls) are empty, never 'None'."""
+    replays, notes = {}, {}                          # (innings, ball) -> AFK notices / retire events just before that ball
+    for a in result["afks"]:
+        if a.get("balls") is not None:
+            replays.setdefault((a["innings"], a["balls"] + 1), []).append(a)
+    for e in result["retires"]:
+        if e["ball"] is not None:
+            notes.setdefault((e["innings"], e["ball"] + 1), []).append(e["detail"])
+    out = [BALLS_CSV_HEADER]
+    for b in result["balls"]:
+        got = replays.get((b["innings"], b["ball"]), [])
+        out.append(",".join(_cell(x) for x in (
+            b["innings"], b["ball"], b["over"], b["striker"], b.get("striker_id"), b["non_striker"], b.get("non_striker_id"),
+            b["bowler"], b.get("bowler_id"), b["runs"], b["bat_runs"], b["bonus"], b["bowler_runs"], int(b["wicket"]),
+            sum(1 for a in got if a["role"] == "batter"), sum(1 for a in got if a["role"] == "bowler"),
+            "|".join(f"{a['name']}({a['role'] or '?'})" for a in got), " | ".join(notes.get((b["innings"], b["ball"]), [])))))
+    return "\n".join(out)
+
+
+def afk_log(result):
+    """Every AFK notice and retire / declared-out event in the order it happened, with each player's running AFK count.
+    Unlike the ball rows this also keeps notices for a ball that was never completed (end of the match, declared out)."""
+    played = {(b["innings"], b["ball"]) for b in result["balls"]}
+    items = [(a["ts"], 0, "afk", a) for a in result["afks"]] + [(e["ts"], 1, e["kind"], e) for e in result["retires"]]
+    items.sort(key=lambda it: (it[0], it[1]))
+    counts, rows = {}, []
+    for ts, _order, kind, x in items:
+        role = x.get("role") or "unknown"
+        if kind == "afk":
+            counts[(x["name"], role)] = counts.get((x["name"], role), 0) + 1
+            count, done = counts[(x["name"], role)], x.get("balls")
+        else:
+            count, done = x["afk"], x.get("ball")
+        replay = done + 1 if done is not None else None
+        rows.append({"ts": ts, "innings": x.get("innings") or "?", "balls_done": done, "replay_ball": replay, "name": x["name"],
+                     "role": role, "event": kind, "count": count, "status": afk_status(role, count),
+                     "ball_in_balls_csv": "yes" if (x.get("innings"), replay) in played else "no"})
+    return rows
+
+
+def afk_log_csv(rows):
+    out = ["time_utc,innings,balls_done,replay_ball,player,role,event,afk_count,status,ball_in_balls_csv"]
+    for r in rows:
+        out.append(",".join(_cell(x) for x in (time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(r["ts"])), r["innings"],
+                                               r["balls_done"], r["replay_ball"], r["name"], r["role"], r["event"],
+                                               r["count"], r["status"], r["ball_in_balls_csv"])))
+    return "\n".join(out)
+
+
+def verify_raw(balls, raw_rows, declared_ids=()):
     """Compare the ball log with the game's own raw statistics.
     raw_rows: (user_id, runs, balls_faced, runs_conceded, balls_bowled, wickets, not_out) as in the raw-stats message.
+    declared_ids: users declared out after 6 AFKs (out, but no wicket ball in the log).
     Returns {"ok": [ids], "bad": [(id, field, raw, log)], "skipped": [ids], "unattributed": n}."""
-    bat, bowl, dismissed = {}, {}, set()
+    bat, bowl, dismissed = {}, {}, set(declared_ids)
     unattributed = sum(1 for b in balls if b.get("source") == "timeline")
     for b in balls:
         if b.get("striker_id"):
