@@ -511,7 +511,7 @@ class BallTrack(commands.Cog):
             text += f"⚠️ Non-ball changes to look at: **{len(odd)}** — " + "; ".join(e["detail"][:70] for e in odd[:3]) + "\n"
         raw = self._raw_rows(self._info_rows(ctx.channel.id, match))
         if raw:
-            v = ballparse.verify_raw(result["balls"], raw)
+            v = ballparse.verify_raw(result["balls"], raw, result.get("declared_ids", ()))
             text += (f"Raw stats of the game: ✅ **{len(v['ok'])}** players match" + (f"  ❌ **{len(v['bad'])}** differences" if v["bad"] else "")
                      + (f"  ⚠️ {len(v['skipped'])} unchecked" if v["skipped"] else "") + "\n")
         problems = result["problems"]
@@ -574,7 +574,7 @@ class BallTrack(commands.Cog):
         if not raw:
             return await ctx.reply("No 'Raw statistics of the match' message was captured for this match.", mention_author=False)
         result = ballparse.analyse(self._versions(ctx.channel.id, match), resolver=self._resolver(ctx.guild), fixed=self._fixed())
-        v = ballparse.verify_raw(result["balls"], raw)
+        v = ballparse.verify_raw(result["balls"], raw, result.get("declared_ids", ()))
         text = f"**Ball log vs the game's raw stats: match #{match['number']}**\nPlayers matching exactly: ✅ **{len(v['ok'])}** of {len(raw)}"
         if v["skipped"]:
             text += f"\n⚠️ {v['unattributed']} balls are known only from the timeline (no batter/bowler), so {len(v['skipped'])} players could not be checked."
@@ -620,27 +620,12 @@ class BallTrack(commands.Cog):
         balls = result["balls"]
         if not balls:
             return await ctx.reply("No balls proven for that match. Run `+balltrack check` to see why.", mention_author=False)
-        import re as _re
-        replays, notes = {}, {}                                  # (innings, ball) -> AFK notices / retire events before that ball
-        for a in result["afks"]:
-            m = _re.search(r"Over (\d+)\.(\d)", a["footer"] or "")
-            if m:
-                replays.setdefault((a["innings"], int(m.group(1)) * 6 + int(m.group(2)) + 1), []).append(a)
-        for e in result["retires"]:
-            if e["ball"] is not None:
-                notes.setdefault((e["innings"], e["ball"] + 1), []).append(e["detail"])
-        out = ["innings,ball,over,striker,striker_id,non_striker,non_striker_id,bowler,bowler_id,team_runs,bat_runs,bonus,bowler_runs,wicket,"
-               "afk_batter,afk_bowler,afk_names,afk_event"]
-        for b in balls:
-            got = replays.get((b["innings"], b["ball"]), [])
-            out.append(",".join(str(x).replace(",", " ") for x in (
-                b["innings"], b["ball"], b["over"], b["striker"], b.get("striker_id") or "", b["non_striker"],
-                b.get("non_striker_id") or "", b["bowler"], b.get("bowler_id") or "", b["runs"], b["bat_runs"],
-                b["bonus"], b["bowler_runs"], int(b["wicket"]),
-                sum(1 for a in got if a["role"] == "batter"), sum(1 for a in got if a["role"] == "bowler"),
-                "|".join(f"{a['name']}({a['role'] or '?'})" for a in got), " | ".join(notes.get((b["innings"], b["ball"]), [])))))
-        await ctx.reply(f"{len(balls)} balls (match #{match['number']}).", mention_author=False,
-                        file=discord.File(io.BytesIO("\n".join(out).encode()), filename=f"balls_match{match['number']}.csv"))
+        files = [discord.File(io.BytesIO(ballparse.balls_csv(result).encode()), filename=f"balls_match{match['number']}.csv")]
+        log = ballparse.afk_log(result)
+        if log:                                                  # every AFK notice and retire event, including ones for balls never played
+            files.append(discord.File(io.BytesIO(ballparse.afk_log_csv(log).encode()), filename=f"afk_events_match{match['number']}.csv"))
+        await ctx.reply(f"{len(balls)} balls (match #{match['number']})" + (f" + {len(log)} AFK events." if log else "."),
+                        mention_author=False, files=files)
 
     @balltrack.command(name="clear")
     async def bt_clear(self, ctx):

@@ -114,8 +114,10 @@ RETIRE_TEXT = re.compile(r"(.+?)\s+(?:was\s+)?afk for \**(\d+)\**\s+balls", re.I
 
 
 def parse_retire(embeds):
-    """The game's "Batter retired!" / "Bowler retired!" / "Batter out!" (declared out after 6 AFKs) embeds, or None.
-    Returns {"name", "role", "afk": N, "kind": "retire" | "declared_out"}."""
+    """The game's "Batter retired!" / "Bowler retired!" / "Batter out!" (declared out after 6 AFKs) embeds.
+    Returns a list (a batter and a bowler can retire in the same message) of
+    {"name", "role", "afk": N, "kind": "retire" | "declared_out"}."""
+    found = []
     for e in embeds or []:
         title = (e.get("title") or "").lower()
         if not (title.startswith("batter") or title.startswith("bowler")):
@@ -124,9 +126,9 @@ def parse_retire(embeds):
         if not m:
             continue
         declared = "declared out" in (e.get("description") or "").lower()
-        return {"name": clean(m.group(1)), "role": "batter" if title.startswith("batter") else "bowler",
-                "afk": int(m.group(2)), "kind": "declared_out" if declared else "retire"}
-    return None
+        found.append({"name": clean(m.group(1)), "role": "batter" if title.startswith("batter") else "bowler",
+                      "afk": int(m.group(2)), "kind": "declared_out" if declared else "retire"})
+    return found
 
 
 def afk_status(role, count):
@@ -370,13 +372,18 @@ def analyse(versions, learned=None, resolver=None, fixed=None):
     stats = {"snapshots": 0, "balls": 0, "gaps": 0, "timeline_ok": 0, "timeline_bad": 0, "strike_ok": 0, "strike_bad": 0, "bonus_balls": 0, "timeline_balls": 0, "bonus_strike_bat": 0, "bonus_strike_team": 0}
     prev_by_message = {}
     for message_id, ts, embeds in versions:
-        ret = parse_retire(embeds)
-        if ret:
-            if message_id not in seen_afk:
-                seen_afk.add(message_id)
-                latest = prev_by_message.get(0)
-                inn = pos_hint[0] if pos_hint else (latest["innings"] if latest else None)
-                balls_now = pos_hint[1] if pos_hint else (latest["overs"] if latest else None)
+        rets = parse_retire(embeds)
+        if rets:
+            latest = prev_by_message.get(0)
+            inn = pos_hint[0] if pos_hint else (latest["innings"] if latest else None)
+            balls_now = pos_hint[1] if pos_hint else (latest["overs"] if latest else None)
+            fresh = []
+            for ret in rets:                                       # one message may hold several, and gets edited: count each once
+                key = (message_id, "retire", ret["name"], ret["role"], ret["kind"])
+                if key not in seen_afk:
+                    seen_afk.add(key)
+                    fresh.append(ret)
+            for ret in fresh:
                 events.append({"kind": ret["kind"], "role": ret["role"], "name": ret["name"], "afk": ret["afk"], "innings": inn,
                                "ball": balls_now, "expected": True, "ts": ts,
                                "detail": f"{ret['name']} ({ret['role']}) {'declared out' if ret['kind'] == 'declared_out' else 'retired'} "
@@ -631,8 +638,9 @@ def afk_log(result):
     for ts, _order, kind, x in items:
         role = x.get("role") or "unknown"
         if kind == "afk":
-            counts[(x["name"], role)] = counts.get((x["name"], role), 0) + 1
-            count, done = counts[(x["name"], role)], x.get("balls")
+            key = (x["name"], role, x.get("innings"))          # AFK counts restart each innings
+            counts[key] = counts.get(key, 0) + 1
+            count, done = counts[key], x.get("balls")
         else:
             count, done = x["afk"], x.get("ball")
         replay = done + 1 if done is not None else None
