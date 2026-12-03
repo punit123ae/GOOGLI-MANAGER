@@ -506,9 +506,15 @@ class BallTrack(commands.Cog):
                      + ", ".join(f"{n} ({c})" for n, c in list(result["unresolved_names"].items())[:8]) + "\n")
         if result["afks"]:
             text += f"AFK notices: **{len(result['afks'])}** (see `+balltrack afks {match['number']}`)\n"
-        odd = [e for e in result["events"] if not e.get("expected")]
+        violations = [e for e in result["events"] if e["kind"] == "rule_violation"]
+        odd = [e for e in result["events"] if not e.get("expected") and e["kind"] != "rule_violation"]
+        if violations:
+            text += f"🚩 **Rule violations: {len(violations)}** (the game's AFK / over rules were not followed in the log)\n" + "\n".join(
+                "• " + e["detail"][:150] for e in violations[:8]) + "\n"
+        else:
+            text += "✅ AFK and over rules: followed everywhere\n"
         if odd:
-            text += f"⚠️ Non-ball changes to look at: **{len(odd)}** — " + "; ".join(e["detail"][:70] for e in odd[:3]) + "\n"
+            text += f"⚠️ Other changes with no ball bowled to look at: **{len(odd)}** — " + "; ".join(e["detail"][:70] for e in odd[:3]) + "\n"
         raw = self._raw_rows(self._info_rows(ctx.channel.id, match))
         if raw:
             v = ballparse.verify_raw(result["balls"], raw, result.get("declared_ids", ()))
