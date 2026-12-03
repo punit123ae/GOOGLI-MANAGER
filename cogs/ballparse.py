@@ -375,14 +375,14 @@ def analyse(versions, learned=None, resolver=None, fixed=None):
                 events.append({"kind": "wicket_without_ball", "innings": snap["innings"], "ball": snap["overs"],
                                "detail": f"wickets {pteam['wickets']} -> {team['wickets']} with no new ball", "ts": ts})
             now, before = [b["name"] for b in snap["batters"]], [b["name"] for b in prev["batters"]]
-            if set(now) != set(before):
+            if snap["innings"] == prev["innings"] and set(now) != set(before):
                 after_wicket = bool(balls) and balls[-1]["wicket"] and balls[-1]["ball"] == snap["overs"]
                 events.append({"kind": "lineup_change", "innings": snap["innings"], "ball": snap["overs"], "ts": ts,
                                "expected": after_wicket,
                                "detail": f"batters {', '.join(before) or '-'} -> {', '.join(now) or '-'}"
                                          + ("" if after_wicket else " (no wicket just before)")})
             if snap["bowler"] and prev["bowler"] and snap["bowler"]["name"] != prev["bowler"]["name"] \
-                    and snap["overs"] % BALLS_PER_OVER != 0:
+                    and snap["innings"] == prev["innings"] and snap["overs"] % BALLS_PER_OVER != 0:
                 events.append({"kind": "bowler_change_mid_over", "innings": snap["innings"], "ball": snap["overs"], "ts": ts,
                                "detail": f"bowler {prev['bowler']['name']} -> {snap['bowler']['name']} mid-over"})
             continue
@@ -398,7 +398,7 @@ def analyse(versions, learned=None, resolver=None, fixed=None):
         runs = team["runs"] - pteam["runs"]
         wicket = team["wickets"] - pteam["wickets"]
         if snap["bowler"] and prev["bowler"] and snap["bowler"]["name"] != prev["bowler"]["name"] \
-                and prev["overs"] % BALLS_PER_OVER != 0:
+                and snap["overs"] % BALLS_PER_OVER != 0:
             events.append({"kind": "bowler_change_mid_over", "innings": snap["innings"], "ball": snap["overs"], "ts": ts,
                            "detail": f"bowler {prev['bowler']['name']} -> {snap['bowler']['name']} mid-over"})
         striker = prev["batters"][0]["name"]
