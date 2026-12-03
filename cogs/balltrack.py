@@ -578,6 +578,87 @@ class BallTrack(commands.Cog):
         if chunk.strip():
             await ctx.reply(chunk, mention_author=False)
 
+    async def _send_texts(self, ctx, texts):
+        """Send blocks of text, never over Discord's 2000 characters; a block is kept whole when it fits."""
+        chunk = ""
+        for text in texts:
+            if chunk and len(chunk) + len(text) + 2 > 1900:
+                await ctx.reply(chunk, mention_author=False)
+                chunk = ""
+            if len(text) > 1900:
+                text = text[:1890] + "\n```" if text.count("```") % 2 else text[:1900]
+            chunk += ("\n" if chunk else "") + text + "\n"
+        if chunk.strip():
+            await ctx.reply(chunk, mention_author=False)
+
+    def _analysed(self, ctx, which):
+        """(match, result, info, error) for the analysis commands."""
+        match, error = self._pick(ctx.channel.id, which)
+        if match is None:
+            return None, None, None, error
+        result = ballparse.analyse(self._versions(ctx.channel.id, match), resolver=self._resolver(ctx.guild), fixed=self._fixed())
+        if not result["balls"]:
+            return match, None, None, "No balls proven for that match. Run `+balltrack check` to see why."
+        rows = self._info_rows(ctx.channel.id, match)
+        info = ballparse.match_info([(r["content"], json.loads(r["embeds"] or "[]")) for r in rows])
+        return match, result, info, None
+
+    def _analysis(self, result, info, part):
+        from . import ballstats
+        teams = ballstats.team_names(result, info["rosters"])
+        if part == "scorecard":
+            return ballstats.format_scorecard(ballstats.scorecard(result), teams)
+        if part == "overs":
+            return ballstats.format_overs(ballstats.over_table(result))
+        if part == "matchups":
+            return [ballstats.format_matchups(ballstats.matchups(result))]
+        if part == "moments":
+            return ["**Moments**\n" + "\n".join("• " + n for n in ballstats.moments(result))]
+        if part == "afkimpact":
+            return [ballstats.format_afk_impact(ballstats.afk_impact(result))]
+        return []
+
+    @balltrack.command(name="scorecard", aliases=["sc", "card"])
+    async def bt_scorecard(self, ctx, which: str = ""):
+        """Batting and bowling cards, fall of wickets, for a tracked match."""
+        await self._analysis_command(ctx, which, ["scorecard"])
+
+    @balltrack.command(name="overs", aliases=["overbyover", "obo"])
+    async def bt_overs(self, ctx, which: str = ""):
+        """Over-by-over runs, wickets, run rate and the chase result."""
+        await self._analysis_command(ctx, which, ["overs"])
+
+    @balltrack.command(name="matchups", aliases=["vsbowler", "h2h"])
+    async def bt_matchups(self, ctx, which: str = ""):
+        """Each batter against each bowler: balls, runs, dismissals."""
+        await self._analysis_command(ctx, which, ["matchups"])
+
+    @balltrack.command(name="moments", aliases=["highlights"])
+    async def bt_moments(self, ctx, which: str = ""):
+        """Best and quietest overs, dot-ball runs, wicket streaks, boundaries."""
+        await self._analysis_command(ctx, which, ["moments"])
+
+    @balltrack.command(name="afkimpact", aliases=["afkstats"])
+    async def bt_afkimpact(self, ctx, which: str = ""):
+        """How much AFK affected each innings."""
+        await self._analysis_command(ctx, which, ["afkimpact"])
+
+    @balltrack.command(name="report", aliases=["fullreport", "analysis"])
+    async def bt_report(self, ctx, which: str = ""):
+        """Everything in one go: scorecard, overs, matchups, moments, AFK impact."""
+        await self._analysis_command(ctx, which, ["scorecard", "overs", "matchups", "moments", "afkimpact"])
+
+    async def _analysis_command(self, ctx, which, parts):
+        if not await self._allowed(ctx):
+            return
+        match, result, info, error = self._analysed(ctx, which)
+        if error:
+            return await ctx.reply(error, mention_author=False)
+        texts = [f"**Match #{match['number']}**" + (f" — {info['result']}" if info["result"] else "")]
+        for part in parts:
+            texts.extend(self._analysis(result, info, part))
+        await self._send_texts(ctx, texts)
+
     @balltrack.command(name="rawverify", aliases=["rawcheck", "vs"])
     async def bt_rawverify(self, ctx, which: str = ""):
         """Compare the ball log with the game's own 'Raw statistics' message."""
