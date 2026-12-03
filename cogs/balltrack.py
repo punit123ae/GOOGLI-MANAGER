@@ -534,14 +534,10 @@ class BallTrack(commands.Cog):
                                    (channel_id, prev_end, match["end"])).fetchall()
 
     def _raw_rows(self, rows):
-        from .stats import parse_raw_stats
         found = []
         for r in rows:
             if "raw statistics" in (r["content"] or "").lower():
-                try:
-                    found = parse_raw_stats(r["content"])
-                except Exception:
-                    pass
+                found = ballparse.parse_raw_rows(r["content"]) or found
         return found
 
     @balltrack.command(name="afks", aliases=["afk"])
@@ -557,10 +553,12 @@ class BallTrack(commands.Cog):
         if not afks:
             return await ctx.reply(f"No AFK notice captured in match #{match['number']}.", mention_author=False)
         lines = [f"**AFKs in match #{match['number']}** ({len(afks)} notices)"]
-        for (name, role), count in sorted(ballparse.afk_totals(afks).items(), key=lambda kv: -kv[1]):
-            lines.append(f"• **{name}** ({role}): {count} → {ballparse.afk_status(role, count)}")
+        for (name, role, innings), count in sorted(ballparse.afk_totals(afks).items(), key=lambda kv: (kv[0][2], -kv[1])):
+            lines.append(f"• **{name}** ({role}, innings {innings}): {count} → {ballparse.afk_status(role, count)}")
+        for e in result["retires"]:
+            lines.append(f"↪ {e['detail']} (innings {e['innings']}, ball {e['ball']})")
         lines.append("\nNotices: " + ", ".join(f"{a['name']} @ {a['footer'] or '?'}" for a in afks[:15]))
-        lines.append("Rules used: batter 3rd AFK = retires out and bats last, 6th = out; bowler 3rd = replaced, 6th = no more bowling.")
+        lines.append("Counts are per innings. Rules used: batter 3rd AFK = retires out and bats last, 6th = out; bowler 3rd = replaced, 6th = no more bowling.")
         await ctx.reply("\n".join(lines)[:1950], mention_author=False)
 
     @balltrack.command(name="rawverify", aliases=["rawcheck", "vs"])
