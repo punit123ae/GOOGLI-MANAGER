@@ -110,6 +110,51 @@ def _role_of(snap, name):
     return None
 
 
+def rule_events(balls, events):
+    """Check the game's AFK / spell rules against the ball log. Returns "rule_violation" events (never `expected`):
+    - a bowler who retired (3 AFK) must not bowl the very next ball; after the 6th AFK he must not bowl again that innings
+    - a batter declared out (6 AFK) must not face again that innings (a 3-AFK retiree may return at once if the team has no one else)
+    - a bowler must not bowl on after completing an over (6, 12... balls): the next over is someone else's
+    """
+    out = []
+
+    def add(b, detail):
+        out.append({"kind": "rule_violation", "innings": b["innings"], "ball": b["ball"], "ts": b.get("ts"), "expected": False,
+                    "detail": f"{over_ball(b['ball'])} ({b['innings']}): {detail}"})
+
+    by_inn = {}
+    for b in balls:
+        by_inn.setdefault(b["innings"], []).append(b)
+    for e in events:
+        if e["kind"] not in ("retire", "declared_out") or e["ball"] is None:
+            continue
+        for b in by_inn.get(e["innings"], []):
+            if b["ball"] <= e["ball"]:
+                continue
+            if e["role"] == "bowler" and b["bowler"] == e["name"]:
+                if e["afk"] >= 2 * AFK_LIMIT:
+                    add(b, f"{e['name']} bowled after his 6th AFK (cannot bowl again)")
+                    break
+                if b["ball"] == e["ball"] + 1:
+                    add(b, f"{e['name']} bowled right after retiring on 3 AFK (should be replaced)")
+                break
+            if e["role"] == "batter" and b["striker"] == e["name"]:
+                if e["kind"] == "declared_out":
+                    add(b, f"{e['name']} faced a ball after being declared out")
+                    break
+                break                        # a retired batter may bat at once when nobody else is left, so only "declared out" is a rule
+    for inn, rows in by_inn.items():
+        count, last = {}, None
+        for b in rows:
+            name = b["bowler"]
+            if name and last == name and count.get(name, 0) % BALLS_PER_OVER == 0 and count.get(name, 0) > 0:
+                add(b, f"{name} bowled on after completing an over")
+            if name:
+                count[name] = count.get(name, 0) + 1
+            last = name
+    return out
+
+
 def _spell_over(balls, innings, bowler, extra):
     """True when `bowler` has just completed a whole number of overs in this innings (his balls, counting `extra` ball not yet
     in the log, divide by 6). A replacement bowler only finishes his own part of an over, so when the retired bowler comes back
@@ -546,6 +591,7 @@ def analyse(versions, learned=None, resolver=None, fixed=None):
                 stats["strike_bad"] += 1
                 problems.append(f"msg {message_id} ball {snap['overs']}: {bat_runs} run(s) off the bat, strike should "
                                 f"{'swap' if by_bat else 'stay'} but {now_first} is first")
+    events.extend(rule_events(balls, events))
     for e in events:                      # a retire message can arrive just after the status it explains: match them up afterwards
         if e.get("expected") or e["kind"] not in ("bowler_change_mid_over", "lineup_change", "wicket_without_ball"):
             continue
