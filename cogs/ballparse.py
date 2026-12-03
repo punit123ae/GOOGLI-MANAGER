@@ -110,6 +110,14 @@ def _role_of(snap, name):
     return None
 
 
+def _spell_over(balls, innings, bowler, extra):
+    """True when `bowler` has just completed a whole number of overs in this innings (his balls, counting `extra` ball not yet
+    in the log, divide by 6). A replacement bowler only finishes his own part of an over, so when the retired bowler comes back
+    he bowls the rest of HIS over and the next bowler takes over mid-over: that is normal, not an anomaly."""
+    n = sum(1 for b in balls if b["innings"] == innings and b["bowler"] == bowler) + extra
+    return n > 0 and n % BALLS_PER_OVER == 0
+
+
 RETIRE_TEXT = re.compile(r"(.+?)\s+(?:was\s+)?afk for \**(\d+)\**\s+balls", re.I)
 
 
@@ -469,7 +477,8 @@ def analyse(versions, learned=None, resolver=None, fixed=None):
                                "detail": f"batters {', '.join(before) or '-'} -> {', '.join(now) or '-'}"
                                          + ("" if after_wicket else " (no wicket just before)")})
             if snap["bowler"] and prev["bowler"] and snap["bowler"]["name"] != prev["bowler"]["name"] \
-                    and snap["innings"] == prev["innings"] and snap["overs"] % BALLS_PER_OVER != 0 and not retire_here:
+                    and snap["innings"] == prev["innings"] and snap["overs"] % BALLS_PER_OVER != 0 and not retire_here \
+                    and not _spell_over(balls, snap["innings"], prev["bowler"]["name"], 0):
                 events.append({"kind": "bowler_change_mid_over", "innings": snap["innings"], "ball": snap["overs"], "ts": ts,
                                "detail": f"bowler {prev['bowler']['name']} -> {snap['bowler']['name']} mid-over"})
             continue
@@ -485,7 +494,8 @@ def analyse(versions, learned=None, resolver=None, fixed=None):
         runs = team["runs"] - pteam["runs"]
         wicket = team["wickets"] - pteam["wickets"]
         if snap["bowler"] and prev["bowler"] and snap["bowler"]["name"] != prev["bowler"]["name"] \
-                and snap["overs"] % BALLS_PER_OVER != 0 and (snap["innings"], prev["overs"]) not in explained:
+                and snap["overs"] % BALLS_PER_OVER != 0 and (snap["innings"], prev["overs"]) not in explained \
+                and not _spell_over(balls, snap["innings"], prev["bowler"]["name"], 1):
             events.append({"kind": "bowler_change_mid_over", "innings": snap["innings"], "ball": snap["overs"], "ts": ts,
                            "detail": f"bowler {prev['bowler']['name']} -> {snap['bowler']['name']} mid-over"})
         striker = prev["batters"][0]["name"]
@@ -536,6 +546,13 @@ def analyse(versions, learned=None, resolver=None, fixed=None):
                 stats["strike_bad"] += 1
                 problems.append(f"msg {message_id} ball {snap['overs']}: {bat_runs} run(s) off the bat, strike should "
                                 f"{'swap' if by_bat else 'stay'} but {now_first} is first")
+    for e in events:                      # a retire message can arrive just after the status it explains: match them up afterwards
+        if e.get("expected") or e["kind"] not in ("bowler_change_mid_over", "lineup_change", "wicket_without_ball"):
+            continue
+        role = "bowler" if e["kind"] == "bowler_change_mid_over" else "batter"
+        if any(r["kind"] in ("retire", "declared_out") and r["role"] == role and r["innings"] == e["innings"]
+               and r["ball"] is not None and e["ball"] is not None and abs(r["ball"] - e["ball"]) <= 1 for r in events):
+            e["expected"] = True
     return {"balls": balls, "problems": problems, "unknown_tokens": unknown, "stats": stats, "learned": learned, "unresolved_names": unresolved,
             "afks": afks, "events": events, "declared_ids": declared_ids,
             "retires": [e for e in events if e["kind"] in ("retire", "declared_out")]}
