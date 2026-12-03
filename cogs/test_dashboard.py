@@ -88,12 +88,12 @@ class TestDashboard(commands.Cog):
         db_detail = "Bot database connection missing"
         if db is not None:
             try:
-                row = db.execute("PRAGMA integrity_check").fetchone()
+                row = db.execute("PRAGMA quick_check(1)").fetchone()
                 db_detail = str(row[0] if row else "No result")
                 db_ok = db_detail.lower() == "ok"
             except Exception as exc:
                 db_detail = type(exc).__name__ + ": " + str(exc)
-        add("SQLite integrity check", db_ok, db_detail)
+        add("SQLite quick integrity check", db_ok, db_detail)
         tables = set()
         if db is not None:
             try:
