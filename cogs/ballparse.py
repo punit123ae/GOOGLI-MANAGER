@@ -132,18 +132,23 @@ def parse_retire(embeds):
 
 
 def afk_status(role, count):
-    """What the game's AFK rules say about a player after `count` AFKs (rules as the host described them)."""
+    """What the game's AFK rules say about a player after `count` AFKs in an innings (rules as the host described them)."""
+    final = 2 * AFK_LIMIT
     if role == "batter":
-        if count >= 2 * AFK_LIMIT:
+        if count >= final:
             return "6th AFK: declared out"
-        if count >= AFK_LIMIT:
+        if count == AFK_LIMIT:
             return "3rd AFK: retires out, bats again at the end"
+        if count > AFK_LIMIT:
+            return f"{count}/{final} AFK (retired once, back at the end)"
         return f"{count}/{AFK_LIMIT} AFK"
     if role == "bowler":
-        if count >= 2 * AFK_LIMIT:
+        if count >= final:
             return "6th AFK: cannot bowl again this match"
-        if count >= AFK_LIMIT:
+        if count == AFK_LIMIT:
             return "3rd AFK: replaced by a new bowler"
+        if count > AFK_LIMIT:
+            return f"{count}/{final} AFK (replaced once)"
         return f"{count}/{AFK_LIMIT} AFK"
     return f"{count} AFK"
 
