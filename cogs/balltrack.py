@@ -616,15 +616,29 @@ class BallTrack(commands.Cog):
         match, error = self._pick(ctx.channel.id, which)
         if match is None:
             return await ctx.reply(error, mention_author=False)
-        balls = ballparse.analyse(self._versions(ctx.channel.id, match), resolver=self._resolver(ctx.guild), fixed=self._fixed())["balls"]
+        result = ballparse.analyse(self._versions(ctx.channel.id, match), resolver=self._resolver(ctx.guild), fixed=self._fixed())
+        balls = result["balls"]
         if not balls:
             return await ctx.reply("No balls proven for that match. Run `+balltrack check` to see why.", mention_author=False)
-        out = ["innings,ball,over,striker,striker_id,non_striker,non_striker_id,bowler,bowler_id,team_runs,bat_runs,bonus,bowler_runs,wicket"]
+        import re as _re
+        replays, notes = {}, {}                                  # (innings, ball) -> AFK notices / retire events before that ball
+        for a in result["afks"]:
+            m = _re.search(r"Over (\d+)\.(\d)", a["footer"] or "")
+            if m:
+                replays.setdefault((a["innings"], int(m.group(1)) * 6 + int(m.group(2)) + 1), []).append(a)
+        for e in result["retires"]:
+            if e["ball"] is not None:
+                notes.setdefault((e["innings"], e["ball"] + 1), []).append(e["detail"])
+        out = ["innings,ball,over,striker,striker_id,non_striker,non_striker_id,bowler,bowler_id,team_runs,bat_runs,bonus,bowler_runs,wicket,"
+               "afk_batter,afk_bowler,afk_names,afk_event"]
         for b in balls:
+            got = replays.get((b["innings"], b["ball"]), [])
             out.append(",".join(str(x).replace(",", " ") for x in (
                 b["innings"], b["ball"], b["over"], b["striker"], b.get("striker_id") or "", b["non_striker"],
                 b.get("non_striker_id") or "", b["bowler"], b.get("bowler_id") or "", b["runs"], b["bat_runs"],
-                b["bonus"], b["bowler_runs"], int(b["wicket"]))))
+                b["bonus"], b["bowler_runs"], int(b["wicket"]),
+                sum(1 for a in got if a["role"] == "batter"), sum(1 for a in got if a["role"] == "bowler"),
+                "|".join(f"{a['name']}({a['role'] or '?'})" for a in got), " | ".join(notes.get((b["innings"], b["ball"]), [])))))
         await ctx.reply(f"{len(balls)} balls (match #{match['number']}).", mention_author=False,
                         file=discord.File(io.BytesIO("\n".join(out).encode()), filename=f"balls_match{match['number']}.csv"))
 
