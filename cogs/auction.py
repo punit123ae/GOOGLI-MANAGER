@@ -79,7 +79,7 @@ class Auction(commands.Cog):
             p=self.db.execute("SELECT * FROM auction_players WHERE id=?",(a["current_player"],)).fetchone()
             t=self.db.execute("SELECT name FROM auction_teams WHERE id=?",(a["current_team"],)).fetchone() if a["current_team"] else None
             embed.add_field(name="CURRENT PLAYER",value=f"**{p['name']}**\nBase: {money(p['base'])}\nBid: **{money(a['current_bid'])}**\nHigh team: **{t['name'] if t else 'No bids'}**",inline=False)
-            embed.add_field(name="Timer",value=f"{max(0,int((a['deadline'] or time.time())-time.time()))} sec")
+            if a["deadline"]: embed.add_field(name="Timer",value=f"Ends <t:{int(a['deadline'])}:R> • {a['timer_seconds']}s bid window")
         else: embed.add_field(name="CURRENT PLAYER",value="No player on the block.",inline=False)
         queue=self.db.execute("SELECT name,base FROM auction_players WHERE auction_id=? AND status='available' ORDER BY seq LIMIT 8",(aid,)).fetchall()
         embed.add_field(name="UP NEXT",value="\n".join(f"• {r['name']} — {money(r['base'])}" for r in queue) or "Queue empty",inline=False)
@@ -190,11 +190,15 @@ class Auction(commands.Cog):
         await ctx.send(f"Created auction team **{name.strip()}**. Set captain with +auction team captain <team> <member>.")
 
     @team_group.command(name="captain")
-    async def team_captain(self,ctx,team_name:str,member:discord.Member):
+    async def team_captain(self,ctx,*,args:str):
         if not await self.require_staff(ctx): return
         a=self.live(ctx.guild.id)
         if not a: return await ctx.send("Create an auction first.")
-        t,error=self.team(a["id"],team_name)
+        parts=args.rsplit(maxsplit=1)
+        if len(parts)!=2: return await ctx.send("Usage: +auction team captain <team name> <member>")
+        try: member=await commands.MemberConverter().convert(ctx,parts[1])
+        except commands.MemberNotFound: return await ctx.send("Could not find that server member.")
+        t,error=self.team(a["id"],parts[0])
         if error: return await ctx.send(error)
         try:
             self.db.execute("UPDATE auction_teams SET captain=? WHERE id=?",(member.id,t["id"])); self.db.commit()
@@ -384,7 +388,7 @@ class Auction(commands.Cog):
         a=self.live(ctx.guild.id)
         if not a: return await ctx.send("No active auction.")
         rows=self.db.execute("SELECT * FROM auction_teams WHERE auction_id=? ORDER BY name",(a["id"],)).fetchall()
-        await ctx.send("\n".join(f"**{r['name']}** — captain <@{r['captain']}> — {money(r['purse']-r['spent'])} remaining" for r in rows) or "No teams.")
+        await ctx.send("\n".join(f"**{r['name']}** — captain {('<@'+str(r['captain'])+'>') if r['captain'] else 'unassigned'} — {money(r['purse']-r['spent'])} remaining" for r in rows) or "No teams.")
 
     @auction.command(name="players")
     async def players(self,ctx):
