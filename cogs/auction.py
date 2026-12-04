@@ -237,8 +237,14 @@ class Auction(commands.Cog):
         if not await self.require_staff(ctx): return
         a=self.live(ctx.guild.id)
         if not a: return await ctx.send("Create an auction first.")
+        members={m.id:m for m in role.members}
+        try:
+            async for member in ctx.guild.fetch_members(limit=None):
+                if role in member.roles: members[member.id]=member
+        except discord.HTTPException:
+            if not members: return await ctx.send("Could not fetch role members. Enable the Server Members Intent for the bot, then retry.")
         added=0
-        for member in role.members:
+        for member in members.values():
             added+=int(await self._add_player(ctx,a,f"{member.display_name} ({member.id})",a["base"],f"Role: {role.name}",silent=True))
         await ctx.send(f"Added {added} player(s) from {role.mention}; duplicate players skipped.")
 
