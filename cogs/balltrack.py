@@ -105,7 +105,7 @@ class BallTrack(commands.Cog):
     @commands.guild_only()
     async def balltrack(self, ctx):
         """Ball-by-ball tracking: start, stop, status, sample, export, clear."""
-        await ctx.reply("Use `+balltrack start [label]`, `stop`, `status`, `matches`, `check [n]`, `afks [n]`, `rawverify [n]`, `info [n]`, `balls [n]`, `export [all]`, `emoji` or `clear`.",
+        await ctx.reply("Use `+balltrack start [label]`, `stop`, `status`, `matches`, `check [n]`, `afks [n]`, `rawverify [n]`, `info [n]`, `balls [n]`, `overs [n]`, `matchups [n]`, `moments [n]`, `afkimpact [n]`, `report [n]` (all pictures), `export [all]`, `emoji` or `clear`.",
                         mention_author=False)
 
     async def _allowed(self, ctx):
@@ -578,19 +578,6 @@ class BallTrack(commands.Cog):
         if chunk.strip():
             await ctx.reply(chunk, mention_author=False)
 
-    async def _send_texts(self, ctx, texts):
-        """Send blocks of text, never over Discord's 2000 characters; a block is kept whole when it fits."""
-        chunk = ""
-        for text in texts:
-            if chunk and len(chunk) + len(text) + 2 > 1900:
-                await ctx.reply(chunk, mention_author=False)
-                chunk = ""
-            if len(text) > 1900:
-                text = text[:1890] + "\n```" if text.count("```") % 2 else text[:1900]
-            chunk += ("\n" if chunk else "") + text + "\n"
-        if chunk.strip():
-            await ctx.reply(chunk, mention_author=False)
-
     def _analysed(self, ctx, which):
         """(match, result, info, error) for the analysis commands."""
         match, error = self._pick(ctx.channel.id, which)
@@ -603,50 +590,30 @@ class BallTrack(commands.Cog):
         info = ballparse.match_info([(r["content"], json.loads(r["embeds"] or "[]")) for r in rows])
         return match, result, info, None
 
-    def _analysis(self, result, info, part):
-        from . import ballstats
-        teams = ballstats.team_names(result, info["rosters"])
-        if part == "scorecard":
-            return ballstats.format_scorecard(ballstats.scorecard(result), teams)
-        if part == "overs":
-            return ballstats.format_overs(ballstats.over_table(result))
-        if part == "matchups":
-            return [ballstats.format_matchups(ballstats.matchups(result))]
-        if part == "moments":
-            return ["**Moments**\n" + "\n".join("• " + n for n in ballstats.moments(result))]
-        if part == "afkimpact":
-            return [ballstats.format_afk_impact(ballstats.afk_impact(result))]
-        return []
-
-    @balltrack.command(name="scorecard", aliases=["sc", "card"])
-    async def bt_scorecard(self, ctx, which: str = ""):
-        """Batting and bowling cards, fall of wickets, for a tracked match."""
-        await self._analysis_command(ctx, which, ["scorecard"])
-
     @balltrack.command(name="overs", aliases=["overbyover", "obo"])
     async def bt_overs(self, ctx, which: str = ""):
-        """Over-by-over runs, wickets, run rate and the chase result."""
+        """Picture: runs per over for each innings, wickets, run rate and the chase result."""
         await self._analysis_command(ctx, which, ["overs"])
 
     @balltrack.command(name="matchups", aliases=["vsbowler", "h2h"])
     async def bt_matchups(self, ctx, which: str = ""):
-        """Each batter against each bowler: balls, runs, dismissals."""
+        """Picture: each batter against each bowler (balls, runs, dismissals, strike rate)."""
         await self._analysis_command(ctx, which, ["matchups"])
 
     @balltrack.command(name="moments", aliases=["highlights"])
     async def bt_moments(self, ctx, which: str = ""):
-        """Best and quietest overs, dot-ball runs, wicket streaks, boundaries."""
+        """Picture: fours, sixes, dot balls, best / quietest over, streaks, the biggest ball."""
         await self._analysis_command(ctx, which, ["moments"])
 
     @balltrack.command(name="afkimpact", aliases=["afkstats"])
     async def bt_afkimpact(self, ctx, which: str = ""):
-        """How much AFK affected each innings."""
-        await self._analysis_command(ctx, which, ["afkimpact"])
+        """Picture: how much AFK affected each innings and who went AFK."""
+        await self._analysis_command(ctx, which, ["afk"])
 
     @balltrack.command(name="report", aliases=["fullreport", "analysis"])
     async def bt_report(self, ctx, which: str = ""):
-        """Everything in one go: scorecard, overs, matchups, moments, AFK impact."""
-        await self._analysis_command(ctx, which, ["scorecard", "overs", "matchups", "moments", "afkimpact"])
+        """All the analysis pictures in one message: overs, matchups, moments, AFK impact."""
+        await self._analysis_command(ctx, which, ["overs", "matchups", "moments", "afk"])
 
     async def _analysis_command(self, ctx, which, parts):
         if not await self._allowed(ctx):
@@ -654,10 +621,22 @@ class BallTrack(commands.Cog):
         match, result, info, error = self._analysed(ctx, which)
         if error:
             return await ctx.reply(error, mention_author=False)
-        texts = [f"**Match #{match['number']}**" + (f" — {info['result']}" if info["result"] else "")]
+        import asyncio
+        from . import ballstats, ballstats_image
+        meta = {"match": match["number"], "result": info["result"], "teams": ballstats.team_names(result, info["rosters"]),
+                "guild": ctx.guild.name if ctx.guild else None}
+        data = {"overs": ballstats.over_table, "matchups": ballstats.matchups, "moments": ballstats.moment_stats,
+                "afk": ballstats.afk_impact}
+        files = []
         for part in parts:
-            texts.extend(self._analysis(result, info, part))
-        await self._send_texts(ctx, texts)
+            rows = data[part](result)
+            if part == "afk" and not any(r["notices"] for r in rows):
+                if parts == ["afk"]:
+                    return await ctx.reply(f"No AFK notice in match #{match['number']}.", mention_author=False)
+                continue                                         # report: nothing to show for AFK
+            png = await asyncio.to_thread(ballstats_image.render_png, part, rows, meta)
+            files.append(discord.File(io.BytesIO(png), filename=f"match{match['number']}_{part}.png"))
+        await ctx.reply(files=files, mention_author=False)
 
     @balltrack.command(name="rawverify", aliases=["rawcheck", "vs"])
     async def bt_rawverify(self, ctx, which: str = ""):
