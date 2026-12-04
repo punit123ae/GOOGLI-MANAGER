@@ -119,40 +119,50 @@ def render_overs(tables, meta):
 
 
 # ========================================================================================================== matchups
-def render_matchups(rows, meta):
-    boxes = _boxes(1)
-    c, d = _page(meta, "BATTER VS BOWLER", _subtitle(meta, "every pairing, most balls first"), boxes, [GOLD])
-    x1, y1, x2, y2 = boxes[0]
-    cols = {"batter": x1 + 40, "bowler": x1 + 470, "balls": x1 + 850, "runs": x1 + 960, "outs": x1 + 1070, "sr": x1 + 1180}
-    for key, label in (("batter", "BATTER"), ("bowler", "BOWLER"), ("balls", "BALLS"), ("runs", "RUNS"), ("outs", "OUT"), ("sr", "STRIKE RATE")):
-        _text(d, (cols[key] + (55 if key in ("batter", "bowler") else 0), y1 + 44), label, 14, MUTED, "lm" if key in ("batter", "bowler", "sr") else "mm", "head")
-    shown = rows[:10]
+def _pair_rows(d, rows, box, title, color, with_matches=False, limit=8):
+    """One list of batter-vs-bowler rows inside a card."""
+    x1, y1, x2, y2 = box
+    w = x2 - x1
+    _text(d, (x1 + 34, y1 + 38), title, 24, color, "lm", "head")
+    heads = [("BATTER", 34, "lm"), ("BOWLER", 34 + int(w * 0.29), "lm"), ("B", int(w * 0.67), "mm"), ("R", int(w * 0.75), "mm"),
+             ("OUT", int(w * 0.83), "mm"), ("SR", int(w * 0.92), "mm")]
+    for label, off, anchor in heads:
+        _text(d, (x1 + off + (50 if anchor == "lm" else 0), y1 + 82), label, 13, MUTED, anchor, "head")
+    shown = rows[:limit]
     if not shown:
-        _text(d, ((x1 + x2) // 2, (y1 + y2) // 2), "No batter-vs-bowler data: the balls have no names.", 22, MUTED, "mm", "head")
-    row_h = 60
-    top_runs = max([r["runs"] for r in shown] + [1])
+        _text(d, ((x1 + x2) // 2, (y1 + y2) // 2), "No data yet.", 20, MUTED, "mm", "head")
+    row_h = 66
     for i, r in enumerate(shown):
-        y = y1 + 78 + i * row_h
+        y = y1 + 104 + i * row_h
         if i % 2 == 0:
-            d.rounded_rectangle((x1 + 24, y, x2 - 24, y + row_h - 6), radius=14, fill=_mix(MUTED, _INK, 0.93))
+            d.rounded_rectangle((x1 + 20, y, x2 - 20, y + row_h - 6), radius=14, fill=_mix(MUTED, _INK, 0.93))
         mid = y + (row_h - 6) // 2
-        _initial(d, cols["batter"] + 18, mid, r["batter"])
-        _text(d, (cols["batter"] + 55, mid), _clip(d, r["batter"], 350, 21, "head"), 21, WHITE, "lm", "head")
-        _initial(d, cols["bowler"] + 18, mid, r["bowler"])
-        _text(d, (cols["bowler"] + 55, mid), _clip(d, r["bowler"], 300, 21, "head"), 21, MUTED, "lm", "head")
-        _text(d, (cols["balls"], mid), r["balls"], 24, WHITE, "mm", "head")
-        _text(d, (cols["runs"], mid), r["runs"], 24, GOLD if r["runs"] else DIM, "mm", "head")
+        _initial(d, x1 + 52, mid, r["batter"], 17)
+        _text(d, (x1 + 84, mid), _clip(d, r["batter"], int(w * 0.22), 19, "head"), 19, WHITE, "lm", "head")
+        _initial(d, x1 + 34 + int(w * 0.29) + 18, mid, r["bowler"], 17)
+        _text(d, (x1 + 34 + int(w * 0.29) + 50, mid), _clip(d, r["bowler"], int(w * 0.22), 19, "head"), 19, MUTED, "lm", "head")
+        _text(d, (x1 + int(w * 0.67), mid - (8 if with_matches else 0)), r["balls"], 22, WHITE, "mm", "head")
+        if with_matches:
+            _text(d, (x1 + int(w * 0.67), mid + 14), f"{r['matches']} match" + ("" if r["matches"] == 1 else "es"), 10, DIM, "mm", "bold")
+        _text(d, (x1 + int(w * 0.75), mid), r["runs"], 22, GOLD if r["runs"] else DIM, "mm", "head")
         if r["outs"]:
-            _pill(d, cols["outs"] - 26, mid - 15, "OUT" if r["outs"] == 1 else f"OUT x{r['outs']}", 13, fill=_mix(DOWN, _INK, 0.8), fg=DOWN, pad=10, h=30)
+            _pill(d, x1 + int(w * 0.83) - 24, mid - 14, f"x{r['outs']}", 13, fill=_mix(DOWN, _INK, 0.8), fg=DOWN, pad=14, h=28)
         else:
-            _text(d, (cols["outs"], mid), "-", 22, DIM, "mm", "head")
-        _text(d, (cols["sr"], mid), f"{r['sr']:.0f}", 22, WHITE, "lm", "head")
-        bar = int(130 * r["runs"] / top_runs)
-        d.rounded_rectangle((cols["sr"] + 70, mid - 7, cols["sr"] + 70 + 130, mid + 7), radius=7, fill=_mix(MUTED, _INK, 0.85))
-        if bar:
-            d.rounded_rectangle((cols["sr"] + 70, mid - 7, cols["sr"] + 70 + max(10, bar), mid + 7), radius=7, fill=GOLD)
+            _text(d, (x1 + int(w * 0.83), mid), "-", 20, DIM, "mm", "head")
+        _text(d, (x1 + int(w * 0.92), mid), f"{r['sr']:.0f}", 20, WHITE, "mm", "head")
     if len(rows) > len(shown):
-        _text(d, (x2 - 40, y2 - 26), f"+{len(rows) - len(shown)} more pairing(s) not shown", 13, DIM, "rm", "bold")
+        _text(d, (x2 - 34, y2 - 24), f"+{len(rows) - len(shown)} more pairing(s)", 12, DIM, "rm", "bold")
+
+
+def render_matchups(rows, meta, overall=None):
+    """rows: this match's pairings. overall: the same pairings summed over every tracked match (None / one match: not drawn)."""
+    two = bool(overall) and meta.get("overall_matches", 0) > 1
+    boxes = _boxes(2 if two else 1)
+    c, d = _page(meta, "BATTER VS BOWLER", _subtitle(meta, "most balls first" + ("  •  right side: all tracked matches" if two else "")),
+                 boxes, [GOLD, VIOLET] if two else [GOLD])
+    _pair_rows(d, rows, boxes[0], "THIS MATCH", GOLD, limit=8 if two else 9)
+    if two:
+        _pair_rows(d, overall, boxes[1], f"ALL {meta['overall_matches']} MATCHES", VIOLET, with_matches=True)
     _footer(c, "GOOGLI MANAGER  •  BALL BY BALL  •  MATCHUPS", meta.get("guild"))
     return c.image
 
@@ -176,7 +186,7 @@ def _line(d, x, y, w, label, text, color):
 def render_moments(stats, meta):
     boxes = _boxes(len(stats))
     colors = [SIDE_COLORS.get(s["innings"], BLUE) for s in stats]
-    c, d = _page(meta, "MOMENTS", _subtitle(meta, "boundaries, dot balls, streaks and the big swings"), boxes, colors)
+    c, d = _page(meta, "MOMENTS", _subtitle(meta, "boundaries, dot balls, streaks, partnerships and the stars"), boxes, colors)
     from .ballstats import over_ball
     for s, box, color in zip(stats, boxes, colors):
         x1, y1, x2, y2 = box
@@ -190,25 +200,166 @@ def render_moments(stats, meta):
         for i, (label, value, tone, sub) in enumerate(tiles):
             _big_tile(d, x1 + 34 + i * (tile_w + gap), y1 + 90, tile_w, label, value, tone, sub)
         lines = []
+        if s["top_batter"]:
+            b = s["top_batter"]
+            lines.append(("TOP BATTER", f"{b['name']}: {b['runs']} off {b['balls']} (SR {b['sr']:.0f})", UP))
+        if s["top_bowler"]:
+            b = s["top_bowler"]
+            lines.append(("TOP BOWLER", f"{b['name']}: {b['wickets']} wkt, {b['runs']} runs in {b['balls'] // 6}.{b['balls'] % 6} ov", BLUE))
         if s["best_over"]:
             o = s["best_over"]
-            lines.append(("BEST OVER", f"Over {o['over']}: {o['runs']} runs" + (f", {o['wickets']} wkt" if o["wickets"] else ""), UP))
+            lines.append(("BEST OVER", f"Over {o['over']}: {o['runs']} runs" + (f", {o['wickets']} wkt" if o["wickets"] else ""), GOLD))
         if s["quiet_over"]:
             o = s["quiet_over"]
-            lines.append(("QUIETEST OVER", f"Over {o['over']}: {o['runs']} run(s)" + (f", {o['wickets']} wkt" if o["wickets"] else ""), BLUE))
-        if s["biggest"]:
-            b = s["biggest"]
-            who = f"{b['batter']} off {b['bowler']}" if b["batter"] else "batter unknown"
-            lines.append(("BIGGEST BALL", f"{b['runs']} runs at {over_ball(b['ball'])} ({who})", GOLD))
+            lines.append(("QUIETEST OVER", f"Over {o['over']}: {o['runs']} run(s)" + (f", {o['wickets']} wkt" if o["wickets"] else ""), MUTED))
+        if s["partnership"] and s["partnership"]["balls"] >= 2 and s["partnership"]["names"]:
+            p = s["partnership"]
+            who = " & ".join(p["names"][:2]) or "unknown pair"
+            lines.append(("BEST PARTNERSHIP", f"{who}: {p['runs']} off {p['balls']}", VIOLET))
         if s["dot_run"]:
             lines.append(("LONGEST DOT RUN", f"{s['dot_run'][0]} balls, ending at {over_ball(s['dot_run'][1])}", DOWN))
         if s["wicket_run"]:
             lines.append(("WICKET STREAK", f"{s['wicket_run'][0]} in a row, ending at {over_ball(s['wicket_run'][1])}", DOWN))
         if not lines:
             lines.append(("QUIET INNINGS", "Nothing stands out yet: too few balls.", MUTED))
-        for i, (label, text, tone) in enumerate(lines[:6]):
-            _line(d, x1 + 34, y1 + 224 + i * 76, w - 68, label, text, tone)
+        for i, (label, text, tone) in enumerate(lines[:7]):
+            _line(d, x1 + 34, y1 + 220 + i * 70, w - 68, label, text, tone)
     _footer(c, "GOOGLI MANAGER  •  BALL BY BALL  •  MOMENTS", meta.get("guild"))
+    return c.image
+
+
+# ======================================================================================================= numbers used
+OUTCOME_COLORS = {"0": (120, 140, 175), "1": (86, 211, 190), "2": BLUE, "3": VIOLET, "4": GOLD, "5": (255, 150, 90), "6": UP, "W": DOWN}
+
+
+def _donut(d, cx, cy, r, width, counts, total):
+    """Ring split by outcome: a thick arc per slice."""
+    box = (cx - r, cy - r, cx + r, cy + r)
+    d.ellipse(box, outline=_mix(MUTED, _INK, 0.85), width=width)
+    if not total:
+        return
+    start = -90.0
+    for k in OUTCOMES:
+        n = counts.get(k, 0)
+        if not n:
+            continue
+        sweep = 360.0 * n / total
+        d.arc(box, start, start + sweep - (1.2 if sweep > 3 else 0), fill=OUTCOME_COLORS[k], width=width)
+        start += sweep
+
+
+OUTCOMES = ["0", "1", "2", "3", "4", "5", "6", "W"]
+
+
+def render_usage(rows, meta, role):
+    """role "bat": numbers the batters played; "bowl": what the bowlers conceded (W = the numbers matched)."""
+    boxes = _boxes(len(rows))
+    colors = [SIDE_COLORS.get(r["innings"], BLUE) for r in rows]
+    what = "BATTING NUMBERS" if role == "bat" else "BOWLING NUMBERS"
+    sub = ("how often each number was played, W = out" if role == "bat" else "what each bowler conceded, W = numbers matched")
+    c, d = _page(meta, what, _subtitle(meta, sub), boxes, colors)
+    for r, box, color in zip(rows, boxes, colors):
+        x1, y1, x2, y2 = box
+        w = x2 - x1
+        team = _team(meta, r["innings"])
+        if role == "bowl":
+            team = f"BOWLING IN {team}"
+        _text(d, (x1 + 34, y1 + 40), _clip(d, team, 470, 24, "head"), 24, color, "lm", "head")
+        _text(d, (x2 - 34, y1 + 40), f"{r['balls']} BALLS", 22, WHITE, "rm", "head")
+        total = r["balls"]
+        cx, cy = x1 + 150, y1 + 215
+        _donut(d, cx, cy, 98, 34, r["counts"], total)
+        _text(d, (cx, cy - 8), total, 34, WHITE, "mm", "head")
+        _text(d, (cx, cy + 24), "BALLS", 11, MUTED, "mm", "head")
+        lx = x1 + 320
+        for i, k in enumerate(OUTCOMES):
+            y = y1 + 96 + i * 33
+            n = r["counts"][k]
+            pct = 100 * n / total if total else 0
+            d.rounded_rectangle((lx, y + 4, lx + 20, y + 24), radius=6, fill=OUTCOME_COLORS[k])
+            _text(d, (lx + 32, y + 14), "OUT" if k == "W" else k, 16, WHITE, "lm", "head")
+            bar_x = lx + 92
+            bar_len = (x2 - 150) - bar_x
+            d.rounded_rectangle((bar_x, y + 9, bar_x + bar_len, y + 19), radius=5, fill=_mix(MUTED, _INK, 0.88))
+            if n:
+                d.rounded_rectangle((bar_x, y + 9, bar_x + max(8, int(bar_len * n / max(r["counts"].values()))), y + 19), radius=5, fill=OUTCOME_COLORS[k])
+            _text(d, (x2 - 108, y + 14), n, 17, WHITE, "rm", "head")
+            _text(d, (x2 - 34, y + 14), f"{pct:.0f}%", 15, MUTED, "rm", "bold")
+        # per player table
+        ty = y1 + 372
+        name_w = 168
+        col_w = (w - 68 - name_w) // len(OUTCOMES)
+        _text(d, (x1 + 34, ty), "PLAYER", 12, MUTED, "lm", "head")
+        for i, k in enumerate(OUTCOMES):
+            cxk = x1 + 34 + name_w + int(col_w * (i + 0.5))
+            _text(d, (cxk, ty), "OUT" if k == "W" else k, 13, OUTCOME_COLORS[k], "mm", "head")
+        shown = r["players"][:5]
+        if not shown:
+            _text(d, (x1 + w // 2, ty + 120), "No attributed balls: batter / bowler unknown.", 17, MUTED, "mm", "head")
+        for n_i, p in enumerate(shown):
+            y = ty + 20 + n_i * 56
+            d.rounded_rectangle((x1 + 20, y, x2 - 20, y + 50), radius=14, fill=_mix(MUTED, _INK, 0.93))
+            _initial(d, x1 + 50, y + 25, p["name"], 15)
+            _text(d, (x1 + 74, y + 17), _clip(d, p["name"], name_w - 50, 15, "head"), 15, WHITE, "lm", "head")
+            _text(d, (x1 + 74, y + 36), f"{p['balls']} ball" + ("" if p["balls"] == 1 else "s"), 11, MUTED, "lm", "bold")
+            for i, k in enumerate(OUTCOMES):
+                cxk = x1 + 34 + name_w + int(col_w * (i + 0.5))
+                n = p["counts"][k]
+                share = n / p["balls"] if p["balls"] else 0
+                if n:
+                    d.rounded_rectangle((cxk - col_w // 2 + 3, y + 5, cxk + col_w // 2 - 3, y + 45), radius=10,
+                                        fill=_mix(OUTCOME_COLORS[k], _INK, 0.35 + 0.5 * (1 - min(1, share * 2))))
+                _text(d, (cxk, y + 20), n if n else "-", 17, WHITE if n else DIM, "mm", "head")
+                if n:
+                    _text(d, (cxk, y + 37), f"{share * 100:.0f}%", 10, WHITE, "mm", "bold")
+        if len(r["players"]) > len(shown):
+            _text(d, (x2 - 34, y2 - 20), f"+{len(r['players']) - len(shown)} more player(s)", 11, DIM, "rm", "bold")
+        if r["unattributed"]:
+            _text(d, (x1 + 34, y2 - 20), f"{r['unattributed']} ball(s) without a known batter or bowler are not counted", 11, DIM, "lm", "bold")
+    _footer(c, f"GOOGLI MANAGER  •  BALL BY BALL  •  {what}", meta.get("guild"))
+    return c.image
+
+
+# ================================================================================================================ worm
+def render_worm(rows, meta):
+    boxes = _boxes(1)
+    c, d = _page(meta, "WORM", _subtitle(meta, "runs after every ball, red dots are wickets"), boxes, [BLUE])
+    x1, y1, x2, y2 = boxes[0]
+    left, right, top, base = x1 + 90, x2 - 60, y1 + 150, y2 - 80
+    max_balls = max([r["balls"] for r in rows] + [6])
+    peak = max([r["total"] for r in rows] + [r.get("target", 0) for r in rows] + [8])
+    peak = ((peak + 7) // 8) * 8
+    for i in range(5):
+        y = base - (base - top) * i / 4
+        d.line((left, y, right, y), fill=_mix(MUTED, _INK, 0.88), width=1)
+        _text(d, (left - 12, y), f"{peak * i // 4}", 13, DIM, "rm", "bold")
+    step = 6 if max_balls <= 60 else 12
+    for b in range(0, max_balls + 1, step):
+        x = left + (right - left) * b / max_balls
+        d.line((x, base, x, base + 8), fill=DIM, width=2)
+        _text(d, (x, base + 24), f"{b // 6}", 13, DIM, "mm", "bold")
+    _text(d, ((left + right) // 2, base + 52), "OVERS", 12, MUTED, "mm", "head")
+    for k, r in enumerate(rows):
+        color = SIDE_COLORS.get(r["innings"], BLUE)
+        pts = [(left + (right - left) * b / max_balls, base - (base - top) * t / peak) for b, t in r["points"]]
+        if "target" in r:
+            ty = base - (base - top) * r["target"] / peak
+            for x in range(int(left), int(right), 24):
+                d.line((x, ty, x + 12, ty), fill=GOLD, width=2)
+            _text(d, (right, ty - 14), f"TARGET {r['target']}", 13, GOLD, "rm", "head")
+        if len(pts) > 1:
+            d.line(pts, fill=color, width=5, joint="curve")
+        for b, t in r["wickets"]:
+            x, y = left + (right - left) * b / max_balls, base - (base - top) * t / peak
+            d.ellipse((x - 9, y - 9, x + 9, y + 9), fill=DOWN, outline=WHITE, width=2)
+        ex, ey = pts[-1]
+        d.ellipse((ex - 7, ey - 7, ex + 7, ey + 7), fill=color, outline=WHITE, width=2)
+        _text(d, (ex + 14, ey), f"{r['total']}", 22, WHITE, "lm", "head")
+        lx = left + k * 420
+        d.rounded_rectangle((lx, y1 + 52, lx + 34, y1 + 62), radius=5, fill=color)
+        wk = len(r["wickets"])
+        _text(d, (lx + 46, y1 + 58), _clip(d, f"{_team(meta, r['innings'])}  {r['total']}/{wk}", 340, 20, "head"), 20, WHITE, "lm", "head")
+    _footer(c, "GOOGLI MANAGER  •  BALL BY BALL  •  WORM", meta.get("guild"))
     return c.image
 
 
@@ -255,6 +406,11 @@ def render_afk(rows, meta):
     return c.image
 
 
-def render_png(kind, data, meta):
-    image = {"overs": render_overs, "matchups": render_matchups, "moments": render_moments, "afk": render_afk}[kind](data, meta)
+def render_png(kind, data, meta, extra=None):
+    if kind == "matchups":
+        image = render_matchups(data, meta, extra)
+    elif kind in ("usage_bat", "usage_bowl"):
+        image = render_usage(data, meta, kind.split("_")[1])
+    else:
+        image = {"overs": render_overs, "moments": render_moments, "afk": render_afk, "worm": render_worm}[kind](data, meta)
     return _png(image)

@@ -148,7 +148,19 @@ def moment_stats(result):
             if wk_run > best_wk:
                 best_wk, best_wk_end = wk_run, b["ball"]
         full = [o for o in tables[innings]["overs"] if o["balls"] == BALLS_PER_OVER]
-        big = max(rows, key=lambda b: b["runs"] or 0, default=None)
+        bats, bowls = {}, {}
+        for b in named:
+            r = bats.setdefault(b["striker"], [0, 0])
+            r[0] += b["bat_runs"] or 0
+            r[1] += 1
+            if b.get("bowler"):
+                w = bowls.setdefault(b["bowler"], [0, 0, 0])      # wickets, runs conceded, balls
+                w[0] += 1 if b["wicket"] else 0
+                w[1] += b["bowler_runs"] or 0
+                w[2] += 1
+        top_bat = max(bats.items(), key=lambda kv: (kv[1][0], -kv[1][1]), default=None)
+        top_bowl = max(bowls.items(), key=lambda kv: (kv[1][0], -kv[1][1], kv[1][2]), default=None)
+        parts = partnerships(result, innings)
         out.append({"innings": innings, "balls": len(rows), "runs": tables[innings]["total"], "wickets": tables[innings]["wickets"],
                     "dots": dots, "dot_pct": _rate(dots, len(rows), 100), "fours": fours, "sixes": sixes, "bonus": bonus,
                     "boundary_runs": 4 * fours + 6 * sixes,
@@ -156,6 +168,98 @@ def moment_stats(result):
                     "quiet_over": min(full, key=lambda o: (o["runs"], -o["wickets"])) if len(full) > 1 else None,
                     "dot_run": (best_run, best_end) if best_run >= 2 else None,
                     "wicket_run": (best_wk, best_wk_end) if best_wk >= 2 else None,
-                    "biggest": ({"runs": big["runs"], "ball": big["ball"], "batter": big.get("striker"), "bowler": big.get("bowler")}
-                                if big and (big["runs"] or 0) >= 4 else None)})
+                    "partnership": max(parts, key=lambda p: (p["runs"], -p["balls"]), default=None),
+                    "top_batter": ({"name": top_bat[0], "runs": top_bat[1][0], "balls": top_bat[1][1],
+                                    "sr": _rate(top_bat[1][0], top_bat[1][1], 100)} if top_bat else None),
+                    "top_bowler": ({"name": top_bowl[0], "wickets": top_bowl[1][0], "runs": top_bowl[1][1], "balls": top_bowl[1][2]}
+                                   if top_bowl else None)})
     return out
+
+
+def partnerships(result, innings):
+    """Runs and balls between wickets: [{names, runs, balls, start}] for one innings."""
+    rows = [b for b in result["balls"] if b["innings"] == innings]
+    out, cur = [], None
+    for b in rows:
+        if cur is None:
+            cur = {"names": [], "runs": 0, "balls": 0, "start": b["ball"]}
+        for name in (b.get("striker"), b.get("non_striker")):
+            if name and name not in cur["names"]:
+                cur["names"].append(name)
+        cur["runs"] += b["runs"] or 0
+        cur["balls"] += 1
+        if b["wicket"]:
+            out.append(cur)
+            cur = None
+    if cur:
+        out.append(cur)
+    return out
+
+
+OUTCOMES = ["0", "1", "2", "3", "4", "5", "6", "W"]
+
+
+def _outcome(b, role):
+    return "W" if b["wicket"] else str(min(6, b["bat_runs"] or 0))
+
+
+def usage(result, role):
+    """How often each number was used. role "bat": the batters of each innings; "bowl": the bowlers of each innings (what they
+    conceded: a wicket when the numbers matched, otherwise the batter's number). Percentages are for the renderer to compute."""
+    out = []
+    for innings in _innings_order(result["balls"]):
+        rows = [b for b in result["balls"] if b["innings"] == innings]
+        named = [b for b in rows if b.get("striker") and b.get("bowler")]
+        key = "striker" if role == "bat" else "bowler"
+        players, order = {}, []
+        total = {k: 0 for k in OUTCOMES}
+        for b in named:
+            p = players.setdefault(b[key], {"name": b[key], "balls": 0, "counts": {k: 0 for k in OUTCOMES}})
+            if b[key] not in order:
+                order.append(b[key])
+            o = _outcome(b, role)
+            p["counts"][o] += 1
+            p["balls"] += 1
+            total[o] += 1
+        out.append({"innings": innings, "role": role, "balls": len(named), "counts": total,
+                    "players": sorted((players[n] for n in order), key=lambda p: -p["balls"]),
+                    "unattributed": len(rows) - len(named)})
+    return out
+
+
+def worm(result):
+    """Cumulative runs by ball for each innings, with the wicket positions and (for the chase) the target."""
+    out, first = [], None
+    for innings in _innings_order(result["balls"]):
+        rows = [b for b in result["balls"] if b["innings"] == innings]
+        total, pts, wk = 0, [(0, 0)], []
+        for i, b in enumerate(rows, 1):
+            total += b["runs"] or 0
+            pts.append((i, total))
+            if b["wicket"]:
+                wk.append((i, total))
+        entry = {"innings": innings, "points": pts, "wickets": wk, "total": total, "balls": len(rows)}
+        if first is None:
+            first = total
+        else:
+            entry["target"] = first + 1
+        out.append(entry)
+    return out
+
+
+def matchups_combined(results):
+    """Matchups over several matches at once: [{batter, bowler, balls, runs, outs, dots, sr, matches}]."""
+    pairs = {}
+    for r in results:
+        for p in matchups(r):
+            q = pairs.setdefault((p["batter"], p["bowler"]), {"batter": p["batter"], "bowler": p["bowler"], "balls": 0, "runs": 0,
+                                                              "outs": 0, "dots": 0, "matches": 0})
+            q["balls"] += p["balls"]
+            q["runs"] += p["runs"]
+            q["outs"] += p["outs"]
+            q["dots"] += p["dots"]
+            q["matches"] += 1
+    rows = sorted(pairs.values(), key=lambda p: (-p["balls"], -p["runs"]))
+    for p in rows:
+        p["sr"] = _rate(p["runs"], p["balls"], 100)
+    return rows

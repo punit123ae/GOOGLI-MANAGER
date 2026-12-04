@@ -17,9 +17,11 @@ ball parser can be written and checked against real matches and re-run on the sa
 +balltrack emoji           what each timeline emoji means (+balltrack emoji set <id> <runs|W>)
 +balltrack clear           delete this channel's saved capture
 """
+import asyncio
 import hashlib
 import io
 import json
+import logging
 import time
 
 import discord
@@ -29,6 +31,13 @@ from . import ballparse
 from .utility import owner_or_whitelisted
 
 HANDCRICKET_BOT_ID = 753191385296928808
+log = logging.getLogger("balltrack")
+
+AUTO_DELAY = 30                       # seconds after the last "match is over" message before the analysis is posted
+DEFAULT_CARDS = ["worm", "usage_bat", "moments", "matchups"]          # one message; the AFK card is added when there was AFK
+ALL_CARDS = ["overs", "worm", "usage_bat", "usage_bowl", "moments", "matchups", "afk"]
+END_SIGNALS = ("match has ended", "match has been abandoned", "raw statistics of the match", "won the game by", "match ended in a tie",
+               "match is tied", "match was tied")
 
 
 def embed_text(embed):
@@ -58,10 +67,15 @@ class BallTrack(commands.Cog):
             db.execute("ALTER TABLE ball_emoji ADD COLUMN label TEXT")
         except Exception:
             pass                                                 # column already there
+        db.execute("CREATE TABLE IF NOT EXISTS ball_auto (channel_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, cards TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS ball_posted (channel_id INTEGER NOT NULL, match_start INTEGER NOT NULL, posted_at REAL, "
+                   "PRIMARY KEY (channel_id, match_start))")
         db.execute("CREATE INDEX IF NOT EXISTS idx_ball_raw_channel ON ball_raw(channel_id, id)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_ball_raw_message ON ball_raw(message_id, id)")
         db.commit()
         self.active = {int(r["channel_id"]) for r in db.execute("SELECT channel_id FROM ball_channels WHERE active=1")}
+        self._timers = {}                                        # channel_id -> pending "post the analysis" task
+        self._results = {}                                       # (channel, match start message, versions) -> analyse() result
 
     # ------------------------------------------------------------------ capture
     def _save(self, guild_id, channel_id, message_id, kind, content, embeds, components):
@@ -85,8 +99,9 @@ class BallTrack(commands.Cog):
             comps = [c.to_dict() for c in getattr(message, "components", [])]
         except Exception:
             comps = []
-        self._save(message.guild.id, message.channel.id, message.id, "create", message.content,
-                   [e.to_dict() for e in message.embeds], comps)
+        embeds = [e.to_dict() for e in message.embeds]
+        self._save(message.guild.id, message.channel.id, message.id, "create", message.content, embeds, comps)
+        self._arm_if_end(message.channel.id, message.content, embeds)
 
     @commands.Cog.listener()
     async def on_raw_message_edit(self, payload):
@@ -99,13 +114,77 @@ class BallTrack(commands.Cog):
         guild_id = payload.guild_id or int(data.get("guild_id") or 0)
         self._save(guild_id, payload.channel_id, payload.message_id, "edit", data.get("content"),
                    data.get("embeds") or [], data.get("components") or [])
+        self._arm_if_end(payload.channel_id, data.get("content"), data.get("embeds") or [])
+
+    # ------------------------------------------------------------------ automatic post at the end of a match
+    def _auto_settings(self, channel_id):
+        row = self.bot.db.execute("SELECT enabled, cards FROM ball_auto WHERE channel_id=?", (channel_id,)).fetchone()
+        if row is None:
+            return True, list(DEFAULT_CARDS)                     # on by default for every tracked channel
+        cards = [c for c in (row["cards"] or "").split(",") if c in ALL_CARDS] or list(DEFAULT_CARDS)
+        return bool(row["enabled"]), cards
+
+    def _arm_if_end(self, channel_id, content, embeds):
+        """Hand Cricket just said the match is over: (re)start a short timer, so the result, MVP and raw-stats messages that
+        follow are saved before the analysis is posted. One timer per channel, so several end messages post only once."""
+        enabled, _ = self._auto_settings(channel_id)
+        if not enabled:
+            return
+        text = ((content or "") + " " + " ".join(embed_text(e) for e in embeds or [])).lower()
+        if not any(sig in text for sig in END_SIGNALS):
+            return
+        old = self._timers.pop(channel_id, None)
+        if old and not old.done():
+            old.cancel()
+        self._timers[channel_id] = asyncio.get_running_loop().create_task(self._finish_later(channel_id))
+
+    async def _finish_later(self, channel_id):
+        try:
+            await asyncio.sleep(AUTO_DELAY)
+            await self._post_analysis(channel_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("automatic ball analysis failed in channel %s", channel_id)
+        finally:
+            if self._timers.get(channel_id) is asyncio.current_task():
+                self._timers.pop(channel_id, None)
+
+    async def _post_analysis(self, channel_id):
+        channel = self.bot.get_channel(channel_id)
+        if channel is None or channel_id not in self.active:
+            return
+        enabled, cards = self._auto_settings(channel_id)
+        matches = self._matches(channel_id)
+        if not enabled or not matches:
+            return
+        match = matches[-1]
+        db = self.bot.db
+        if db.execute("SELECT 1 FROM ball_posted WHERE channel_id=? AND match_start=?", (channel_id, match["message_id"])).fetchone():
+            return                                               # this match was already posted
+        result, info = self._result_info(channel_id, match, channel.guild)
+        if result is None or len(result["balls"]) < 6:
+            return                                               # too little to analyse: stay quiet
+        # claim the match first: if sending fails we do not retry in a loop and flood the channel
+        db.execute("INSERT OR IGNORE INTO ball_posted (channel_id, match_start, posted_at) VALUES (?,?,?)",
+                   (channel_id, match["message_id"], time.time()))
+        db.commit()
+        parts = list(cards)
+        if result["afks"] and "afk" not in parts:
+            parts.append("afk")
+        files = await self._render_cards(channel.guild, channel_id, match, result, info, parts)
+        if not files:
+            return
+        head = f"📊 **Match #{match['number']} analysis**" + (f" — {info['result']}" if info["result"] else "")
+        await channel.send(head + "\n-# More: `+balltrack report` (every card), `numbers`, `overs`, `afkimpact`. Turn this off with `+balltrack auto off`.",
+                           files=files, allowed_mentions=discord.AllowedMentions.none())
 
     # ------------------------------------------------------------------ commands
     @commands.group(name="balltrack", aliases=["bbb", "ballby"], invoke_without_command=True)
     @commands.guild_only()
     async def balltrack(self, ctx):
         """Ball-by-ball tracking: start, stop, status, sample, export, clear."""
-        await ctx.reply("Use `+balltrack start [label]`, `stop`, `status`, `matches`, `check [n]`, `afks [n]`, `rawverify [n]`, `info [n]`, `balls [n]`, `overs [n]`, `matchups [n]`, `moments [n]`, `afkimpact [n]`, `report [n]` (all pictures), `export [all]`, `emoji` or `clear`.",
+        await ctx.reply("Use `+balltrack start [label]`, `stop`, `status`, `matches`, `check [n]`, `afks [n]`, `rawverify [n]`, `info [n]`, `balls [n]`, `overs [n]`, `worm [n]`, `numbers [n]`, `matchups [n]`, `moments [n]`, `afkimpact [n]`, `report [n]` (all pictures), `auto on|off|cards`, `export [all]`, `emoji` or `clear`.",
                         mention_author=False)
 
     async def _allowed(self, ctx):
@@ -578,17 +657,70 @@ class BallTrack(commands.Cog):
         if chunk.strip():
             await ctx.reply(chunk, mention_author=False)
 
+    def _result_info(self, channel_id, match, guild):
+        """(analyse() result, match_info) of one match; the result is cached until the match gets new messages."""
+        key = (channel_id, match["message_id"], match["versions"])
+        result = self._results.get(key)
+        if result is None:
+            result = ballparse.analyse(self._versions(channel_id, match), resolver=self._resolver(guild), fixed=self._fixed())
+            if len(self._results) > 40:
+                self._results.clear()
+            self._results[key] = result
+        rows = self._info_rows(channel_id, match)
+        info = ballparse.match_info([(r["content"], json.loads(r["embeds"] or "[]")) for r in rows])
+        return result, info
+
+    def _guild_results(self, guild):
+        """Every tracked match of this server, analysed (for the "all matches" matchups)."""
+        out = []
+        for r in self.bot.db.execute("SELECT channel_id FROM ball_channels WHERE guild_id=?", (guild.id,)).fetchall():
+            for m in self._matches(int(r["channel_id"])):
+                result, _ = self._result_info(int(r["channel_id"]), m, guild)
+                if result["balls"]:
+                    out.append(result)
+        return out
+
     def _analysed(self, ctx, which):
         """(match, result, info, error) for the analysis commands."""
         match, error = self._pick(ctx.channel.id, which)
         if match is None:
             return None, None, None, error
-        result = ballparse.analyse(self._versions(ctx.channel.id, match), resolver=self._resolver(ctx.guild), fixed=self._fixed())
+        result, info = self._result_info(ctx.channel.id, match, ctx.guild)
         if not result["balls"]:
             return match, None, None, "No balls proven for that match. Run `+balltrack check` to see why."
-        rows = self._info_rows(ctx.channel.id, match)
-        info = ballparse.match_info([(r["content"], json.loads(r["embeds"] or "[]")) for r in rows])
         return match, result, info, None
+
+    async def _render_cards(self, guild, channel_id, match, result, info, parts):
+        """The picture files for `parts`, in order. A card with nothing to show (no AFK) is left out."""
+        from . import ballstats, ballstats_image
+        meta = {"match": match["number"], "result": info["result"], "teams": ballstats.team_names(result, info["rosters"]),
+                "guild": guild.name if guild else None}
+        files = []
+        for part in parts:
+            extra = None
+            if part == "overs":
+                data = ballstats.over_table(result)
+            elif part == "worm":
+                data = ballstats.worm(result)
+            elif part in ("usage_bat", "usage_bowl"):
+                data = ballstats.usage(result, part.split("_")[1])
+            elif part == "moments":
+                data = ballstats.moment_stats(result)
+            elif part == "matchups":
+                data = ballstats.matchups(result)
+                everything = self._guild_results(guild)
+                if len(everything) > 1:
+                    extra = ballstats.matchups_combined(everything)
+                    meta["overall_matches"] = len(everything)
+            elif part == "afk":
+                data = ballstats.afk_impact(result)
+                if not any(r["notices"] for r in data):
+                    continue
+            else:
+                continue
+            png = await asyncio.to_thread(ballstats_image.render_png, part, data, meta, extra)
+            files.append(discord.File(io.BytesIO(png), filename=f"match{match['number']}_{part}.png"))
+        return files
 
     @balltrack.command(name="overs", aliases=["overbyover", "obo"])
     async def bt_overs(self, ctx, which: str = ""):
@@ -613,7 +745,7 @@ class BallTrack(commands.Cog):
     @balltrack.command(name="report", aliases=["fullreport", "analysis"])
     async def bt_report(self, ctx, which: str = ""):
         """All the analysis pictures in one message: overs, matchups, moments, AFK impact."""
-        await self._analysis_command(ctx, which, ["overs", "matchups", "moments", "afk"])
+        await self._analysis_command(ctx, which, ALL_CARDS)
 
     async def _analysis_command(self, ctx, which, parts):
         if not await self._allowed(ctx):
@@ -621,22 +753,76 @@ class BallTrack(commands.Cog):
         match, result, info, error = self._analysed(ctx, which)
         if error:
             return await ctx.reply(error, mention_author=False)
-        import asyncio
-        from . import ballstats, ballstats_image
-        meta = {"match": match["number"], "result": info["result"], "teams": ballstats.team_names(result, info["rosters"]),
-                "guild": ctx.guild.name if ctx.guild else None}
-        data = {"overs": ballstats.over_table, "matchups": ballstats.matchups, "moments": ballstats.moment_stats,
-                "afk": ballstats.afk_impact}
-        files = []
-        for part in parts:
-            rows = data[part](result)
-            if part == "afk" and not any(r["notices"] for r in rows):
-                if parts == ["afk"]:
-                    return await ctx.reply(f"No AFK notice in match #{match['number']}.", mention_author=False)
-                continue                                         # report: nothing to show for AFK
-            png = await asyncio.to_thread(ballstats_image.render_png, part, rows, meta)
-            files.append(discord.File(io.BytesIO(png), filename=f"match{match['number']}_{part}.png"))
+        files = await self._render_cards(ctx.guild, ctx.channel.id, match, result, info, parts)
+        if not files:
+            return await ctx.reply(f"No AFK notice in match #{match['number']}.", mention_author=False)
         await ctx.reply(files=files, mention_author=False)
+
+    @balltrack.command(name="numbers", aliases=["usage", "teams"])
+    async def bt_numbers(self, ctx, which: str = ""):
+        """Pictures: how often each number was used by every team and player, batting and bowling."""
+        await self._analysis_command(ctx, which, ["usage_bat", "usage_bowl"])
+
+    @balltrack.command(name="worm", aliases=["progress"])
+    async def bt_worm(self, ctx, which: str = ""):
+        """Picture: runs after every ball for both innings, with wickets and the target."""
+        await self._analysis_command(ctx, which, ["worm"])
+
+    @balltrack.group(name="auto", invoke_without_command=True)
+    async def bt_auto(self, ctx):
+        """Automatic analysis post at the end of every match in this channel."""
+        enabled, cards = self._auto_settings(ctx.channel.id)
+        await ctx.reply(f"Automatic analysis here: **{'ON' if enabled else 'OFF'}**. One message with the cards "
+                        f"`{', '.join(cards)}` about {AUTO_DELAY}s after a match ends (the AFK card is added when there was AFK), "
+                        f"once per match.\nChange: `+balltrack auto on|off`, `+balltrack auto cards <names>` or `default`. "
+                        f"Cards: `{', '.join(ALL_CARDS)}`.", mention_author=False)
+
+    @bt_auto.command(name="on")
+    async def bt_auto_on(self, ctx):
+        if not await self._allowed(ctx):
+            return
+        self.bot.db.execute("INSERT INTO ball_auto (channel_id, enabled) VALUES (?,1) ON CONFLICT(channel_id) DO UPDATE SET enabled=1",
+                            (ctx.channel.id,))
+        self.bot.db.commit()
+        await ctx.reply("✅ I will post the analysis here after each match.", mention_author=False)
+
+    @bt_auto.command(name="off")
+    async def bt_auto_off(self, ctx):
+        if not await self._allowed(ctx):
+            return
+        self.bot.db.execute("INSERT INTO ball_auto (channel_id, enabled) VALUES (?,0) ON CONFLICT(channel_id) DO UPDATE SET enabled=0",
+                            (ctx.channel.id,))
+        self.bot.db.commit()
+        old = self._timers.pop(ctx.channel.id, None)
+        if old and not old.done():
+            old.cancel()
+        await ctx.reply("⏹️ Automatic analysis is off here. `+balltrack report` still works.", mention_author=False)
+
+    @bt_auto.command(name="cards")
+    async def bt_auto_cards(self, ctx, *names: str):
+        if not await self._allowed(ctx):
+            return
+        picked = [] if names and names[0].lower() == "default" else [n.lower().strip(",") for n in names]
+        picked = [n for n in picked if n]
+        if picked and any(n not in ALL_CARDS for n in picked):
+            return await ctx.reply(f"Cards are: `{', '.join(ALL_CARDS)}` (or `default`).", mention_author=False)
+        self.bot.db.execute("INSERT INTO ball_auto (channel_id, enabled, cards) VALUES (?,1,?) "
+                            "ON CONFLICT(channel_id) DO UPDATE SET cards=excluded.cards", (ctx.channel.id, ",".join(picked)))
+        self.bot.db.commit()
+        await ctx.reply("✅ Cards after each match: `" + ", ".join(picked or DEFAULT_CARDS) + "`.", mention_author=False)
+
+    @bt_auto.command(name="test")
+    async def bt_auto_test(self, ctx, which: str = ""):
+        """Post the automatic message for a match now (to see what it looks like)."""
+        if not await self._allowed(ctx):
+            return
+        match, result, info, error = self._analysed(ctx, which)
+        if error:
+            return await ctx.reply(error, mention_author=False)
+        _, cards = self._auto_settings(ctx.channel.id)
+        parts = list(cards) + (["afk"] if result["afks"] and "afk" not in cards else [])
+        files = await self._render_cards(ctx.guild, ctx.channel.id, match, result, info, parts)
+        await ctx.reply(f"📊 **Match #{match['number']} analysis** (test)", files=files, mention_author=False)
 
     @balltrack.command(name="rawverify", aliases=["rawcheck", "vs"])
     async def bt_rawverify(self, ctx, which: str = ""):
