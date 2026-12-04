@@ -46,6 +46,9 @@ class Auction(commands.Cog):
         self.db.commit(); self.timer_tasks={}
 
     async def cog_load(self):
+        self.bot.loop.create_task(self._restore_timers())
+
+    async def _restore_timers(self):
         await self.bot.wait_until_ready()
         for r in self.db.execute("SELECT id,deadline FROM auctions WHERE status='live' AND current_player IS NOT NULL").fetchall():
             if r["deadline"]: self._schedule(r["id"],max(0,r["deadline"]-time.time()))
