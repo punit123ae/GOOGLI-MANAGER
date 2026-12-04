@@ -664,7 +664,7 @@ class Auction(commands.Cog):
         await ctx.send(f"Created auction {name} (ID {cur.lastrowid}). Purse {money(purse)}, base {money(base)}, increment {money(inc)}, squad cap {cap}. Add teams and players.")
 
     @auction.group(name="team",invoke_without_command=True)
-    async def team_group(self,ctx): await ctx.send("team add <team name> <captain ID> or team import")
+    async def team_group(self,ctx): await ctx.send("team create <team name>; team captain <team name> <member>")
 
     @team_group.command(name="create")
     async def team_create(self,ctx,*,name:str):
