@@ -634,7 +634,7 @@ class Auction(commands.Cog):
 
     @commands.group(name="auction",invoke_without_command=True)
     async def auction(self,ctx):
-        await ctx.send("Auction: create <name> [purse] [base] [increment] [squad cap]; team add <name> <captain ID>; team import; player add <name> [base] [category]; start; nominate <player>; bid <amount>; sold [team]; unsold; next; reauction; pause; resume; end; status; teams; players; purse [team]; squad [team]; undo.")
+        await ctx.send("Auction: create <name> [purse base increment squad-cap]; team create <team name>; team captain <team> <member>; player add <name>; player user <member>; player role <role>; timer <seconds>; autonext on/off; start; bid <amount>; view; status; teams; players; purse; squad; end.")
 
     @auction.command(name="create")
     async def create(self,ctx,*,args:str):
@@ -663,22 +663,6 @@ class Auction(commands.Cog):
             self.db.commit()
         except sqlite3.IntegrityError: return await ctx.send("Team name already exists, or you already created a team.")
         await ctx.send(f"Created auction team **{name.strip()}**. Captain: {ctx.author.mention}.")
-
-    @team_group.command(name="import")
-    async def team_import(self,ctx):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a: return await ctx.send("Create an auction first.")
-        if not TEAMS_DB.exists(): return await ctx.send("team_registration.db is missing.")
-        con=sqlite3.connect(f"file:{TEAMS_DB.as_posix()}?mode=ro",uri=True); con.row_factory=sqlite3.Row
-        try: rows=con.execute("SELECT name,captain_id FROM registered_teams WHERE guild_id=? AND status='approved'",(ctx.guild.id,)).fetchall()
-        except sqlite3.Error: con.close(); return await ctx.send("Could not read registered teams.")
-        con.close(); added=0
-        for r in rows:
-            try:
-                self.db.execute("INSERT INTO auction_teams(auction_id,guild_id,name,name_key,captain,purse) VALUES(?,?,?,?,?,?)",(a["id"],ctx.guild.id,r["name"],norm(r["name"]),r["captain_id"],a["purse"])); added+=1
-            except sqlite3.IntegrityError: pass
-        self.db.commit(); await ctx.send(f"Imported {added} approved team(s).")
 
     @auction.group(name="player",invoke_without_command=True)
     async def player_group(self,ctx): await ctx.send("player add <name> [base price] [category]")
