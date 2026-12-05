@@ -83,7 +83,7 @@ def render_lot(data):
         _pill(d, x, 330, str(data["pos"]).upper(), 20, fill=_mix(BLUE, _INK, 0.85), fg=BLUE, outline=_mix(BLUE, _INK, 0.4), pad=18, h=42)
     _text(d, (490, 430), "BASE PRICE", 18, MUTED, "lm")
     _title(d, (490, 490), short(data["base"]), 84, GOLD, "lm", "head")
-    _text(d, (490, 552), f"{data['base']:,} HCG", 20, MUTED, "lm")
+    _text(d, (490, 552), f"{data['base']:,} {data.get('currency_display', 'HCG')}", 20, MUTED, "lm")
     if data.get("prev_team"):
         _pill(d, 90, 700, f"PREVIOUS TEAM: {data['prev_team'].upper()}", 20, fill=_mix(GOLD, _INK, 0.88), fg=GOLD, outline=_mix(GOLD, _INK, 0.45), pad=20, h=44)
     _text(d, (90, 800), "Bid with the buttons, `+b`, or just type a number.", 20, MUTED, "lm")
@@ -134,7 +134,7 @@ def render_result(data):
         tsize = _fit(d, data["team"], 660, 58, 26, "head")
         _title(d, (1180, 372), _clip(d, data["team"], 680, tsize, "head"), tsize, WHITE, "mm", "head")
         _title(d, (1180, 500), short(data["price"]), 100, GOLD, "mm", "head")
-        _text(d, (1180, 570), f"{data['price']:,} HCG", 22, MUTED, "mm")
+        _text(d, (1180, 570), f"{data['price']:,} {data.get('currency_display', 'HCG')}", 22, MUTED, "mm")
         mult = data["price"] / max(1, data["base"])
         _stat(d, 850, 640, 200, "Over base", f"{mult:.1f}x", accent, 36)
         _stat(d, 1070, 640, 200, "Purse left", short(data["left"]), BLUE, 36)

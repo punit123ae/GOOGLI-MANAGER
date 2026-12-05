@@ -16,8 +16,12 @@ def norm(s):
     return " ".join(str(s or "").casefold().split())
 
 
-def money(n):
-    return f"{int(n):,} HCG"
+def money(n, currency="HCG"):
+    value = f"{int(n or 0):,}"
+    currency = str(currency or "HCG").strip()
+    if currency and not currency.isalnum():
+        return f"{currency}{value}"
+    return f"{value} {currency or 'HCG'}"
 
 
 def short(n):
@@ -156,16 +160,17 @@ CREATE TABLE IF NOT EXISTS auction_bids(id INTEGER PRIMARY KEY,auction_id INTEGE
 CREATE TABLE IF NOT EXISTS auction_logch(auction_id INTEGER,kind TEXT,channel_id INTEGER,PRIMARY KEY(auction_id,kind));
 CREATE TABLE IF NOT EXISTS auction_logmsg(auction_id INTEGER,kind TEXT,key TEXT,channel_id INTEGER,message_id INTEGER,PRIMARY KEY(auction_id,kind,key));
 CREATE TABLE IF NOT EXISTS auction_cats(auction_id INTEGER,ckey TEXT,label TEXT,base INTEGER,max_per_squad INTEGER,PRIMARY KEY(auction_id,ckey));
+CREATE TABLE IF NOT EXISTS auction_sessions(id INTEGER PRIMARY KEY,auction_id INTEGER NOT NULL,session_no INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'setup',started_at REAL,ended_at REAL,UNIQUE(auction_id,session_no));
 """
 
 NEW_COLUMNS = {
-    "auctions": {"timer_seconds": "INTEGER DEFAULT 30", "deadline": "REAL", "auto_next": "INTEGER DEFAULT 1", "view_channel": "INTEGER",
+    "auctions": {"currency_name": "TEXT DEFAULT 'HCG'", "currency_symbol": "TEXT DEFAULT ''", "current_session_id": "INTEGER", "timer_seconds": "INTEGER DEFAULT 30", "deadline": "REAL", "auto_next": "INTEGER DEFAULT 1", "view_channel": "INTEGER",
                  "view_message": "INTEGER", "next_delay": "INTEGER DEFAULT 4", "bid_timer": "INTEGER DEFAULT 15", "min_squad": "INTEGER DEFAULT 0",
                  "unit": "INTEGER DEFAULT 1", "tiers": "TEXT DEFAULT ''", "rounds": "INTEGER DEFAULT 2", "round": "INTEGER DEFAULT 1",
                  "rtm_default": "INTEGER DEFAULT 0", "paused_left": "REAL", "reserve": "INTEGER DEFAULT 1", "ended_at": "REAL",
                  "display": "TEXT DEFAULT 'image'", "allow_btn": "INTEGER DEFAULT 1", "allow_cmd": "INTEGER DEFAULT 1", "allow_num": "INTEGER DEFAULT 1"},
     "auction_teams": {"rtm": "INTEGER DEFAULT 0"},
-    "auction_players": {"user_id": "INTEGER", "pos": "TEXT", "prev_team": "TEXT", "bids": "INTEGER DEFAULT 0", "retained": "INTEGER DEFAULT 0"},
+    "auction_players": {"session_id": "INTEGER", "user_id": "INTEGER", "pos": "TEXT", "prev_team": "TEXT", "bids": "INTEGER DEFAULT 0", "retained": "INTEGER DEFAULT 0"},
 }
 
 
@@ -176,6 +181,14 @@ def ensure_schema(db):
         for col, definition in cols.items():
             if col not in have:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
+    # Backfill a persistent session for every existing auction.
+    for row in db.execute("SELECT id,status,ended_at FROM auctions WHERE current_session_id IS NULL").fetchall():
+        aid = row["id"]
+        status = "ended" if row["status"] == "ended" else "paused" if row["status"] == "paused" else "live" if row["status"] == "live" else "setup"
+        cur = db.execute("INSERT INTO auction_sessions(auction_id,session_no,status,ended_at) VALUES(?,1,?,?)", (aid, status, row["ended_at"]))
+        sid = cur.lastrowid
+        db.execute("UPDATE auctions SET current_session_id=? WHERE id=?", (sid, aid))
+        db.execute("UPDATE auction_players SET session_id=? WHERE auction_id=? AND session_id IS NULL", (sid, aid))
     db.commit()
 
 
@@ -273,15 +286,20 @@ class Engine:
 
     # ------------------------------------------------------------------------------------------ setup
     def create(self, gid, name, uid, purse=100_000_000, base=100_000, inc=100_000, cap=15):
+        """Return this server's persistent auction, creating it only once."""
+        existing = self.latest(gid)
+        if existing:
+            return existing["id"]
         if not name or not 2 <= cap <= 60 or min(purse, base, inc) <= 0:
             raise ValueError("Invalid auction settings.")
-        if self.live(gid):
-            raise ValueError("There is already an active auction in this server.")
         unit = 1000 if base >= 10_000 else 1
         cur = self.db.execute("INSERT INTO auctions(guild_id,name,status,purse,base,increment,max_squad,created_by,created_at,unit) VALUES(?,?,?,?,?,?,?,?,?,?)",
                               (gid, name, "setup", purse, base, inc, cap, uid, _now(), unit))
+        aid = cur.lastrowid
+        session = self.db.execute("INSERT INTO auction_sessions(auction_id,session_no,status) VALUES(?,1,'setup')", (aid,))
+        self.db.execute("UPDATE auctions SET current_session_id=? WHERE id=?", (session.lastrowid, aid))
         self.db.commit()
-        return cur.lastrowid
+        return aid
 
     def set_option(self, aid, key, raw):
         a = self.get(aid)
@@ -342,16 +360,38 @@ class Engine:
         self.db.commit()
         return True, None
 
+    def ensure_session(self, aid):
+        a = self.get(aid)
+        sid = a["current_session_id"] if a else None
+        current = self.db.execute("SELECT * FROM auction_sessions WHERE id=?", (sid,)).fetchone() if sid else None
+        if current and current["status"] in ("setup", "live", "paused"):
+            return current["id"]
+        next_no = self.db.execute("SELECT COALESCE(MAX(session_no),0)+1 FROM auction_sessions WHERE auction_id=?", (aid,)).fetchone()[0]
+        cur = self.db.execute("INSERT INTO auction_sessions(auction_id,session_no,status) VALUES(?,?,'setup')", (aid, next_no))
+        sid = cur.lastrowid
+        self.db.execute("UPDATE auctions SET current_session_id=?,status='setup',current_player=NULL,current_bid=0,current_team=NULL,deadline=NULL WHERE id=?", (sid, aid))
+        self.db.commit()
+        return sid
+
+    def start_session(self, aid):
+        sid = self.ensure_session(aid)
+        self.db.execute("UPDATE auction_sessions SET status='live',started_at=?,ended_at=NULL WHERE id=?", (_now(), sid))
+        self.db.execute("UPDATE auctions SET status='live' WHERE id=?", (aid,))
+        self.db.commit()
+        return sid
+
     def add_player(self, aid, name, user_id=None, prev=None):
-        """Add one player to the queue. Every player has the auction's base price."""
+        """Add one player to the current persistent-auction session."""
+        a = self.get(aid)
+        sid = self.ensure_session(aid)
         a = self.get(aid)
         name = " ".join(str(name).split())
         if not name:
             return "bad", None
         key = norm(name) + (f"#{user_id}" if user_id else "")
         try:
-            cur = self.db.execute("INSERT INTO auction_players(auction_id,name,name_key,category,base,seq,user_id,prev_team) VALUES(?,?,?,?,?,?,?,?)",
-                                  (aid, name, key, "Player", a["base"], self.next_seq(aid), user_id, prev))
+            cur = self.db.execute("INSERT INTO auction_players(auction_id,name,name_key,category,base,seq,user_id,prev_team,session_id) VALUES(?,?,?,?,?,?,?,?,?)",
+                                  (aid, name, key, "Player", a["base"], self.next_seq(aid), user_id, prev, sid))
             self.db.commit()
         except sqlite3.IntegrityError:
             return "dup", None
@@ -362,7 +402,7 @@ class Engine:
         self.db.commit()
 
     # ------------------------------------------------------------------------------------------ live log boards
-    LOG_KINDS = ("sold", "unsold", "purse", "squad", "queue", "bids")
+    LOG_KINDS = ("sold", "unsold", "purse", "squad", "queue", "bids", "summary")
 
     def set_log_channel(self, aid, kind, channel_id):
         if channel_id:
@@ -459,7 +499,7 @@ class Engine:
         if self.count(aid, tid) >= a["max_squad"]:
             return False, "That squad is full."
         if price > self.remaining(t):
-            return False, f"{t['name']} only has {money(self.remaining(t))} left."
+            return False, f"{t['name']} only has {money(self.remaining(t), a["currency_symbol"] or a["currency_name"])} left."
         self.db.execute("UPDATE auction_teams SET spent=spent+? WHERE id=?", (price, tid))
         self.db.execute("UPDATE auction_players SET status='sold',team_id=?,price=?,retained=1 WHERE id=?", (tid, price, p["id"]))
         self.log(aid, "retain", f"{p['id']}:{tid}:{price}")
@@ -515,10 +555,10 @@ class Engine:
             return f"Your squad already has the maximum number of **{p['category']}** players."
         left = self.remaining(t)
         if value > left:
-            return f"Only {money(left)} left in your purse."
+            return f"Only {money(left, a["currency_symbol"] or a["currency_name"])} left in your purse."
         keep = self.reserve_needed(a, t, p["id"])
         if left - value < keep:
-            return f"That bid leaves too little purse to fill the rest of your squad (you must keep {money(keep)} at base prices)."
+            return f"That bid leaves too little purse to fill the rest of your squad (you must keep {money(keep, a["currency_symbol"] or a["currency_name"])} at base prices)."
         return None
 
     def can_open(self, a, t, p):
@@ -556,7 +596,7 @@ class Engine:
         if error:
             return False, error, a["id"]
         if value < minimum:
-            return False, f"Bid must be at least {money(minimum)}.", a["id"]
+            return False, f"Bid must be at least {money(minimum, a["currency_symbol"] or a["currency_name"])}.", a["id"]
         if a["current_team"] == t["id"]:
             return False, "Your team already has the highest bid.", a["id"]
         problem = self.bid_problem(a, t, p, value)
@@ -569,7 +609,7 @@ class Engine:
         self.db.execute("UPDATE auction_players SET bids=bids+1 WHERE id=?", (p["id"],))
         self.log(a["id"], "bid", f"{p['id']}:{t['id']}:{value}")
         self.db.commit()
-        return True, f"**{t['name']}** bids **{money(value)}** for **{p['name']}**.", a["id"]
+        return True, f"**{t['name']}** bids **{money(value, a["currency_symbol"] or a["currency_name"])}** for **{p['name']}**.", a["id"]
 
     def bids_for(self, aid, pid, limit=5):
         return self.db.execute("SELECT b.*,t.name team FROM auction_bids b JOIN auction_teams t ON t.id=b.team_id WHERE b.auction_id=? AND b.player_id=? AND b.voided=0 ORDER BY b.id DESC LIMIT ?", (aid, pid, limit)).fetchall()
@@ -588,7 +628,7 @@ class Engine:
         bid, team = (prev["amount"], prev["team_id"]) if prev else (p["base"], None)
         self.db.execute("UPDATE auctions SET current_bid=?,current_team=?,deadline=? WHERE id=?", (bid, team, _now() + (a["bid_timer"] or 15), aid))
         self.db.commit()
-        return True, f"Removed the last bid ({money(last['amount'])})."
+        return True, f"Removed the last bid ({money(last['amount'], a["currency_symbol"] or a["currency_name"])})."
 
     # ------------------------------------------------------------------------------------------ the flow of a lot
     def start_lot(self, aid, pid):
@@ -701,6 +741,8 @@ class Engine:
         if a["current_player"]:
             self.skip_lot(aid)
         self.db.execute("UPDATE auctions SET status='ended',ended_at=?,deadline=NULL WHERE id=?", (_now(), aid))
+        if a["current_session_id"]:
+            self.db.execute("UPDATE auction_sessions SET status='ended',ended_at=? WHERE id=?", (_now(), a["current_session_id"]))
         self.db.commit()
 
     def pause(self, aid):
