@@ -292,6 +292,12 @@ async def on_interaction(interaction):
 @bot.event
 async def on_ready():
     print(f"Logged in as {bot.user} (ID: {bot.user.id})")
+    # Show the combined member count across every server the bot is in.
+    total_users = sum(guild.member_count or len(guild.members) for guild in bot.guilds)
+    await bot.change_presence(
+        activity=discord.Game(name=f"Analysing stats of {total_users} users")
+    )
+    print(f"Presence updated: Analysing stats of {total_users} users", flush=True)
     if not getattr(bot, "_gc_tuned", False):
         # Everything loaded so far lives for the whole run: park it so garbage collections skip it
         # (less CPU), and collect the young generation less often.
