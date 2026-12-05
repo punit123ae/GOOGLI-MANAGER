@@ -160,7 +160,8 @@ NEW_COLUMNS = {
     "auctions": {"timer_seconds": "INTEGER DEFAULT 30", "deadline": "REAL", "auto_next": "INTEGER DEFAULT 1", "view_channel": "INTEGER",
                  "view_message": "INTEGER", "next_delay": "INTEGER DEFAULT 4", "bid_timer": "INTEGER DEFAULT 15", "min_squad": "INTEGER DEFAULT 0",
                  "unit": "INTEGER DEFAULT 1", "tiers": "TEXT DEFAULT ''", "rounds": "INTEGER DEFAULT 2", "round": "INTEGER DEFAULT 1",
-                 "rtm_default": "INTEGER DEFAULT 0", "paused_left": "REAL", "reserve": "INTEGER DEFAULT 1", "ended_at": "REAL"},
+                 "rtm_default": "INTEGER DEFAULT 0", "paused_left": "REAL", "reserve": "INTEGER DEFAULT 1", "ended_at": "REAL",
+                 "display": "TEXT DEFAULT 'image'", "allow_btn": "INTEGER DEFAULT 1", "allow_cmd": "INTEGER DEFAULT 1", "allow_num": "INTEGER DEFAULT 1"},
     "auction_teams": {"rtm": "INTEGER DEFAULT 0"},
     "auction_players": {"user_id": "INTEGER", "pos": "TEXT", "prev_team": "TEXT", "bids": "INTEGER DEFAULT 0", "retained": "INTEGER DEFAULT 0"},
 }
@@ -371,6 +372,26 @@ class Engine:
             dup += status == "dup"
         return added, dup
 
+    def set_display(self, aid, mode):
+        if mode not in ("image", "embed"):
+            return False
+        self.db.execute("UPDATE auctions SET display=? WHERE id=?", (mode, aid))
+        self.db.commit()
+        return True
+
+    def set_method(self, aid, source, on):
+        col = self.METHODS[source][0]
+        self.db.execute(f"UPDATE auctions SET {col}=? WHERE id=?", (1 if on else 0, aid))
+        self.db.commit()
+
+    def queue(self, aid):
+        return self.db.execute("SELECT * FROM auction_players WHERE auction_id=? AND status='available' ORDER BY seq", (aid,)).fetchall()
+
+    def move_to_front(self, aid, pid):
+        low = self.db.execute("SELECT COALESCE(MIN(seq),1) FROM auction_players WHERE auction_id=?", (aid,)).fetchone()[0]
+        self.db.execute("UPDATE auction_players SET seq=?,status='available' WHERE id=? AND status IN ('available','unsold')", (low - 1, pid))
+        self.db.commit()
+
     def remove_player(self, aid, pid):
         p = self.player_by_id(pid)
         if not p or p["status"] not in ("available", "unsold"):
@@ -525,11 +546,19 @@ class Engine:
         keep = self.reserve_needed(a, t, p["id"])
         return max(0, self.remaining(t) - keep)
 
-    def place_bid(self, gid, uid, raw=None):
-        """One bid from a captain. Returns (ok, message, auction_id)."""
+    METHODS = {"btn": ("allow_btn", "the buttons"), "cmd": ("allow_cmd", "`+b`"), "num": ("allow_num", "typing a number")}
+
+    def methods_on(self, a):
+        return [label for col, label in self.METHODS.values() if a[col]]
+
+    def place_bid(self, gid, uid, raw=None, source="cmd"):
+        """One bid from a captain. `source` is btn, cmd or num. Returns (ok, message, auction_id)."""
         a = self.live(gid)
         if not a or a["status"] != "live" or not a["current_player"]:
             return False, "No player is up for bidding right now.", None
+        col, label = self.METHODS.get(source, self.METHODS["cmd"])
+        if not a[col]:
+            return False, f"Bidding with {label} is switched off in this auction. Use: {', '.join(self.methods_on(a)) or 'nothing (bidding is closed)'}.", a["id"]
         if not a["deadline"] or a["deadline"] < _now():
             return False, "Bidding on this player has just closed.", a["id"]
         t = self.team_of(a["id"], uid)
