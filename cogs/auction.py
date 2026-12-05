@@ -1,489 +1,1144 @@
-"""Persistent Googli Manager player auction."""
+"""Googli Manager player auction: fully automatic, bid by button, `+b` or by typing a number.
+
+Rules, storage and maths: cogs/auctioncore.py   •   Picture cards: cogs/auction_image.py
+This file is the Discord layer: commands, the live lot message with buttons, and the loop that runs the auction by itself.
+"""
+import asyncio
+import io
+import logging
 import sqlite3
 import time
 from pathlib import Path
-import asyncio
+
 import discord
 from discord.ext import commands
+
 from cogs.utility import owner_or_whitelisted, is_bot_owner_id
+from .auctioncore import OPTIONS, MONEY_OPTIONS, Engine, amount, looks_like_bid, money, norm, parse_players, parse_tiers, short
 
+log = logging.getLogger(__name__)
 DB = Path(__file__).resolve().parent.parent / "auction.db"
+GOLD, GREEN, RED, BLUE = 0xFFCE5A, 0x3EE0AC, 0xFF6470, 0x64B9FF
+HELP = (
+    "**Set up**\n"
+    "`+auction create <name> [purse] [base] [increment] [squad]` then `+auction set` to see every setting\n"
+    "`+auction team create <name>` • `team bulk` (one `Team | @captain` per line) • `team captain <team> <member>`\n"
+    "`+auction player import` (paste lines or attach a .csv/.txt: `name | category | base | role | previous team`)\n"
+    "`+auction player role @role` • `player user @member` • `player add <name> [base] [category]`\n"
+    "`+auction tier <category> <base>` • `limit <category> <max per squad>` • `tiers 0:100k 5m:250k` • `retain <team> | <player> | <price>`\n"
+    "`+auction shuffle [category]` • `sets <category> <category>...` (order) • `+auction check`\n\n"
+    "**Run**\n"
+    "`+auction start` - the bot picks each player, runs the clock, sells or marks unsold, and moves on by itself\n"
+    "`pause` `resume` `skip` `sold [team]` `unsold` `next <player>` `undo` `undobid` `reauction` `end`\n\n"
+    "**Bid** (captains): press the buttons, type `+b` (next step) / `+b 300` / `+b 2.5m`, or just type `300` in the channel.\n\n"
+    "**Look**: `status` `teams` `squad [team]` `purse [team]` `players [category|status]` `queue` `history [player]` `top` `export`"
+)
 
-def norm(s):
-    return " ".join(str(s or "").casefold().split())
 
-def money(n):
-    return f"{int(n):,} HCG"
+class BidView(discord.ui.View):
+    """Persistent buttons under the live lot message. Handlers look the auction up by server, so they survive restarts."""
 
-def amount(s):
-    s = str(s or "").strip().lower().replace(",", "").replace("_", "")
-    mult = 1
-    if s.endswith("k"): mult, s = 1000, s[:-1]
-    elif s.endswith("m"): mult, s = 1000000, s[:-1]
-    elif s.endswith("b"): mult, s = 1000000000, s[:-1]
-    try: n = float(s) * mult
-    except (ValueError, TypeError): return None
-    if n <= 0 or n > 10**15 or n != n or abs(n-round(n)) > 1e-7: return None
-    return int(round(n))
+    def __init__(self, cog):
+        super().__init__(timeout=None)
+        self.cog = cog
+
+    @discord.ui.button(label="Bid", style=discord.ButtonStyle.success, custom_id="auc:bid")
+    async def bid(self, interaction: discord.Interaction, button):
+        await self.cog.button_bid(interaction, None)
+
+    @discord.ui.button(label="Custom bid", style=discord.ButtonStyle.primary, custom_id="auc:custom")
+    async def custom(self, interaction: discord.Interaction, button):
+        await interaction.response.send_modal(CustomBid(self.cog))
+
+    @discord.ui.button(label="My purse", style=discord.ButtonStyle.secondary, custom_id="auc:purse")
+    async def purse(self, interaction: discord.Interaction, button):
+        await self.cog.button_purse(interaction)
+
+    @discord.ui.button(label="Teams", style=discord.ButtonStyle.secondary, custom_id="auc:teams")
+    async def teams(self, interaction: discord.Interaction, button):
+        await self.cog.button_teams(interaction)
+
+
+class CustomBid(discord.ui.Modal, title="Place a bid"):
+    value = discord.ui.TextInput(label="Amount (100, 2.5m, 300k)", placeholder="Leave empty for the next step", required=False, max_length=20)
+
+    def __init__(self, cog):
+        super().__init__()
+        self.cog = cog
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await self.cog.button_bid(interaction, str(self.value.value or "").strip() or None)
+
+
+class RtmView(discord.ui.View):
+    def __init__(self, captain_id):
+        super().__init__(timeout=25)
+        self.captain_id = captain_id
+        self.choice = None
+
+    async def interaction_check(self, interaction: discord.Interaction):
+        if interaction.user.id != self.captain_id:
+            await interaction.response.send_message("Only that team's captain can answer.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Use RTM", style=discord.ButtonStyle.success)
+    async def yes(self, interaction: discord.Interaction, button):
+        self.choice = True
+        await interaction.response.defer()
+        self.stop()
+
+    @discord.ui.button(label="Decline", style=discord.ButtonStyle.secondary)
+    async def no(self, interaction: discord.Interaction, button):
+        self.choice = False
+        await interaction.response.defer()
+        self.stop()
+
 
 class Auction(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        self.db = sqlite3.connect(DB, timeout=10)
-        self.db.row_factory = sqlite3.Row
+        self.db = sqlite3.connect(DB, timeout=10, check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.executescript("""
-        CREATE TABLE IF NOT EXISTS auctions(id INTEGER PRIMARY KEY,guild_id INTEGER,name TEXT,status TEXT,purse INTEGER,base INTEGER,increment INTEGER,max_squad INTEGER,current_player INTEGER,current_bid INTEGER,current_team INTEGER,created_by INTEGER,created_at REAL);
-        CREATE UNIQUE INDEX IF NOT EXISTS auction_one_live ON auctions(guild_id) WHERE status IN ('setup','live','paused');
-        CREATE TABLE IF NOT EXISTS auction_teams(id INTEGER PRIMARY KEY,auction_id INTEGER,guild_id INTEGER,name TEXT,name_key TEXT,captain INTEGER,purse INTEGER,spent INTEGER DEFAULT 0,UNIQUE(auction_id,name_key),UNIQUE(auction_id,captain));
-        CREATE TABLE IF NOT EXISTS auction_players(id INTEGER PRIMARY KEY,auction_id INTEGER,name TEXT,name_key TEXT,category TEXT,base INTEGER,status TEXT DEFAULT 'available',team_id INTEGER,price INTEGER,seq INTEGER,UNIQUE(auction_id,name_key));
-        CREATE TABLE IF NOT EXISTS auction_events(id INTEGER PRIMARY KEY,auction_id INTEGER,kind TEXT,payload TEXT,at REAL);
-        """)
-        cols={r[1] for r in self.db.execute("PRAGMA table_info(auctions)")}
-        for col,definition in {"timer_seconds":"INTEGER DEFAULT 20","deadline":"REAL","auto_next":"INTEGER DEFAULT 1","view_channel":"INTEGER","view_message":"INTEGER","next_delay":"INTEGER DEFAULT 3"}.items():
-            if col not in cols: self.db.execute(f"ALTER TABLE auctions ADD COLUMN {col} {definition}")
-        self.db.commit(); self.timer_tasks={}
+        self.eng = Engine(self.db)
+        self.loops, self.events, self.refresh, self.rtm_pending = {}, {}, {}, set()
 
+    # ================================================================================================ plumbing
     async def cog_load(self):
-        self.bot.loop.create_task(self._restore_timers())
+        self.bot.add_view(BidView(self))
+        self.bot.loop.create_task(self._restore())
 
-    async def _restore_timers(self):
+    def cog_unload(self):
+        for t in list(self.loops.values()) + list(self.refresh.values()):
+            t.cancel()
+        self.db.close()
+
+    async def _restore(self):
         await self.bot.wait_until_ready()
-        for r in self.db.execute("SELECT id,deadline FROM auctions WHERE status='live' AND current_player IS NOT NULL").fetchall():
-            if r["deadline"]: self._schedule(r["id"],max(0,r["deadline"]-time.time()))
+        for r in self.db.execute("SELECT id,current_player,auto_next FROM auctions WHERE status='live'").fetchall():
+            if r["current_player"] or r["auto_next"]:
+                self._ensure(r["id"], 3)
 
-    def _schedule(self,aid,delay):
-        old=self.timer_tasks.get(aid)
-        if old and not old.done(): old.cancel()
-        self.timer_tasks[aid]=self.bot.loop.create_task(self._timer(aid,delay))
+    def _event(self, aid):
+        return self.events.setdefault(aid, asyncio.Event())
 
-    async def _timer(self,aid,delay):
-        try:
-            await asyncio.sleep(max(0,delay)); a=self.db.execute("SELECT * FROM auctions WHERE id=?",(aid,)).fetchone()
-            if not a or a["status"]!='live' or not a["current_player"] or not a["deadline"]: return
-            if a["deadline"]>time.time(): self._schedule(aid,a["deadline"]-time.time()); return
-            if a["current_team"]: await self._sell_current(aid)
-            else: await self._mark_unsold(aid)
-            if a["auto_next"]: await asyncio.sleep(max(0,a["next_delay"] or 0)); await self._auto_next(aid)
-        except asyncio.CancelledError: pass
-        finally:
-            if self.timer_tasks.get(aid) is asyncio.current_task(): self.timer_tasks.pop(aid,None)
+    def _wake(self, aid):
+        self._event(aid).set()
 
-    async def _publish(self,aid,note=None):
-        a=self.db.execute("SELECT * FROM auctions WHERE id=?",(aid,)).fetchone()
-        if not a or not a["view_channel"]: return
-        channel=self.bot.get_channel(a["view_channel"])
-        if channel is None:
-            try: channel=await self.bot.fetch_channel(a["view_channel"])
-            except discord.HTTPException: return
-        embed=discord.Embed(title=f"🔨 {a['name']} — {a['status'].upper()}",color=discord.Color.gold())
-        if a["current_player"]:
-            p=self.db.execute("SELECT * FROM auction_players WHERE id=?",(a["current_player"],)).fetchone()
-            t=self.db.execute("SELECT name FROM auction_teams WHERE id=?",(a["current_team"],)).fetchone() if a["current_team"] else None
-            embed.add_field(name="CURRENT PLAYER",value=f"**{p['name']}**\nBase: {money(p['base'])}\nBid: **{money(a['current_bid'])}**\nHigh team: **{t['name'] if t else 'No bids'}**",inline=False)
-            if a["deadline"]: embed.add_field(name="Timer",value=f"Ends <t:{int(a['deadline'])}:R> • {a['timer_seconds']}s bid window")
-        else: embed.add_field(name="CURRENT PLAYER",value="No player on the block.",inline=False)
-        queue=self.db.execute("SELECT name,base FROM auction_players WHERE auction_id=? AND status='available' ORDER BY seq LIMIT 8",(aid,)).fetchall()
-        embed.add_field(name="UP NEXT",value="\n".join(f"• {r['name']} — {money(r['base'])}" for r in queue) or "Queue empty",inline=False)
-        if note: embed.description=note
-        try:
-            if a["view_message"]: msg=await channel.fetch_message(a["view_message"]); await msg.edit(embed=embed)
-            else:
-                msg=await channel.send(embed=embed); self.db.execute("UPDATE auctions SET view_message=? WHERE id=?",(msg.id,aid)); self.db.commit()
-        except discord.NotFound:
-            msg=await channel.send(embed=embed); self.db.execute("UPDATE auctions SET view_message=? WHERE id=?",(msg.id,aid)); self.db.commit()
-        except discord.HTTPException: pass
-
-    async def _sell_current(self,aid):
-        a=self.db.execute("SELECT * FROM auctions WHERE id=?",(aid,)).fetchone()
-        if not a or not a["current_player"] or not a["current_team"]: return False
-        p=self.db.execute("SELECT * FROM auction_players WHERE id=?",(a["current_player"],)).fetchone()
-        t=self.db.execute("SELECT * FROM auction_teams WHERE id=?",(a["current_team"],)).fetchone()
-        if not t: return False
-        count=self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND team_id=?",(aid,t["id"])).fetchone()[0]
-        if count>=a["max_squad"] or t["spent"]+a["current_bid"]>t["purse"]: await self._mark_unsold(aid); return False
-        self.db.execute("UPDATE auction_teams SET spent=spent+? WHERE id=?",(a["current_bid"],t["id"]))
-        self.db.execute("UPDATE auction_players SET status='sold',team_id=?,price=? WHERE id=?",(t["id"],a["current_bid"],p["id"]))
-        self.db.execute("UPDATE auctions SET current_player=NULL,current_bid=0,current_team=NULL,deadline=NULL WHERE id=?",(aid,))
-        self.log(aid,"sold",f"{p['id']}:{t['id']}:{a['current_bid']}"); self.db.commit()
-        await self._publish(aid,f"✅ SOLD: {p['name']} → {t['name']} for {money(a['current_bid'])}."); return True
-
-    async def _mark_unsold(self,aid):
-        a=self.db.execute("SELECT * FROM auctions WHERE id=?",(aid,)).fetchone()
-        if not a or not a["current_player"]: return
-        p=self.db.execute("SELECT name FROM auction_players WHERE id=?",(a["current_player"],)).fetchone()
-        self.db.execute("UPDATE auction_players SET status='unsold' WHERE id=?",(a["current_player"],))
-        self.db.execute("UPDATE auctions SET current_player=NULL,current_bid=0,current_team=NULL,deadline=NULL WHERE id=?",(aid,)); self.db.commit()
-        await self._publish(aid,f"⏱️ No bids — {p['name']} marked unsold.")
-
-    async def _auto_next(self,aid):
-        a=self.db.execute("SELECT * FROM auctions WHERE id=?",(aid,)).fetchone()
-        if not a or a["status"]!='live' or a["current_player"]: return
-        p=self.db.execute("SELECT id FROM auction_players WHERE auction_id=? AND status='available' ORDER BY seq LIMIT 1",(aid,)).fetchone()
-        if p: await self._nominate(aid,p["id"])
-        else: await self._publish(aid,"Queue finished. Re-auction unsold players or end auction.")
-
-    async def _nominate(self,aid,pid):
-        a=self.db.execute("SELECT * FROM auctions WHERE id=?",(aid,)).fetchone(); p=self.db.execute("SELECT * FROM auction_players WHERE id=?",(pid,)).fetchone()
-        if not a or not p or a["status"]!='live' or a["current_player"]: return False
-        deadline=time.time()+a["timer_seconds"]
-        self.db.execute("UPDATE auction_players SET status='bidding' WHERE id=?",(pid,))
-        self.db.execute("UPDATE auctions SET current_player=?,current_bid=?,current_team=NULL,deadline=? WHERE id=?",(pid,p["base"],deadline,aid))
-        self.db.commit(); self._schedule(aid,a["timer_seconds"]); await self._publish(aid,f"🔔 Now auctioning **{p['name']}** — base {money(p['base'])}."); return True
-
-    def live(self, gid):
-        return self.db.execute("SELECT * FROM auctions WHERE guild_id=? AND status IN ('setup','live','paused') ORDER BY id DESC LIMIT 1",(gid,)).fetchone()
+    def _ensure(self, aid, initial=0):
+        task = self.loops.get(aid)
+        if task and not task.done():
+            self._wake(aid)
+            return
+        self.loops[aid] = self.bot.loop.create_task(self._run(aid, initial))
 
     async def staff(self, ctx):
-        return is_bot_owner_id(self.bot,ctx.author.id) or await owner_or_whitelisted(ctx,"auction")
+        return is_bot_owner_id(self.bot, ctx.author.id) or await owner_or_whitelisted(ctx, "auction")
 
-    async def require_staff(self,ctx):
-        if await self.staff(ctx): return True
+    async def need_staff(self, ctx):
+        if not ctx.guild:
+            return False
+        if await self.staff(ctx):
+            return True
         await ctx.send("Auction staff permission required.")
         return False
 
-    def team(self, aid, q):
-        rows=self.db.execute("SELECT * FROM auction_teams WHERE auction_id=?",(aid,)).fetchall()
-        key=norm(q)
-        exact=[r for r in rows if norm(r["name"])==key or str(r["id"])==key]
-        matches=exact or [r for r in rows if norm(r["name"]).startswith(key)]
-        return (matches[0],None) if len(matches)==1 else (None,"Team not found or name is ambiguous.")
+    def active(self, ctx):
+        return self.eng.live(ctx.guild.id) if ctx.guild else None
 
-    def player(self, aid, q, states=("available",)):
-        rows=self.db.execute("SELECT * FROM auction_players WHERE auction_id=? AND status IN (%s) ORDER BY seq"%(",".join("?"*len(states))),(aid,*states)).fetchall()
-        key=norm(q)
-        exact=[r for r in rows if norm(r["name"])==key or str(r["id"])==key]
-        matches=exact or [r for r in rows if norm(r["name"]).startswith(key)]
-        return (matches[0],None) if len(matches)==1 else (None,"Player not found or name is ambiguous.")
+    async def channel_of(self, a):
+        cid = a["view_channel"]
+        if not cid:
+            return None
+        ch = self.bot.get_channel(cid)
+        if ch is None:
+            try:
+                ch = await self.bot.fetch_channel(cid)
+            except discord.HTTPException:
+                return None
+        return ch
 
-    def log(self, aid, kind, payload):
-        self.db.execute("INSERT INTO auction_events(auction_id,kind,payload,at) VALUES(?,?,?,?)",(aid,kind,payload,time.time()))
+    async def avatar_bytes(self, guild_id, user_id):
+        if not user_id:
+            return None
+        try:
+            guild = self.bot.get_guild(guild_id)
+            member = guild.get_member(user_id) if guild else None
+            if member is None and guild:
+                member = await guild.fetch_member(user_id)
+            return await member.display_avatar.with_size(256).read() if member else None
+        except Exception:
+            return None
 
-    @commands.group(name="auction",invoke_without_command=True)
-    async def auction(self,ctx):
-        await ctx.send("Auction: create <name> [purse base increment squad-cap]; team create <team name>; team captain <team> <member>; player add <name>; player user <member>; player role <role>; timer <seconds>; autonext on/off; start; bid <amount>; view; status; teams; players; purse; squad; end.")
+    def guild_name(self, guild_id):
+        g = self.bot.get_guild(guild_id)
+        return g.name if g else None
+
+    async def render(self, fn, data):
+        from . import auction_image
+        return await asyncio.to_thread(getattr(auction_image, fn), data)
+
+    @staticmethod
+    def png(data, name):
+        return discord.File(io.BytesIO(data), filename=name)
+
+    # ================================================================================================ data for cards
+    def team_rows(self, a):
+        return [{"name": t["name"], "remaining": self.eng.remaining(t), "purse": t["purse"], "count": self.eng.count(a["id"], t["id"]), "max": a["max_squad"]} for t in self.eng.teams(a["id"])]
+
+    async def lot_card(self, a, p):
+        n, total = self.eng.lot_number(a["id"], p)
+        data = {"auction": a["name"], "name": p["name"], "category": p["category"], "pos": p["pos"], "base": p["base"], "prev_team": p["prev_team"],
+                "lot": n, "total": total, "round": a["round"], "rounds": a["rounds"], "avatar": await self.avatar_bytes(a["guild_id"], p["user_id"]),
+                "upcoming": [{"name": r["name"], "base": r["base"]} for r in self.eng.upcoming(a["id"], 5)], "teams": self.team_rows(a), "guild": self.guild_name(a["guild_id"])}
+        return await self.render("render_lot", data)
+
+    async def result_card(self, a, p, team=None, rtm=False):
+        data = {"auction": a["name"], "name": p["name"], "category": p["category"], "base": p["base"], "bids": p["bids"], "rtm": rtm,
+                "status": "sold" if team else "unsold", "avatar": await self.avatar_bytes(a["guild_id"], p["user_id"]), "guild": self.guild_name(a["guild_id"])}
+        if team:
+            t = self.eng.team_by_id(team)
+            data.update(team=t["name"], price=p["price"], left=self.eng.remaining(t), count=self.eng.count(a["id"], t["id"]), max=a["max_squad"])
+        return await self.render("render_result", data)
+
+    def summary_data(self, aid, final=False):
+        s = self.eng.summary(aid)
+        a = s["auction"]
+        teams = [{"name": t["name"], "count": t["count"], "spent": t["spent"], "remaining": t["remaining"], "purse": t["purse"], "max": a["max_squad"]} for t in s["teams"]]
+        top = [{"name": r["name"], "team": r["team"], "price": r["price"], "base": r["base"]} for r in s["top"]]
+        return {"auction": a["name"], "teams": teams, "top": top, "sold": s["sold"], "unsold": s["unsold"], "retained": s["retained"], "total": s["total"], "avg": s["avg"],
+                "war": s["war"], "multiple": s["multiple"], "left": s["left"], "final": final, "guild": self.guild_name(a["guild_id"])}
+
+    def squad_data(self, a, t):
+        squad = self.eng.squad(a["id"], t["id"])
+        member = self.bot.get_guild(a["guild_id"]).get_member(t["captain"]) if t["captain"] and self.bot.get_guild(a["guild_id"]) else None
+        cats = {}
+        for p in squad:
+            cats[p["category"]] = cats.get(p["category"], 0) + 1
+        return {"auction": a["name"], "team": t["name"], "captain": member.display_name if member else "not set", "purse": t["purse"], "spent": t["spent"],
+                "remaining": self.eng.remaining(t), "count": len(squad), "max": a["max_squad"], "rtm": t["rtm"] or 0,
+                "players": [{"name": p["name"], "category": p["category"], "price": p["price"], "retained": bool(p["retained"])} for p in squad],
+                "categories": cats, "guild": self.guild_name(a["guild_id"])}
+
+    # ================================================================================================ the live lot message
+    def lot_embed(self, a, p):
+        eng = self.eng
+        paused = a["status"] == "paused"
+        e = discord.Embed(title=f"{'⏸️' if paused else '🔨'} {p['name']}", color=0xAAAAAA if paused else GOLD)
+        minimum = eng.min_bid(a, p)
+        if a["current_team"]:
+            t = eng.team_by_id(a["current_team"])
+            e.add_field(name="Current bid", value=f"**{money(a['current_bid'])}**")
+            e.add_field(name="Leading", value=f"**{t['name']}**")
+        else:
+            e.add_field(name="Opening price", value=f"**{money(p['base'])}**")
+            e.add_field(name="Leading", value="No bids yet")
+        e.add_field(name="Next bid", value=money(minimum))
+        if paused:
+            e.add_field(name="Clock", value="Paused", inline=False)
+        elif a["deadline"]:
+            e.add_field(name="Closes", value=f"<t:{int(a['deadline'])}:R>", inline=False)
+        recent = eng.bids_for(a["id"], p["id"], 4)
+        if recent:
+            e.add_field(name="Recent bids", value="\n".join(f"{r['team']} — {money(r['amount'])}" for r in recent), inline=False)
+        e.set_image(url="attachment://lot.png")
+        e.set_footer(text="Bid: buttons • +b / +b 300 • or just type a number")
+        return e
+
+    def lot_view(self, a, p):
+        view = BidView(self)
+        view.bid.label = f"Bid {short(self.eng.min_bid(a, p))}"
+        view.bid.disabled = a["status"] != "live"
+        return view
+
+    async def post_lot(self, aid):
+        a = self.eng.get(aid)
+        p = self.eng.current(a)
+        ch = await self.channel_of(a)
+        if not p or not ch:
+            return
+        card = await self.lot_card(a, p)
+        try:
+            msg = await ch.send(embed=self.lot_embed(a, p), file=self.png(card, "lot.png"), view=self.lot_view(a, p))
+            self.db.execute("UPDATE auctions SET view_message=? WHERE id=?", (msg.id, aid))
+            self.db.commit()
+        except discord.HTTPException:
+            log.exception("could not post lot")
+
+    def touch(self, aid):
+        """Refresh the live message soon. Bids that arrive together share one edit."""
+        t = self.refresh.get(aid)
+        if t and not t.done():
+            return
+        self.refresh[aid] = self.bot.loop.create_task(self._refresh_soon(aid))
+
+    async def _refresh_soon(self, aid):
+        await asyncio.sleep(0.8)
+        await self.refresh_lot(aid)
+
+    async def refresh_lot(self, aid):
+        a = self.eng.get(aid)
+        if not a or not a["current_player"] or not a["view_message"]:
+            return
+        p = self.eng.current(a)
+        ch = await self.channel_of(a)
+        try:
+            msg = ch.get_partial_message(a["view_message"])
+            await msg.edit(embed=self.lot_embed(a, p), view=self.lot_view(a, p))
+        except discord.HTTPException:
+            pass
+
+    async def finish_lot_message(self, a_before, p, team=None, rtm=False, note=None):
+        """Turn the live message into the result card (one message per player, no flooding)."""
+        a = self.eng.get(a_before["id"])
+        ch = await self.channel_of(a)
+        if not ch:
+            return
+        p = self.eng.player_by_id(p["id"])
+        t = self.eng.team_by_id(team) if team else None
+        card = await self.result_card(a, p, team, rtm)
+        if t:
+            title, color = f"✅ SOLD — {p['name']}", GREEN
+            text = note or f"**{p['name']}** goes to **{t['name']}** for **{money(p['price'])}**" + (" (Right to Match)" if rtm else "") + "."
+        else:
+            title, color = f"⏱️ UNSOLD — {p['name']}", RED
+            text = note or "No bids. The player returns in the next round."
+        embed = discord.Embed(title=title, description=text, color=color)
+        embed.set_image(url="attachment://result.png")
+        mid = a_before["view_message"]
+        try:
+            if mid:
+                await ch.get_partial_message(mid).edit(embed=embed, attachments=[self.png(card, "result.png")], view=None)
+                return
+        except discord.HTTPException:
+            pass
+        try:
+            await ch.send(embed=embed, file=self.png(card, "result.png"))
+        except discord.HTTPException:
+            pass
+
+    async def say(self, a, text=None, **kw):
+        ch = await self.channel_of(a)
+        if ch:
+            try:
+                return await ch.send(text, **kw)
+            except discord.HTTPException:
+                return None
+
+    # ================================================================================================ the automatic loop
+    async def _run(self, aid, initial=0):
+        errors = 0
+        try:
+            if initial:
+                await asyncio.sleep(initial)
+            while True:
+                try:
+                    a = self.eng.get(aid)
+                    if not a or a["status"] != "live":
+                        return
+                    if not a["current_player"]:
+                        if not await self._advance(aid):
+                            return
+                        continue
+                    left = (a["deadline"] or 0) - time.time()
+                    if left > 0:
+                        ev = self._event(aid)
+                        ev.clear()
+                        try:
+                            await asyncio.wait_for(ev.wait(), left)
+                        except asyncio.TimeoutError:
+                            pass
+                        continue
+                    await self._close(aid)
+                    a = self.eng.get(aid)
+                    if a and a["status"] == "live":
+                        if not a["auto_next"]:
+                            await self.say(a, "Waiting for staff: `+auction next` for the next player.")
+                            return
+                        await asyncio.sleep(a["next_delay"] or 0)
+                    errors = 0
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    log.exception("auction loop error")
+                    errors += 1
+                    if errors >= 5:
+                        return
+                    await asyncio.sleep(3)
+        except asyncio.CancelledError:
+            pass
+        finally:
+            if self.loops.get(aid) is asyncio.current_task():
+                self.loops.pop(aid, None)
+
+    async def _advance(self, aid):
+        """Put the next player on the block. False when the auction is over."""
+        a = self.eng.get(aid)
+        if self.eng.all_full(a):
+            await self._finish(aid, "Every squad is full.")
+            return False
+        while True:
+            p, skipped = self.eng.pick_next(aid)
+            if skipped:
+                names = ", ".join(s["name"] for s in skipped[:8]) + ("…" if len(skipped) > 8 else "")
+                await self.say(a, f"⏭️ Skipped (no team can afford or take them): {names}")
+            if p:
+                self.eng.start_lot(aid, p["id"])
+                await self.post_lot(aid)
+                return True
+            a = self.eng.get(aid)
+            if self.eng.unsold_count(aid) and a["round"] < a["rounds"]:
+                n = self.eng.next_round(aid)
+                a = self.eng.get(aid)
+                await self.say(a, f"🔁 **Round {a['round']}** — {n} unsold player(s) go back on the block.")
+                await asyncio.sleep(3)
+                continue
+            await self._finish(aid, "All players have been auctioned.")
+            return False
+
+    async def _close(self, aid):
+        a = self.eng.get(aid)
+        if not a or not a["current_player"] or (a["deadline"] or 0) > time.time():
+            return
+        p = self.eng.current(a)
+        if not a["current_team"]:
+            self.eng.mark_unsold(aid)
+            await self.finish_lot_message(a, p, None)
+            return
+        winner, price = a["current_team"], a["current_bid"]
+        buyer, rtm = winner, False
+        cand = self.eng.rtm_candidate(a, p, winner, price)
+        if cand:
+            self.rtm_pending.add(aid)
+            try:
+                rtm = await self._offer_rtm(a, p, cand, price)
+            finally:
+                self.rtm_pending.discard(aid)
+            if rtm:
+                buyer = cand["id"]
+        sold = self.eng.sell(aid, buyer, price, rtm=rtm)
+        if not sold:
+            self.eng.mark_unsold(aid)
+            await self.finish_lot_message(a, p, None, note="The winning team could not complete the purchase, so the player is unsold.")
+            return
+        await self.finish_lot_message(a, p, buyer, rtm)
+
+    async def _offer_rtm(self, a, p, cand, price):
+        ch = await self.channel_of(a)
+        if not ch:
+            return False
+        view = RtmView(cand["captain"])
+        won = self.eng.team_by_id(a["current_team"])
+        try:
+            msg = await ch.send(f"🔁 <@{cand['captain']}> **{cand['name']}** can use a **Right to Match** card on **{p['name']}** at **{money(price)}** "
+                                f"(winning bid by {won['name']}). You have 25 seconds.", view=view)
+        except discord.HTTPException:
+            return False
+        await view.wait()
+        try:
+            await msg.edit(content=f"🔁 {cand['name']} " + ("**used** their Right to Match." if view.choice else "passed on the Right to Match."), view=None)
+        except discord.HTTPException:
+            pass
+        return bool(view.choice)
+
+    async def _finish(self, aid, why):
+        self.eng.finish(aid)
+        a = self.eng.get(aid)
+        ch = await self.channel_of(a)
+        if not ch:
+            return
+        card = await self.render("render_summary", self.summary_data(aid, True))
+        try:
+            await ch.send(f"🏁 **{a['name']} is over.** {why} Use `+auction squad <team>` for any squad, `+auction export` for the full log.", file=self.png(card, "summary.png"))
+        except discord.HTTPException:
+            pass
+
+    # ================================================================================================ bidding entry points
+    async def button_bid(self, interaction, raw):
+        ok, msg, aid = self.eng.place_bid(interaction.guild_id, interaction.user.id, raw) if interaction.guild_id else (False, "Use this in the server.", None)
+        if ok:
+            self._wake(aid)
+            self.touch(aid)
+            a = self.eng.get(aid)
+            msg = f"✅ You bid **{money(a['current_bid'])}**."
+        try:
+            await interaction.response.send_message(msg, ephemeral=True)
+        except discord.HTTPException:
+            pass
+
+    async def button_purse(self, interaction):
+        a = self.eng.live(interaction.guild_id) if interaction.guild_id else None
+        t = self.eng.team_of(a["id"], interaction.user.id) if a else None
+        if not t:
+            return await interaction.response.send_message("You are not a team captain in this auction.", ephemeral=True)
+        text = f"**{t['name']}**: {money(self.eng.remaining(t))} left of {money(t['purse'])} • squad {self.eng.count(a['id'], t['id'])}/{a['max_squad']} • RTM cards {t['rtm'] or 0}"
+        cur = self.eng.current(a)
+        if cur:
+            text += f"\nYour highest possible bid on **{cur['name']}**: {money(self.eng.max_bid(a, t, cur))}"
+        await interaction.response.send_message(text, ephemeral=True)
+
+    async def button_teams(self, interaction):
+        a = self.eng.live(interaction.guild_id) if interaction.guild_id else None
+        if not a:
+            return await interaction.response.send_message("No active auction.", ephemeral=True)
+        lines = [f"**{r['name']}** — {money(r['remaining'])} left • {r['count']}/{r['max']}" for r in self.team_rows(a)]
+        await interaction.response.send_message("\n".join(lines)[:1900] or "No teams.", ephemeral=True)
+
+    @commands.Cog.listener()
+    async def on_message(self, m):
+        """A captain typing just `300` (or `2.5m`, `b 300`) in the auction channel is a bid."""
+        if m.author.bot or not m.guild or not looks_like_bid(m.content):
+            return
+        a = self.eng.live(m.guild.id)
+        if not a or a["status"] != "live" or not a["current_player"] or a["view_channel"] != m.channel.id:
+            return
+        if not self.eng.team_of(a["id"], m.author.id):
+            return
+        await self._message_bid(m, m.content)
+
+    async def _message_bid(self, m, raw):
+        ok, msg, aid = self.eng.place_bid(m.guild.id, m.author.id, raw)
+        if ok:
+            self._wake(aid)
+            self.touch(aid)
+        try:
+            await m.add_reaction("✅" if ok else "❌")
+            if not ok:
+                await m.reply(msg, mention_author=False, delete_after=6)
+        except discord.HTTPException:
+            pass
+
+    @commands.command(name="b", aliases=["bid"])
+    async def b(self, ctx, *, amount_text: str = ""):
+        """Captains: bid the next step (`+b`) or an amount (`+b 300`, `+b 2.5m`)."""
+        if not ctx.guild:
+            return
+        await self._message_bid(ctx.message, amount_text or "")
+
+    # ================================================================================================ setup commands
+    @commands.group(name="auction", invoke_without_command=True)
+    async def auction(self, ctx):
+        await ctx.send(embed=discord.Embed(title="🔨 Googli Manager Auction", description=HELP, color=GOLD))
 
     @auction.command(name="create")
-    async def create(self,ctx,*,args:str):
-        if not await self.require_staff(ctx): return
-        if not ctx.guild: return
-        parts=args.rsplit(maxsplit=4)
-        name=args.strip(); purse,base,inc,cap=100_000_000,100_000,100_000,15
-        if len(parts)==5 and all(amount(x) for x in parts[1:4]) and parts[4].isdigit():
-            name=parts[0]; purse,base,inc=map(amount,parts[1:4]); cap=int(parts[4])
-        if not name or not 2<=cap<=50 or min(purse,base,inc)<=0: return await ctx.send("Invalid auction settings.")
-        if self.live(ctx.guild.id): return await ctx.send("There is already an active auction.")
-        cur=self.db.execute("INSERT INTO auctions(guild_id,name,status,purse,base,increment,max_squad,created_by,created_at) VALUES(?,?, 'setup',?,?,?,?,?,?)",(ctx.guild.id,name,purse,base,inc,cap,ctx.author.id,time.time()))
-        self.db.commit()
-        await ctx.send(f"Created auction {name} (ID {cur.lastrowid}). Purse {money(purse)}, base {money(base)}, increment {money(inc)}, squad cap {cap}. Add teams and players.")
+    async def create(self, ctx, *, args: str):
+        if not await self.need_staff(ctx):
+            return
+        parts = args.rsplit(maxsplit=4)
+        name, purse, base, inc, cap = args.strip(), 100_000_000, 100_000, 100_000, 15
+        if len(parts) == 5 and all(amount(x) for x in parts[1:4]) and parts[4].isdigit():
+            name = parts[0]
+            purse, base, inc = map(amount, parts[1:4])
+            cap = int(parts[4])
+        try:
+            aid = self.eng.create(ctx.guild.id, name, ctx.author.id, purse, base, inc, cap)
+        except ValueError as e:
+            return await ctx.send(str(e))
+        a = self.eng.get(aid)
+        await ctx.send(f"✅ Created **{name}**. Purse {money(purse)} • base {money(base)} • step {money(inc)} • squad {cap} • a bare number like `100` means {money(a['unit'])}.\n"
+                       "Next: `+auction team create`, `+auction player import`, then `+auction check` and `+auction start`. `+auction set` lists every setting.")
 
-    @auction.group(name="team",invoke_without_command=True)
-    async def team_group(self,ctx): await ctx.send("team create <team name>; team captain <team> <member>")
+    @auction.command(name="set")
+    async def set_option(self, ctx, key: str = "", *, value: str = ""):
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("No active auction. Create one first.")
+        if not key:
+            lines = []
+            for k, (col, lo, hi, desc) in OPTIONS.items():
+                v = a[col]
+                shown = money(v) if k in MONEY_OPTIONS else v
+                lines.append(f"`{k}` = **{shown}** — {desc}")
+            tiers = parse_tiers(a["tiers"])
+            lines.append("`tiers` = " + (", ".join(f"from {short(f)}: +{short(s)}" for f, s in tiers) or "off") + " — bid step by price band (`+auction tiers 0:100k 5m:250k`)")
+            return await ctx.send(embed=discord.Embed(title=f"Settings — {a['name']}", description="\n".join(lines) + "\nChange: `+auction set <name> <value>`", color=GOLD))
+        if not await self.need_staff(ctx):
+            return
+        if key.lower() == "tiers":
+            return await self.tiers(ctx, text=value)
+        ok, result = self.eng.set_option(a["id"], key, value.strip())
+        if not ok:
+            return await ctx.send(result)
+        await ctx.send(f"✅ `{key.lower()}` is now **{money(result) if key.lower() in MONEY_OPTIONS else result}**.")
+        self._wake(a["id"])
+        self.touch(a["id"])
+
+    @auction.command(name="tiers")
+    async def tiers(self, ctx, *, text: str = ""):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("No active auction.")
+        ok, result = self.eng.set_tiers(a["id"], text)
+        if not ok:
+            return await ctx.send(result)
+        await ctx.send("Bid steps: " + (", ".join(f"from {short(f)}: +{short(s)}" for f, s in result) or f"flat {money(a['increment'])}"))
+
+    @auction.group(name="team", invoke_without_command=True)
+    async def team_group(self, ctx):
+        await ctx.send("`team create <name>` • `team bulk` (lines of `Team | @captain`) • `team captain <team> <member>` • `team remove <team>` • `team rtm <team> <cards>`")
 
     @team_group.command(name="create")
-    async def team_create(self,ctx,*,name:str):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a: return await ctx.send("Create an auction first.")
-        try:
-            self.db.execute("INSERT INTO auction_teams(auction_id,guild_id,name,name_key,captain,purse) VALUES(?,?,?,?,?,?)",(a["id"],ctx.guild.id,name.strip(),norm(name),None,a["purse"]))
-            self.db.commit()
-        except sqlite3.IntegrityError: return await ctx.send("That team name already exists.")
-        await ctx.send(f"Created auction team **{name.strip()}**. Set captain with +auction team captain <team> <member>.")
+    async def team_create(self, ctx, *, name: str):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create an auction first.")
+        ok, r = self.eng.add_team(a["id"], ctx.guild.id, name)
+        await ctx.send(f"✅ Team **{' '.join(name.split())}** created. Set the captain with `+auction team captain <team> <member>`." if ok else r)
+
+    @team_group.command(name="bulk")
+    async def team_bulk(self, ctx, *, text: str):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create an auction first.")
+        made, notes = 0, []
+        for line in text.strip().strip("`").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            name, _, cap = (x.strip() for x in line.partition("|"))
+            ok, r = self.eng.add_team(a["id"], ctx.guild.id, name)
+            if not ok:
+                notes.append(f"{name}: {r}")
+                continue
+            made += 1
+            if cap:
+                try:
+                    member = await commands.MemberConverter().convert(ctx, cap)
+                    if not self.eng.set_captain(a["id"], r, member.id):
+                        notes.append(f"{name}: {member.display_name} already captains another team")
+                except commands.BadArgument:
+                    notes.append(f"{name}: could not find member `{cap}`")
+        await ctx.send(f"✅ Created {made} team(s)." + ("\n" + "\n".join(notes) if notes else ""))
 
     @team_group.command(name="captain")
-    async def team_captain(self,ctx,*,args:str):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a: return await ctx.send("Create an auction first.")
-        parts=args.rsplit(maxsplit=1)
-        if len(parts)!=2: return await ctx.send("Usage: +auction team captain <team name> <member>")
-        try: member=await commands.MemberConverter().convert(ctx,parts[1])
-        except commands.MemberNotFound: return await ctx.send("Could not find that server member.")
-        t,error=self.team(a["id"],parts[0])
-        if error: return await ctx.send(error)
+    async def team_captain(self, ctx, *, args: str):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create an auction first.")
+        parts = args.rsplit(maxsplit=1)
+        if len(parts) != 2:
+            return await ctx.send("Usage: `+auction team captain <team name> <member>`")
         try:
-            self.db.execute("UPDATE auction_teams SET captain=? WHERE id=?",(member.id,t["id"])); self.db.commit()
-        except sqlite3.IntegrityError: return await ctx.send("That member already captains another team in this auction.")
-        await ctx.send(f"{member.mention} is now captain of **{t['name']}**.")
+            member = await commands.MemberConverter().convert(ctx, parts[1])
+        except commands.BadArgument:
+            return await ctx.send("Could not find that server member.")
+        t, e = self.eng.find_team(a["id"], parts[0])
+        if e:
+            return await ctx.send(e)
+        if not self.eng.set_captain(a["id"], t["id"], member.id):
+            return await ctx.send("That member already captains another team in this auction.")
+        await ctx.send(f"✅ {member.mention} is now captain of **{t['name']}**.", allowed_mentions=discord.AllowedMentions.none())
 
-    @auction.group(name="player",invoke_without_command=True)
-    async def player_group(self,ctx): await ctx.send("player add <name> [base] [category]; player user <member>; player role <role>")
+    @team_group.command(name="remove")
+    async def team_remove(self, ctx, *, name: str):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        t, e = self.eng.find_team(a["id"], name) if a else (None, "No active auction.")
+        if e:
+            return await ctx.send(e)
+        ok, r = self.eng.remove_team(a["id"], t["id"])
+        await ctx.send(f"Removed **{t['name']}**." if ok else r)
+
+    @team_group.command(name="rtm")
+    async def team_rtm(self, ctx, *, args: str):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        parts = args.rsplit(maxsplit=1)
+        if not a or len(parts) != 2 or not parts[1].isdigit():
+            return await ctx.send("Usage: `+auction team rtm <team> <cards>`")
+        t, e = self.eng.find_team(a["id"], parts[0])
+        if e:
+            return await ctx.send(e)
+        self.eng.set_rtm(a["id"], t["id"], int(parts[1]))
+        await ctx.send(f"**{t['name']}** now has {parts[1]} RTM card(s). Players need a previous team set (import column 5) for RTM to apply.")
+
+    @auction.group(name="player", invoke_without_command=True)
+    async def player_group(self, ctx):
+        await ctx.send("`player import` (paste lines or attach a file: `name | category | base | role | previous team`) • `player add <name> [base] [category]` • `player user <member>` • `player role <role>` • `player remove <name>` • `player base <name> <price>`")
+
+    async def _resolve_rows(self, ctx, rows):
+        for r in rows:
+            if r["mention_id"]:
+                member = ctx.guild.get_member(r["mention_id"])
+                if member is None:
+                    try:
+                        member = await ctx.guild.fetch_member(r["mention_id"])
+                    except discord.HTTPException:
+                        member = None
+                if member:
+                    r["name"], r["user_id"] = member.display_name, member.id
+        return rows
+
+    @player_group.command(name="import")
+    async def player_import(self, ctx, *, text: str = ""):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create an auction first.")
+        for att in ctx.message.attachments[:1]:
+            if att.size > 500_000:
+                return await ctx.send("That file is too big (500 KB max).")
+            text += "\n" + (await att.read()).decode("utf-8-sig", "replace")
+        rows, bad = parse_players(text)
+        if not rows:
+            return await ctx.send("Nothing to import. Send lines like `Virat | Batter | 2m | BAT | Previous Team` (only the name is required) or attach a .csv/.txt file.")
+        await self._resolve_rows(ctx, rows)
+        added, dup = self.eng.import_rows(a["id"], rows)
+        await ctx.send(f"✅ Imported **{added}** player(s)" + (f", skipped {dup} duplicate(s)" if dup else "") + (f", {len(bad)} unreadable line(s)" if bad else "") + ".")
 
     @player_group.command(name="add")
-    async def player_add(self,ctx,*,args:str):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a: return await ctx.send("Create an auction first.")
-        p=args.rsplit(maxsplit=2); name=args.strip(); base=a["base"]; cat="Uncategorized"
-        if len(p)==3 and amount(p[1]): name,base,cat=p[0],amount(p[1]),p[2]
-        elif len(p)>=2 and amount(p[-1]): name,base=" ".join(p[:-1]),amount(p[-1])
-        if not name or not base: return await ctx.send("Invalid player or base price.")
-        seq=self.db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM auction_players WHERE auction_id=?",(a["id"],)).fetchone()[0]
-        try: cur=self.db.execute("INSERT INTO auction_players(auction_id,name,name_key,category,base,seq) VALUES(?,?,?,?,?,?)",(a["id"],name,norm(name),cat,base,seq)); self.db.commit()
-        except sqlite3.IntegrityError: return await ctx.send("Player already exists in this auction.")
-        await ctx.send(f"Added {name} (ID {cur.lastrowid}), base {money(base)}.")
+    async def player_add(self, ctx, *, args: str):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create an auction first.")
+        p = args.rsplit(maxsplit=2)
+        name, base, cat = args.strip(), None, None
+        if len(p) == 3 and amount(p[1]):
+            name, base, cat = p[0], amount(p[1]), p[2]
+        elif len(p) >= 2 and amount(p[-1]):
+            name, base = " ".join(p[:-1]), amount(p[-1])
+        status, _ = self.eng.add_player(a["id"], name, base, cat)
+        await ctx.send({"ok": f"✅ Added **{name}**.", "dup": "That player already exists.", "bad": "Invalid player."}[status])
 
     @player_group.command(name="user")
-    async def player_user(self,ctx,member:discord.Member):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a: return await ctx.send("Create an auction first.")
-        await self._add_player(ctx,a,f"{member.display_name} ({member.id})",a["base"],"Discord member")
+    async def player_user(self, ctx, member: discord.Member):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create an auction first.")
+        status, _ = self.eng.add_player(a["id"], member.display_name, None, "Discord member", user_id=member.id)
+        await ctx.send(f"✅ Added **{member.display_name}**." if status == "ok" else "That player already exists.")
 
     @player_group.command(name="role")
-    async def player_role(self,ctx,role:discord.Role):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a: return await ctx.send("Create an auction first.")
-        members={m.id:m for m in role.members}
+    async def player_role(self, ctx, role: discord.Role):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create an auction first.")
+        members = {m.id: m for m in role.members}
         try:
             async for member in ctx.guild.fetch_members(limit=None):
-                if role in member.roles: members[member.id]=member
+                if role in member.roles:
+                    members[member.id] = member
         except discord.HTTPException:
-            if not members: return await ctx.send("Could not fetch role members. Enable the Server Members Intent for the bot, then retry.")
-        added=0
-        for member in members.values():
-            added+=int(await self._add_player(ctx,a,f"{member.display_name} ({member.id})",a["base"],f"Role: {role.name}",silent=True))
-        await ctx.send(f"Added {added} player(s) from {role.mention}; duplicate players skipped.")
+            if not members:
+                return await ctx.send("Could not fetch role members. Enable the Server Members Intent for the bot, then retry.")
+        rows = [{"name": m.display_name, "user_id": m.id, "cat": f"Role: {role.name}"} for m in members.values() if not m.bot]
+        added, dup = self.eng.import_rows(a["id"], rows)
+        await ctx.send(f"✅ Added **{added}** player(s) from {role.mention}; {dup} duplicate(s) skipped.", allowed_mentions=discord.AllowedMentions.none())
 
-    async def _add_player(self,ctx,a,name,base,category,silent=False):
-        seq=self.db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM auction_players WHERE auction_id=?",(a["id"],)).fetchone()[0]
-        try:
-            self.db.execute("INSERT INTO auction_players(auction_id,name,name_key,category,base,seq) VALUES(?,?,?,?,?,?)",(a["id"],name,norm(name),category,int(base),seq)); self.db.commit()
-        except sqlite3.IntegrityError:
-            if not silent: await ctx.send("Player already exists.")
-            return False
-        if not silent: await ctx.send(f"Added **{name}**, base {money(base)}.")
-        return True
+    @player_group.command(name="remove")
+    async def player_remove(self, ctx, *, name: str):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        p, e = self.eng.find_player(a["id"], name, ("available", "unsold")) if a else (None, "No active auction.")
+        if e:
+            return await ctx.send(e)
+        self.eng.remove_player(a["id"], p["id"])
+        await ctx.send(f"Removed **{p['name']}**.")
 
+    @player_group.command(name="base")
+    async def player_base(self, ctx, *, args: str):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        parts = args.rsplit(maxsplit=1)
+        value = amount(parts[1]) if len(parts) == 2 else None
+        if not a or not value:
+            return await ctx.send("Usage: `+auction player base <name> <price>`")
+        p, e = self.eng.find_player(a["id"], parts[0], ("available", "unsold"))
+        if e:
+            return await ctx.send(e)
+        self.eng.set_player_base(a["id"], p["id"], value)
+        await ctx.send(f"**{p['name']}** base price is now {money(value)}.")
+
+    @auction.command(name="tier")
+    async def tier(self, ctx, *, args: str):
+        """Default base price for a whole category: `+auction tier Batter 2m`."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        parts = args.rsplit(maxsplit=1)
+        value = amount(parts[1]) if len(parts) == 2 else None
+        if not a or not value:
+            return await ctx.send("Usage: `+auction tier <category> <base price>`")
+        n = self.eng.set_tier(a["id"], parts[0], value)
+        await ctx.send(f"✅ **{parts[0]}** base price is {money(value)} ({n} player(s) updated; future imports in this category use it too).")
+
+    @auction.command(name="limit")
+    async def limit(self, ctx, *, args: str):
+        """Most players of one category a squad may buy: `+auction limit Bowler 5` (0 removes it)."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        parts = args.rsplit(maxsplit=1)
+        if not a or len(parts) != 2 or not parts[1].isdigit():
+            return await ctx.send("Usage: `+auction limit <category> <max per squad>`")
+        self.eng.set_limit(a["id"], parts[0], int(parts[1]) or None)
+        await ctx.send(f"✅ A squad may hold at most {parts[1]} **{parts[0]}** player(s)." if int(parts[1]) else f"Limit for **{parts[0]}** removed.")
+
+    @auction.command(name="shuffle")
+    async def shuffle(self, ctx, *, category: str = ""):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("No active auction.")
+        n = self.eng.shuffle(a["id"], category or None)
+        await ctx.send(f"🔀 Shuffled {n} player(s) in the queue.")
+
+    @auction.command(name="sets")
+    async def sets(self, ctx, *, categories: str):
+        """Auction category by category: `+auction sets Batter Bowler All-rounder` (use quotes or commas for names with spaces)."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("No active auction.")
+        names = [c.strip() for c in categories.split(",")] if "," in categories else categories.split()
+        n = self.eng.sort_sets(a["id"], names)
+        await ctx.send(f"✅ Queue ordered by category: {' → '.join(names)} → everything else ({n} players).")
+
+    @auction.command(name="retain")
+    async def retain(self, ctx, *, text: str):
+        """Retention before the auction: `+auction retain Team | Player | 5m` (price comes off the purse)."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        parts = [x.strip() for x in text.split("|")]
+        price = amount(parts[2]) if len(parts) >= 3 else None
+        if not a or not price:
+            return await ctx.send("Usage: `+auction retain <team> | <player> | <price>`")
+        t, e = self.eng.find_team(a["id"], parts[0])
+        if e:
+            return await ctx.send(e)
+        ok, r = self.eng.retain(a["id"], t["id"], parts[1], price)
+        await ctx.send(f"✅ **{t['name']}** retained **{r['name']}** for {money(price)}." if ok else r)
+
+    @auction.command(name="check")
+    async def check(self, ctx):
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("No active auction.")
+        problems = self.eng.readiness(a["id"])
+        teams = len(self.eng.teams(a["id"]))
+        pool = self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND status='available'", (a["id"],)).fetchone()[0]
+        text = f"Teams: **{teams}** • Players in the pool: **{pool}** • Squad size: **{a['max_squad']}**\n"
+        text += ("\n".join("⚠️ " + p for p in problems)) if problems else "✅ Ready. Type `+auction start` in the channel where the auction should run."
+        await ctx.send(text)
+
+    # ================================================================================================ running it
     @auction.command(name="start")
-    async def start(self,ctx):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a or a["status"]!="setup": return await ctx.send("Auction is not in setup.")
-        t=self.db.execute("SELECT COUNT(*) FROM auction_teams WHERE auction_id=?",(a["id"],)).fetchone()[0]
-        p=self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=?",(a["id"],)).fetchone()[0]
-        if t<2 or p<1: return await ctx.send("Need at least two teams and one player.")
-        self.db.execute("UPDATE auctions SET status='live',view_channel=? WHERE id=?",(ctx.channel.id,a["id"])); self.db.commit()
-        await ctx.send(f"🔨 {a['name']} is LIVE! Staff: +auction nominate <player>."); await self._publish(a["id"],"Auction is live.")
-
-    @auction.command(name="nominate")
-    async def nominate(self,ctx,*,query:str):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a or a["status"]!="live": return await ctx.send("Auction is not live.")
-        if a["current_player"]: return await ctx.send("Finish the current player first.")
-        p,e=self.player(a["id"],query)
-        if e: return await ctx.send(e)
-        await self._nominate(a["id"],p["id"])
-        await ctx.send(f"🔨 **{p['name']}** on the block! Base: **{money(p['base'])}**. Captains: +auction bid <amount>.")
-
-    @auction.command(name="bid")
-    async def bid(self,ctx,amount_text:str):
-        a=self.live(ctx.guild.id)
-        if not a or a["status"]!="live" or not a["current_player"]: return await ctx.send("No player is currently bidding.")
-        t=self.db.execute("SELECT * FROM auction_teams WHERE auction_id=? AND captain=?",(a["id"],ctx.author.id)).fetchone()
-        if not t: return await ctx.send("Only registered team captains can bid.")
-        v=amount(amount_text); p=self.db.execute("SELECT * FROM auction_players WHERE id=?",(a["current_player"],)).fetchone()
-        minimum=p["base"] if not a["current_team"] else a["current_bid"]+a["increment"]
-        if v is None or v<minimum: return await ctx.send(f"Bid must be at least {money(minimum)}.")
-        if a["current_team"]==t["id"]: return await ctx.send("Your team already has the highest bid.")
-        count=self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND team_id=?",(a["id"],t["id"])).fetchone()[0]
-        remaining=t["purse"]-t["spent"]
-        if count>=a["max_squad"]: return await ctx.send("Your squad is full.")
-        if v>remaining: return await ctx.send(f"Only {money(remaining)} remains.")
-        if remaining-v<(a["max_squad"]-count-1)*a["base"]: return await ctx.send("That bid leaves too little purse to fill the remaining slots at base price.")
-        deadline=time.time()+a["timer_seconds"]
-        self.db.execute("UPDATE auctions SET current_bid=?,current_team=?,deadline=? WHERE id=?",(v,t["id"],deadline,a["id"]))
-        self.log(a["id"],"bid",f"{p['id']}:{t['id']}:{v}"); self.db.commit(); self._schedule(a["id"],a["timer_seconds"])
-        await self._publish(a["id"],f"🔨 **{t['name']}** bids **{money(v)}** for **{p['name']}**!")
-        await ctx.send(f"🔨 **{t['name']}** bids **{money(v)}** for **{p['name']}**!")
-
-    @auction.command(name="sold")
-    async def sold(self,ctx,*,team_name:str=""):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a or not a["current_player"]: return await ctx.send("No player on the block.")
-        tid=a["current_team"]; price=a["current_bid"]
-        if team_name:
-            t,e=self.team(a["id"],team_name)
-            if e: return await ctx.send(e)
-            tid=t["id"]
-            if not a["current_team"]: price=self.db.execute("SELECT base FROM auction_players WHERE id=?",(a["current_player"],)).fetchone()[0]
-        if not tid: return await ctx.send("No bids. Use +auction unsold or +auction sold <team> to award at base.")
-        t=self.db.execute("SELECT * FROM auction_teams WHERE id=?",(tid,)).fetchone(); p=self.db.execute("SELECT * FROM auction_players WHERE id=?",(a["current_player"],)).fetchone()
-        count=self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND team_id=?",(a["id"],tid)).fetchone()[0]
-        if count>=a["max_squad"] or t["spent"]+price>t["purse"]: return await ctx.send("Team squad cap or purse exceeded.")
-        self.db.execute("UPDATE auction_teams SET spent=spent+? WHERE id=?",(price,tid))
-        self.db.execute("UPDATE auction_players SET status='sold',team_id=?,price=? WHERE id=?",(tid,price,p["id"]))
-        self.db.execute("UPDATE auctions SET current_player=NULL,current_bid=0,current_team=NULL,deadline=NULL WHERE id=?",(a["id"],))
-        self.log(a["id"],"sold",f"{p['id']}:{tid}:{price}"); self.db.commit()
-        task=self.timer_tasks.get(a["id"])
-        if task: task.cancel()
-        await self._publish(a["id"],f"✅ SOLD: **{p['name']}** → **{t['name']}** for **{money(price)}**.")
-        await ctx.send(f"✅ SOLD: **{p['name']}** → **{t['name']}** for **{money(price)}**.")
-        if a["auto_next"]: await asyncio.sleep(a["next_delay"] or 0); await self._auto_next(a["id"])
-
-    @auction.command(name="unsold")
-    async def unsold(self,ctx):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a or not a["current_player"]: return await ctx.send("No player on the block.")
-        p=self.db.execute("SELECT name FROM auction_players WHERE id=?",(a["current_player"],)).fetchone()
-        await self._mark_unsold(a["id"]); await ctx.send(f"Unsold: {p['name']}.")
-        if a["auto_next"]: await asyncio.sleep(a["next_delay"] or 0); await self._auto_next(a["id"])
-
-    @auction.command(name="next")
-    async def next(self,ctx):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a or a["status"]!="live": return await ctx.send("Auction is not live.")
-        if a["current_player"]: return await ctx.send("Complete current player first.")
-        await self._auto_next(a["id"])
-
-    @auction.command(name="reauction")
-    async def reauction(self,ctx):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a: return await ctx.send("No active auction.")
-        n=self.db.execute("UPDATE auction_players SET status='available' WHERE auction_id=? AND status='unsold'",(a["id"],)).rowcount
-        self.db.commit(); await ctx.send(f"Returned {n} unsold players to the pool.")
+    async def start(self, ctx):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a or a["status"] != "setup":
+            return await ctx.send("There is no auction in setup.")
+        problems = self.eng.readiness(a["id"])
+        if problems:
+            return await ctx.send("Not ready yet:\n" + "\n".join("⚠️ " + p for p in problems))
+        self.db.execute("UPDATE auctions SET status='live',view_channel=? WHERE id=?", (ctx.channel.id, a["id"]))
+        self.db.commit()
+        a = self.eng.get(a["id"])
+        tiers = parse_tiers(a["tiers"])
+        step = ", ".join(f"from {short(f)}: +{short(s)}" for f, s in tiers) if tiers else money(a["increment"])
+        e = discord.Embed(title=f"🔨 {a['name']} is LIVE", color=GOLD, description=(
+            f"Purse **{money(a['purse'])}** • squad **{a['max_squad']}** • bid step **{step}**\n"
+            f"Each player waits **{a['timer_seconds']}s** for a first bid; every bid keeps at least **{a['bid_timer']}s** on the clock.\n\n"
+            "**Captains bid** with the buttons, `+b` (next step), `+b 300`, `+b 2.5m`, or just type `300` here. "
+            f"A bare number means {money(a['unit'])} per unit.\nThe first player comes up in a few seconds."))
+        await ctx.send(embed=e)
+        self._ensure(a["id"], 6)
 
     @auction.command(name="pause")
-    async def pause(self,ctx):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a or a["status"]!="live": return await ctx.send("Auction is not live.")
-        self.db.execute("UPDATE auctions SET status='paused',deadline=NULL WHERE id=?",(a["id"],)); self.db.commit()
-        task=self.timer_tasks.get(a["id"])
-        if task: task.cancel()
-        await self._publish(a["id"],"Auction paused."); await ctx.send("Auction paused.")
+    async def pause(self, ctx):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a or a["status"] != "live":
+            return await ctx.send("Auction is not live.")
+        self.eng.pause(a["id"])
+        self._wake(a["id"])
+        self.touch(a["id"])
+        await ctx.send("⏸️ Auction paused. Clocks are stopped; `+auction resume` continues.")
 
     @auction.command(name="resume")
-    async def resume(self,ctx):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a or a["status"]!="paused": return await ctx.send("Auction is not paused.")
-        deadline=time.time()+a["timer_seconds"] if a["current_player"] else None
-        self.db.execute("UPDATE auctions SET status='live',deadline=? WHERE id=?",(deadline,a["id"])); self.db.commit()
-        if deadline: self._schedule(a["id"],a["timer_seconds"])
-        await self._publish(a["id"],"Auction resumed."); await ctx.send("Auction resumed.")
+    async def resume(self, ctx):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a or a["status"] != "paused":
+            return await ctx.send("Auction is not paused.")
+        self.eng.resume(a["id"])
+        self._ensure(a["id"])
+        self.touch(a["id"])
+        await ctx.send("▶️ Auction resumed.")
 
-    @auction.command(name="end")
-    async def end(self,ctx):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a: return await ctx.send("No active auction.")
-        if a["current_player"]: return await ctx.send("Finish the current player first.")
-        self.db.execute("UPDATE auctions SET status='ended' WHERE id=?",(a["id"],)); self.db.commit(); await ctx.send("Auction ended. Use +auction squad <team> for results.")
-
-    @auction.command(name="status")
-    async def status(self,ctx):
-        a=self.live(ctx.guild.id)
-        if not a: return await ctx.send("No active auction.")
-        counts=self.db.execute("SELECT status,COUNT(*) n FROM auction_players WHERE auction_id=? GROUP BY status",(a["id"],)).fetchall()
-        text="\n".join(f"{r['status']}: {r['n']}" for r in counts) or "No players added"
-        embed=discord.Embed(title=f"🏆 {a['name']} — {a['status'].upper()}",description=text,color=discord.Color.gold())
+    @auction.command(name="next", aliases=["nominate"])
+    async def next(self, ctx, *, query: str = ""):
+        """Next player (or a chosen one). Needed only in manual mode or to jump the queue."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a or a["status"] != "live":
+            return await ctx.send("Auction is not live.")
         if a["current_player"]:
-            p=self.db.execute("SELECT name FROM auction_players WHERE id=?",(a["current_player"],)).fetchone()
-            t=self.db.execute("SELECT name FROM auction_teams WHERE id=?",(a["current_team"],)).fetchone() if a["current_team"] else None
-            embed.add_field(name="On the block",value=f"{p['name']} • {money(a['current_bid'])} • {t['name'] if t else 'No bids'}")
-        await ctx.send(embed=embed)
+            return await ctx.send("Finish the current player first (`+auction sold`, `unsold` or `skip`).")
+        if query:
+            p, e = self.eng.find_player(a["id"], query, ("available", "unsold"))
+            if e:
+                return await ctx.send(e)
+            self.db.execute("UPDATE auction_players SET status='available',seq=(SELECT COALESCE(MIN(seq),1)-1 FROM auction_players WHERE auction_id=?) WHERE id=?", (a["id"], p["id"]))
+            self.db.commit()
+        self._ensure(a["id"])
+        await ctx.send("🔨 Next player coming up.")
 
-    @auction.command(name="teams")
-    async def teams(self,ctx):
-        a=self.live(ctx.guild.id)
-        if not a: return await ctx.send("No active auction.")
-        rows=self.db.execute("SELECT * FROM auction_teams WHERE auction_id=? ORDER BY name",(a["id"],)).fetchall()
-        await ctx.send("\n".join(f"**{r['name']}** — captain {('<@'+str(r['captain'])+'>') if r['captain'] else 'unassigned'} — {money(r['purse']-r['spent'])} remaining" for r in rows) or "No teams.")
+    @auction.command(name="skip")
+    async def skip(self, ctx):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a or not a["current_player"]:
+            return await ctx.send("No player on the block.")
+        p = self.eng.skip_lot(a["id"])
+        self._wake(a["id"])
+        await self._note_message(a, f"↩️ {p['name']} was moved to the back of the queue.")
+        await ctx.send(f"↩️ **{p['name']}** goes to the back of the queue.")
 
-    @auction.command(name="players")
-    async def players(self,ctx):
-        a=self.live(ctx.guild.id)
-        if not a: return await ctx.send("No active auction.")
-        rows=self.db.execute("SELECT id,name,base,category,status FROM auction_players WHERE auction_id=? ORDER BY seq",(a["id"],)).fetchall()
-        lines=[f"{r['id']}. **{r['name']}** — {r['category']} — {money(r['base'])} — {r['status']}" for r in rows]
-        for i in range(0,len(lines),20): await ctx.send("\n".join(lines[i:i+20]))
+    async def _note_message(self, a, text):
+        ch = await self.channel_of(a)
+        if ch and a["view_message"]:
+            try:
+                await ch.get_partial_message(a["view_message"]).edit(embed=discord.Embed(description=text, color=0xAAAAAA), attachments=[], view=None)
+            except discord.HTTPException:
+                pass
 
-    @auction.command(name="purse")
-    async def purse(self,ctx,*,team_name:str=""):
-        a=self.live(ctx.guild.id)
-        if not a: return await ctx.send("No active auction.")
-        if team_name: t,e=self.team(a["id"],team_name)
-        else:
-            t=self.db.execute("SELECT * FROM auction_teams WHERE auction_id=? AND captain=?",(a["id"],ctx.author.id)).fetchone(); e=None
-        if e or not t: return await ctx.send(e or "Use +auction purse <team>.")
-        await ctx.send(f"**{t['name']}**: {money(t['purse']-t['spent'])} remaining of {money(t['purse'])}.")
+    @auction.command(name="sold")
+    async def sold(self, ctx, *, team_name: str = ""):
+        """Close the bidding now (`+auction sold`) or award the player to a team at the current price (`+auction sold <team>`)."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a or not a["current_player"]:
+            return await ctx.send("No player on the block.")
+        if not team_name:
+            if not a["current_team"]:
+                return await ctx.send("No bids yet. Use `+auction unsold`, or `+auction sold <team>` to award at base price.")
+            self.db.execute("UPDATE auctions SET deadline=? WHERE id=?", (time.time() - 1, a["id"]))
+            self.db.commit()
+            self._wake(a["id"])
+            return await ctx.message.add_reaction("✅")
+        t, e = self.eng.find_team(a["id"], team_name)
+        if e:
+            return await ctx.send(e)
+        p = self.eng.current(a)
+        price = a["current_bid"] if a["current_team"] else p["base"]
+        sold = self.eng.sell(a["id"], t["id"], price)
+        if not sold:
+            return await ctx.send("That team's squad is full or it cannot afford that price.")
+        self._wake(a["id"])
+        await self.finish_lot_message(a, p, t["id"])
 
-    @auction.command(name="squad")
-    async def squad(self,ctx,*,team_name:str=""):
-        a=self.live(ctx.guild.id) or self.db.execute("SELECT * FROM auctions WHERE guild_id=? ORDER BY id DESC LIMIT 1",(ctx.guild.id,)).fetchone()
-        if not a: return await ctx.send("No auction results.")
-        if team_name: t,e=self.team(a["id"],team_name)
-        else:
-            t=self.db.execute("SELECT * FROM auction_teams WHERE auction_id=? AND captain=?",(a["id"],ctx.author.id)).fetchone(); e=None
-        if e or not t: return await ctx.send(e or "Use +auction squad <team>.")
-        rows=self.db.execute("SELECT name,price,category FROM auction_players WHERE auction_id=? AND team_id=? ORDER BY price DESC",(a["id"],t["id"])).fetchall()
-        if not rows: return await ctx.send(f"{t['name']} has no purchased players.")
-        embed=discord.Embed(title=f"{t['name']} — Auction Squad",description="\n".join(f"{i}. **{r['name']}** — {money(r['price'])} ({r['category']})" for i,r in enumerate(rows,1)),color=discord.Color.green())
-        embed.set_footer(text=f"Spent {money(t['spent'])} • Remaining {money(t['purse']-t['spent'])} • {len(rows)}/{a['max_squad']} players")
-        await ctx.send(embed=embed)
-
-    @auction.command(name="view")
-    async def view(self,ctx):
-        a=self.live(ctx.guild.id) or self.db.execute("SELECT * FROM auctions WHERE guild_id=? ORDER BY id DESC LIMIT 1",(ctx.guild.id,)).fetchone()
-        if not a: return await ctx.send("No auction has been created.")
-        self.db.execute("UPDATE auctions SET view_channel=? WHERE id=?",(ctx.channel.id,a["id"])); self.db.commit()
-        await self._publish(a["id"]); await ctx.send("Public auction board posted/updated here.")
-
-    @auction.command(name="timer")
-    async def timer(self,ctx,seconds:int):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a: return await ctx.send("Create an auction first.")
-        if not 5<=seconds<=600: return await ctx.send("Timer must be 5–600 seconds.")
-        self.db.execute("UPDATE auctions SET timer_seconds=? WHERE id=?",(seconds,a["id"]))
-        if a["current_player"]:
-            deadline=time.time()+seconds; self.db.execute("UPDATE auctions SET deadline=? WHERE id=?",(deadline,a["id"])); self._schedule(a["id"],seconds)
-        self.db.commit(); await self._publish(a["id"],f"No-bid timer: {seconds} seconds."); await ctx.send(f"Timer set to {seconds} seconds.")
-
-    @auction.command(name="autonext")
-    async def autonext(self,ctx,mode:str):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a: return await ctx.send("Create an auction first.")
-        value={"on":1,"off":0}.get(mode.lower())
-        if value is None: return await ctx.send("Use on or off.")
-        self.db.execute("UPDATE auctions SET auto_next=? WHERE id=?",(value,a["id"])); self.db.commit()
-        await ctx.send(f"Auto-next {'enabled' if value else 'disabled'}.")
-
-    @auction.command(name="nextdelay")
-    async def nextdelay(self,ctx,seconds:int):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a: return await ctx.send("Create an auction first.")
-        if not 0<=seconds<=60: return await ctx.send("Delay must be 0–60 seconds.")
-        self.db.execute("UPDATE auctions SET next_delay=? WHERE id=?",(seconds,a["id"])); self.db.commit(); await ctx.send(f"Auto-next delay set to {seconds} seconds.")
+    @auction.command(name="unsold")
+    async def unsold(self, ctx):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a or not a["current_player"]:
+            return await ctx.send("No player on the block.")
+        p = self.eng.mark_unsold(a["id"])
+        self._wake(a["id"])
+        await self.finish_lot_message(a, p, None)
 
     @auction.command(name="undo")
-    async def undo(self,ctx):
-        if not await self.require_staff(ctx): return
-        a=self.live(ctx.guild.id)
-        if not a: return await ctx.send("No active auction.")
-        ev=self.db.execute("SELECT * FROM auction_events WHERE auction_id=? AND kind='sold' ORDER BY id DESC LIMIT 1",(a["id"],)).fetchone()
-        if not ev: return await ctx.send("No sale to undo.")
-        try: pid,tid,price=map(int,ev["payload"].split(":"))
-        except ValueError: return await ctx.send("Could not safely undo this sale.")
-        self.db.execute("UPDATE auction_teams SET spent=MAX(0,spent-?) WHERE id=?",(price,tid))
-        self.db.execute("UPDATE auction_players SET status='available',team_id=NULL,price=NULL WHERE id=?",(pid,))
-        self.db.execute("DELETE FROM auction_events WHERE id=?",(ev["id"],)); self.db.commit()
-        await ctx.send("Undid the latest sale and refunded the team's purse.")
+    async def undo(self, ctx):
+        """Undo the latest sale; that player is auctioned again first."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("No active auction.")
+        had_lot = a["current_player"]
+        ok, r = self.eng.undo_sale(a["id"])
+        if not ok:
+            return await ctx.send(r)
+        if had_lot:
+            await self._note_message(a, "↩️ Sale undone — this player was put back in the queue.")
+        self._wake(a["id"])
+        await ctx.send(f"↩️ Undid the sale of **{r['name']}** and refunded the team. They will be auctioned again next.")
+        if a["status"] == "live":
+            self._ensure(a["id"])
 
-    def cog_unload(self):
-        for task in self.timer_tasks.values(): task.cancel()
-        self.db.close()
+    @auction.command(name="undobid")
+    async def undobid(self, ctx):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("No active auction.")
+        ok, r = self.eng.undo_bid(a["id"])
+        if ok:
+            self._wake(a["id"])
+            self.touch(a["id"])
+        await ctx.send(r)
+
+    @auction.command(name="reauction")
+    async def reauction(self, ctx):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("No active auction.")
+        n = self.eng.reauction(a["id"])
+        await ctx.send(f"Returned {n} unsold player(s) to the queue.")
+        if a["status"] == "live":
+            self._ensure(a["id"])
+
+    @auction.command(name="end")
+    async def end(self, ctx):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("No active auction.")
+        if a["current_player"]:
+            await self._note_message(a, "The auction was ended; this player was not sold.")
+        await self._finish(a["id"], "Ended by staff.")
+        self._wake(a["id"])
+        if a["view_channel"] != ctx.channel.id:
+            await ctx.send("Auction ended; the summary was posted in the auction channel.")
+
+    # ================================================================================================ looking things up
+    @auction.command(name="status")
+    async def status(self, ctx):
+        a = self.eng.latest(ctx.guild.id) if ctx.guild else None
+        if not a:
+            return await ctx.send("No auction has been created.")
+        counts = {r["status"]: r["n"] for r in self.db.execute("SELECT status,COUNT(*) n FROM auction_players WHERE auction_id=? GROUP BY status", (a["id"],))}
+        e = discord.Embed(title=f"🏆 {a['name']} — {a['status'].upper()}", color=GOLD,
+                          description=f"Sold {counts.get('sold', 0)} • Unsold {counts.get('unsold', 0)} • Waiting {counts.get('available', 0)} • Round {a['round']}/{a['rounds']}")
+        p = self.eng.current(a)
+        if p:
+            t = self.eng.team_by_id(a["current_team"]) if a["current_team"] else None
+            e.add_field(name="On the block", value=f"**{p['name']}** • {money(a['current_bid'])} • {t['name'] if t else 'no bids'}")
+        await ctx.send(embed=e)
+
+    @auction.command(name="teams", aliases=["squads", "summary"])
+    async def teams(self, ctx):
+        a = self.eng.latest(ctx.guild.id) if ctx.guild else None
+        if not a:
+            return await ctx.send("No auction has been created.")
+        card = await self.render("render_summary", self.summary_data(a["id"], a["status"] == "ended"))
+        await ctx.send(file=self.png(card, "teams.png"))
+
+    @auction.command(name="squad")
+    async def squad(self, ctx, *, team_name: str = ""):
+        a = self.eng.latest(ctx.guild.id) if ctx.guild else None
+        if not a:
+            return await ctx.send("No auction results.")
+        if team_name:
+            t, e = self.eng.find_team(a["id"], team_name)
+        else:
+            t, e = self.eng.team_of(a["id"], ctx.author.id), None
+        if e or not t:
+            return await ctx.send(e or "Use `+auction squad <team>`.")
+        card = await self.render("render_squad", self.squad_data(a, t))
+        await ctx.send(file=self.png(card, "squad.png"))
+
+    @auction.command(name="purse")
+    async def purse(self, ctx, *, team_name: str = ""):
+        a = self.eng.latest(ctx.guild.id) if ctx.guild else None
+        if not a:
+            return await ctx.send("No auction.")
+        if team_name:
+            t, e = self.eng.find_team(a["id"], team_name)
+        else:
+            t, e = self.eng.team_of(a["id"], ctx.author.id), None
+        if e or not t:
+            return await ctx.send(e or "Use `+auction purse <team>`.")
+        await ctx.send(f"**{t['name']}**: {money(self.eng.remaining(t))} left of {money(t['purse'])} • squad {self.eng.count(a['id'], t['id'])}/{a['max_squad']} • RTM {t['rtm'] or 0}")
+
+    @auction.command(name="players")
+    async def players(self, ctx, *, which: str = ""):
+        a = self.eng.latest(ctx.guild.id) if ctx.guild else None
+        if not a:
+            return await ctx.send("No auction.")
+        rows = self.db.execute("SELECT p.*,t.name team FROM auction_players p LEFT JOIN auction_teams t ON t.id=p.team_id WHERE p.auction_id=? ORDER BY p.seq", (a["id"],)).fetchall()
+        key = norm(which)
+        if key:
+            rows = [r for r in rows if key in (norm(r["category"]), r["status"])]
+        if not rows:
+            return await ctx.send("No players match.")
+        lines = [f"{r['name']} — {r['category']} — {short(r['base'])} — " + (f"sold to {r['team']} for {short(r['price'])}" if r["status"] == "sold" else r["status"]) for r in rows]
+        for i in range(0, min(len(lines), 100), 25):
+            await ctx.send("\n".join(lines[i:i + 25]))
+
+    @auction.command(name="queue")
+    async def queue(self, ctx):
+        a = self.eng.latest(ctx.guild.id) if ctx.guild else None
+        if not a:
+            return await ctx.send("No auction.")
+        rows = self.eng.upcoming(a["id"], 10)
+        await ctx.send("**Up next**\n" + ("\n".join(f"{i}. {r['name']} — {r['category']} — {short(r['base'])}" for i, r in enumerate(rows, 1)) or "Queue is empty."))
+
+    @auction.command(name="history")
+    async def history(self, ctx, *, player: str = ""):
+        a = self.eng.latest(ctx.guild.id) if ctx.guild else None
+        if not a:
+            return await ctx.send("No auction.")
+        if player:
+            p, e = self.eng.find_player(a["id"], player, ("available", "bidding", "sold", "unsold"))
+            if e:
+                return await ctx.send(e)
+        else:
+            p = self.eng.current(a) or self.db.execute("SELECT * FROM auction_players WHERE auction_id=? AND bids>0 ORDER BY seq DESC LIMIT 1", (a["id"],)).fetchone()
+        if not p:
+            return await ctx.send("No bids yet.")
+        rows = list(reversed(self.eng.bids_for(a["id"], p["id"], 15)))
+        text = "\n".join(f"{r['team']} — {money(r['amount'])}" for r in rows) or "No bids."
+        await ctx.send(embed=discord.Embed(title=f"Bids for {p['name']}", description=text, color=GOLD))
+
+    @auction.command(name="top")
+    async def top(self, ctx):
+        a = self.eng.latest(ctx.guild.id) if ctx.guild else None
+        if not a:
+            return await ctx.send("No auction.")
+        rows = self.db.execute("SELECT p.*,t.name team FROM auction_players p JOIN auction_teams t ON t.id=p.team_id WHERE p.auction_id=? AND p.status='sold' AND p.retained=0 ORDER BY p.price DESC LIMIT 10", (a["id"],)).fetchall()
+        jumps = self.db.execute("SELECT p.*,t.name team FROM auction_players p JOIN auction_teams t ON t.id=p.team_id WHERE p.auction_id=? AND p.status='sold' AND p.retained=0 AND p.base>0 ORDER BY (1.0*p.price/p.base) DESC LIMIT 5", (a["id"],)).fetchall()
+        e = discord.Embed(title=f"💰 {a['name']} — records", color=GOLD)
+        e.add_field(name="Most expensive", value="\n".join(f"{i}. **{r['name']}** → {r['team']} — {money(r['price'])}" for i, r in enumerate(rows, 1)) or "No sales yet.", inline=False)
+        if jumps:
+            e.add_field(name="Biggest jump over base", value="\n".join(f"{r['name']} — {r['price'] / r['base']:.1f}x ({short(r['base'])} → {short(r['price'])})" for r in jumps), inline=False)
+        await ctx.send(embed=e)
+
+    @auction.command(name="export")
+    async def export(self, ctx):
+        if not await self.need_staff(ctx):
+            return
+        a = self.eng.latest(ctx.guild.id)
+        if not a:
+            return await ctx.send("No auction.")
+        data = self.eng.export_csv(a["id"]).encode("utf-8")
+        await ctx.send("Full results and bid log:", file=discord.File(io.BytesIO(data), filename=f"auction_{a['id']}.csv"))
+
 
 async def setup(bot):
     await bot.add_cog(Auction(bot))

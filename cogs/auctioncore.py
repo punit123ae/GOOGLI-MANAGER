@@ -1,0 +1,759 @@
+"""Rules, storage and maths for the player auction. No Discord in here, so it can be tested on its own.
+
+cogs/auction.py is the thin Discord layer (commands, buttons, the automatic loop);
+cogs/auction_image.py draws the cards.
+"""
+import csv
+import io
+import random
+import re
+import sqlite3
+import time
+
+# ============================================================================================ small helpers
+
+def norm(s):
+    return " ".join(str(s or "").casefold().split())
+
+
+def money(n):
+    return f"{int(n):,} HCG"
+
+
+def short(n):
+    """1500000 -> 1.5M, 250000 -> 250K."""
+    n = int(n or 0)
+    for size, tag in ((10**9, "B"), (10**6, "M"), (10**3, "K")):
+        if abs(n) >= size:
+            v = n / size
+            text = f"{v:.2f}".rstrip("0").rstrip(".")
+            return f"{text}{tag}"
+    return str(n)
+
+
+def amount(s):
+    """'1.5m' -> 1500000. None when it is not a clean positive whole number."""
+    s = str(s or "").strip().lower().replace(",", "").replace("_", "")
+    mult = 1
+    if s.endswith("k"):
+        mult, s = 1000, s[:-1]
+    elif s.endswith("m"):
+        mult, s = 1000000, s[:-1]
+    elif s.endswith("b"):
+        mult, s = 1000000000, s[:-1]
+    try:
+        n = float(s) * mult
+    except (ValueError, TypeError):
+        return None
+    if n <= 0 or n > 10**15 or n != n or abs(n - round(n)) > 1e-7:
+        return None
+    return int(round(n))
+
+
+BID_TEXT = re.compile(r"(?:b|bid)?\s*(\d[\d,_]*(?:\.\d+)?)\s*([kmb]?)", re.I)
+
+
+def looks_like_bid(text):
+    """True for messages like '100', '2.5m', 'b 300', 'bid 1.2m'. Nothing else counts as a bid."""
+    text = str(text or "").strip()
+    return 0 < len(text) <= 20 and bool(BID_TEXT.fullmatch(text))
+
+
+def parse_bid(raw, unit, minimum, cap):
+    """Turn what a captain typed into an amount. None means 'the next minimum bid'.
+
+    * '2.5m' / '300k' are read as written.
+    * A bare number like '100' is counted in the auction's unit (1000 -> 100 means 100K).
+    * A bare number that is already a full amount (bigger than the team could ever pay in units) is kept as is.
+    Returns (value, error)."""
+    text = str(raw or "").strip().lower()
+    if not text:
+        return minimum, None
+    m = BID_TEXT.fullmatch(text)
+    if not m:
+        return None, "That is not a valid amount. Try `100`, `2.5m` or just `+b`."
+    number, suffix = m.group(1), m.group(2)
+    if suffix:
+        value = amount(number + suffix)
+    else:
+        raw_value = amount(number)
+        if raw_value is None:
+            return None, "That is not a valid amount."
+        value = raw_value * max(1, unit)
+        if cap and value > cap and raw_value <= cap:
+            value = raw_value
+    if value is None:
+        return None, "That is not a valid amount."
+    return value, None
+
+
+def parse_tiers(text):
+    """'0:100k,5m:250k' -> [(0, 100000), (5000000, 250000)] sorted by the 'from' amount."""
+    out = []
+    for part in re.split(r"[,\s]+", str(text or "").strip()):
+        if ":" not in part:
+            continue
+        a, b = part.split(":", 1)
+        frm = 0 if a.strip() in ("0", "") else amount(a)
+        step = amount(b)
+        if frm is None or step is None:
+            continue
+        out.append((frm, step))
+    return sorted(out)
+
+
+def tiers_text(tiers):
+    return ",".join(f"{f}:{s}" for f, s in tiers)
+
+
+HEADER_WORDS = {"name", "player", "players", "player name"}
+
+
+def parse_players(text):
+    """Lines of  name | category | base | role | previous team   (| , or tab separated, extra fields optional).
+    Returns (rows, bad_lines). A row has name, cat, base, pos, prev and mention_id (when the name is a mention / user id)."""
+    rows, bad = [], []
+    for line in str(text or "").splitlines():
+        line = line.strip().strip("`")
+        if not line or line.startswith("#"):
+            continue
+        sep = "|" if "|" in line else ("\t" if "\t" in line else ",")
+        parts = [p.strip() for p in line.split(sep)]
+        if parts and parts[0].lower() in HEADER_WORDS:
+            continue
+        name = parts[0]
+        if not name:
+            bad.append(line)
+            continue
+        row = {"name": name, "cat": None, "base": None, "pos": None, "prev": None, "mention_id": None}
+        m = re.fullmatch(r"<@!?(\d{15,22})>|(\d{15,22})", name)
+        if m:
+            row["mention_id"] = int(m.group(1) or m.group(2))
+        for field in parts[1:]:
+            if not field:
+                continue
+            if row["base"] is None and amount(field) is not None and re.fullmatch(r"[\d.,_]+\s*[kmb]?", field.lower()):
+                row["base"] = amount(field)
+            elif row["cat"] is None and row["base"] is None:
+                row["cat"] = field
+            elif row["pos"] is None:
+                row["pos"] = field
+            elif row["prev"] is None:
+                row["prev"] = field
+        rows.append(row)
+    return rows, bad
+
+
+# ============================================================================================ storage
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS auctions(id INTEGER PRIMARY KEY,guild_id INTEGER,name TEXT,status TEXT,purse INTEGER,base INTEGER,increment INTEGER,max_squad INTEGER,current_player INTEGER,current_bid INTEGER,current_team INTEGER,created_by INTEGER,created_at REAL);
+CREATE UNIQUE INDEX IF NOT EXISTS auction_one_live ON auctions(guild_id) WHERE status IN ('setup','live','paused');
+CREATE TABLE IF NOT EXISTS auction_teams(id INTEGER PRIMARY KEY,auction_id INTEGER,guild_id INTEGER,name TEXT,name_key TEXT,captain INTEGER,purse INTEGER,spent INTEGER DEFAULT 0,UNIQUE(auction_id,name_key),UNIQUE(auction_id,captain));
+CREATE TABLE IF NOT EXISTS auction_players(id INTEGER PRIMARY KEY,auction_id INTEGER,name TEXT,name_key TEXT,category TEXT,base INTEGER,status TEXT DEFAULT 'available',team_id INTEGER,price INTEGER,seq INTEGER,UNIQUE(auction_id,name_key));
+CREATE TABLE IF NOT EXISTS auction_events(id INTEGER PRIMARY KEY,auction_id INTEGER,kind TEXT,payload TEXT,at REAL);
+CREATE TABLE IF NOT EXISTS auction_bids(id INTEGER PRIMARY KEY,auction_id INTEGER,player_id INTEGER,team_id INTEGER,amount INTEGER,user_id INTEGER,at REAL,voided INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS auction_cats(auction_id INTEGER,ckey TEXT,label TEXT,base INTEGER,max_per_squad INTEGER,PRIMARY KEY(auction_id,ckey));
+"""
+
+NEW_COLUMNS = {
+    "auctions": {"timer_seconds": "INTEGER DEFAULT 30", "deadline": "REAL", "auto_next": "INTEGER DEFAULT 1", "view_channel": "INTEGER",
+                 "view_message": "INTEGER", "next_delay": "INTEGER DEFAULT 4", "bid_timer": "INTEGER DEFAULT 15", "min_squad": "INTEGER DEFAULT 0",
+                 "unit": "INTEGER DEFAULT 1", "tiers": "TEXT DEFAULT ''", "rounds": "INTEGER DEFAULT 2", "round": "INTEGER DEFAULT 1",
+                 "rtm_default": "INTEGER DEFAULT 0", "paused_left": "REAL", "reserve": "INTEGER DEFAULT 1", "ended_at": "REAL"},
+    "auction_teams": {"rtm": "INTEGER DEFAULT 0"},
+    "auction_players": {"user_id": "INTEGER", "pos": "TEXT", "prev_team": "TEXT", "bids": "INTEGER DEFAULT 0", "retained": "INTEGER DEFAULT 0"},
+}
+
+
+def ensure_schema(db):
+    db.executescript(SCHEMA)
+    for table, cols in NEW_COLUMNS.items():
+        have = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+        for col, definition in cols.items():
+            if col not in have:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
+    db.commit()
+
+
+OPTIONS = {
+    # key: (column, minimum, maximum, description)
+    "timer": ("timer_seconds", 5, 600, "seconds a player waits for a first bid"),
+    "bidtimer": ("bid_timer", 3, 300, "seconds left after each bid (a late bid never shortens the clock)"),
+    "delay": ("next_delay", 0, 60, "pause between players"),
+    "squad": ("max_squad", 1, 60, "maximum squad size"),
+    "minsquad": ("min_squad", 0, 60, "squad size a team must be able to reach (0 = same as squad)"),
+    "increment": ("increment", 1, 10**12, "default bid step"),
+    "base": ("base", 1, 10**12, "default base price"),
+    "purse": ("purse", 1, 10**15, "starting purse of every team"),
+    "unit": ("unit", 1, 10**9, "what a bare number means: with 1000, typing 100 bids 100K"),
+    "rounds": ("rounds", 1, 10, "auction rounds; unsold players come back for each extra round"),
+    "rtm": ("rtm_default", 0, 20, "Right-to-Match cards per team"),
+    "reserve": ("reserve", 0, 1, "1 = teams must keep enough purse to fill their squad at base price"),
+    "auto": ("auto_next", 0, 1, "1 = fully automatic, 0 = staff run +auction next after every player"),
+}
+MONEY_OPTIONS = {"increment", "base", "purse"}
+
+
+def _now():
+    return time.time()
+
+
+class Engine:
+    """All auction rules. Every method is synchronous and works on the sqlite connection it is given."""
+
+    def __init__(self, db):
+        self.db = db
+        db.row_factory = sqlite3.Row
+        ensure_schema(db)
+
+    # ------------------------------------------------------------------------------------------ lookups
+    def get(self, aid):
+        return self.db.execute("SELECT * FROM auctions WHERE id=?", (aid,)).fetchone()
+
+    def live(self, gid):
+        return self.db.execute("SELECT * FROM auctions WHERE guild_id=? AND status IN ('setup','live','paused') ORDER BY id DESC LIMIT 1", (gid,)).fetchone()
+
+    def latest(self, gid):
+        return self.live(gid) or self.db.execute("SELECT * FROM auctions WHERE guild_id=? ORDER BY id DESC LIMIT 1", (gid,)).fetchone()
+
+    def teams(self, aid):
+        return self.db.execute("SELECT * FROM auction_teams WHERE auction_id=? ORDER BY name", (aid,)).fetchall()
+
+    def team_by_id(self, tid):
+        return self.db.execute("SELECT * FROM auction_teams WHERE id=?", (tid,)).fetchone()
+
+    def team_of(self, aid, uid):
+        return self.db.execute("SELECT * FROM auction_teams WHERE auction_id=? AND captain=?", (aid, uid)).fetchone()
+
+    def player_by_id(self, pid):
+        return self.db.execute("SELECT * FROM auction_players WHERE id=?", (pid,)).fetchone()
+
+    def current(self, a):
+        return self.player_by_id(a["current_player"]) if a["current_player"] else None
+
+    def find_team(self, aid, query):
+        key = norm(query)
+        rows = self.teams(aid)
+        exact = [r for r in rows if r["name_key"] == key or str(r["id"]) == key]
+        matches = exact or [r for r in rows if r["name_key"].startswith(key)] or [r for r in rows if key and key in r["name_key"]]
+        return (matches[0], None) if len(matches) == 1 else (None, "Team not found or the name is ambiguous.")
+
+    def find_player(self, aid, query, states=("available",)):
+        marks = ",".join("?" * len(states))
+        rows = self.db.execute(f"SELECT * FROM auction_players WHERE auction_id=? AND status IN ({marks}) ORDER BY seq", (aid, *states)).fetchall()
+        key = norm(query)
+        exact = [r for r in rows if norm(r["name"]) == key or str(r["id"]) == key]
+        matches = exact or [r for r in rows if norm(r["name"]).startswith(key)] or [r for r in rows if key and key in norm(r["name"])]
+        return (matches[0], None) if len(matches) == 1 else (None, "Player not found or the name is ambiguous.")
+
+    def count(self, aid, tid):
+        return self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND team_id=? AND status='sold'", (aid, tid)).fetchone()[0]
+
+    def squad(self, aid, tid):
+        return self.db.execute("SELECT * FROM auction_players WHERE auction_id=? AND team_id=? AND status='sold' ORDER BY price DESC, name", (aid, tid)).fetchall()
+
+    def remaining(self, t):
+        return t["purse"] - t["spent"]
+
+    def log(self, aid, kind, payload):
+        self.db.execute("INSERT INTO auction_events(auction_id,kind,payload,at) VALUES(?,?,?,?)", (aid, kind, payload, _now()))
+
+    def next_seq(self, aid):
+        return self.db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM auction_players WHERE auction_id=?", (aid,)).fetchone()[0]
+
+    def cat_info(self, aid, category):
+        return self.db.execute("SELECT * FROM auction_cats WHERE auction_id=? AND ckey=?", (aid, norm(category))).fetchone()
+
+    def cats(self, aid):
+        return self.db.execute("SELECT * FROM auction_cats WHERE auction_id=? ORDER BY label", (aid,)).fetchall()
+
+    # ------------------------------------------------------------------------------------------ setup
+    def create(self, gid, name, uid, purse=100_000_000, base=100_000, inc=100_000, cap=15):
+        if not name or not 2 <= cap <= 60 or min(purse, base, inc) <= 0:
+            raise ValueError("Invalid auction settings.")
+        if self.live(gid):
+            raise ValueError("There is already an active auction in this server.")
+        unit = 1000 if base >= 10_000 else 1
+        cur = self.db.execute("INSERT INTO auctions(guild_id,name,status,purse,base,increment,max_squad,created_by,created_at,unit) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                              (gid, name, "setup", purse, base, inc, cap, uid, _now(), unit))
+        self.db.commit()
+        return cur.lastrowid
+
+    def set_option(self, aid, key, raw):
+        a = self.get(aid)
+        key = key.lower()
+        if key not in OPTIONS:
+            return False, "Unknown setting. Options: " + ", ".join(OPTIONS)
+        col, lo, hi, _ = OPTIONS[key]
+        if key in MONEY_OPTIONS:
+            value = amount(raw)
+        else:
+            try:
+                value = int(str(raw).strip())
+            except ValueError:
+                value = None
+        if value is None or not lo <= value <= hi:
+            return False, f"`{key}` needs a value between {lo:,} and {hi:,}."
+        if key in ("purse", "rtm") and a["status"] != "setup":
+            return False, f"`{key}` can only be changed before the auction starts."
+        self.db.execute(f"UPDATE auctions SET {col}=? WHERE id=?", (value, aid))
+        if key == "purse":
+            self.db.execute("UPDATE auction_teams SET purse=? WHERE auction_id=?", (value, aid))
+        if key == "rtm":
+            self.db.execute("UPDATE auction_teams SET rtm=? WHERE auction_id=?", (value, aid))
+        if key in ("timer", "bidtimer") and a["current_player"] and a["deadline"] and a["status"] == "live":
+            seconds = value if key == "timer" and not a["current_team"] else None
+            if seconds:
+                self.db.execute("UPDATE auctions SET deadline=? WHERE id=?", (_now() + seconds, aid))
+        self.db.commit()
+        return True, value
+
+    def set_tiers(self, aid, text):
+        tiers = parse_tiers(text)
+        if not tiers and str(text).strip().lower() not in ("", "off", "none", "clear"):
+            return False, "Use pairs like `0:100k 5m:250k 20m:500k` (from this price up, the step is...)."
+        self.db.execute("UPDATE auctions SET tiers=? WHERE id=?", (tiers_text(tiers), aid))
+        self.db.commit()
+        return True, tiers
+
+    def add_team(self, aid, gid, name):
+        a = self.get(aid)
+        name = " ".join(name.split())
+        if not name:
+            return False, "Give the team a name."
+        try:
+            cur = self.db.execute("INSERT INTO auction_teams(auction_id,guild_id,name,name_key,captain,purse,rtm) VALUES(?,?,?,?,?,?,?)",
+                                  (aid, gid, name, norm(name), None, a["purse"], a["rtm_default"] or 0))
+            self.db.commit()
+        except sqlite3.IntegrityError:
+            return False, "That team name already exists."
+        return True, cur.lastrowid
+
+    def set_captain(self, aid, tid, uid):
+        try:
+            self.db.execute("UPDATE auction_teams SET captain=? WHERE id=?", (uid, tid))
+            self.db.commit()
+        except sqlite3.IntegrityError:
+            return False
+        return True
+
+    def remove_team(self, aid, tid):
+        if self.count(aid, tid):
+            return False, "That team already owns players."
+        self.db.execute("DELETE FROM auction_teams WHERE id=?", (tid,))
+        self.db.commit()
+        return True, None
+
+    def add_player(self, aid, name, base=None, cat=None, pos=None, prev=None, user_id=None):
+        a = self.get(aid)
+        name = " ".join(str(name).split())
+        if not name:
+            return "bad", None
+        cat = cat or "Uncategorized"
+        info = self.cat_info(aid, cat)
+        if base is None:
+            base = info["base"] if info and info["base"] else a["base"]
+        key = norm(name) + (f"#{user_id}" if user_id else "")
+        try:
+            cur = self.db.execute("INSERT INTO auction_players(auction_id,name,name_key,category,base,seq,user_id,pos,prev_team) VALUES(?,?,?,?,?,?,?,?,?)",
+                                  (aid, name, key, cat, int(base), self.next_seq(aid), user_id, pos, prev))
+            self.db.commit()
+        except sqlite3.IntegrityError:
+            return "dup", None
+        return "ok", cur.lastrowid
+
+    def import_rows(self, aid, rows):
+        added = dup = 0
+        for r in rows:
+            status, _ = self.add_player(aid, r["name"], r.get("base"), r.get("cat"), r.get("pos"), r.get("prev"), r.get("user_id"))
+            added += status == "ok"
+            dup += status == "dup"
+        return added, dup
+
+    def remove_player(self, aid, pid):
+        p = self.player_by_id(pid)
+        if not p or p["status"] not in ("available", "unsold"):
+            return False
+        self.db.execute("DELETE FROM auction_players WHERE id=?", (pid,))
+        self.db.commit()
+        return True
+
+    def set_player_base(self, aid, pid, base):
+        self.db.execute("UPDATE auction_players SET base=? WHERE id=? AND status IN ('available','unsold')", (base, pid))
+        self.db.commit()
+
+    def set_tier(self, aid, category, base):
+        """Default base price of a category; applies to the players already in it that have not been sold."""
+        self.db.execute("INSERT INTO auction_cats(auction_id,ckey,label,base,max_per_squad) VALUES(?,?,?,?,NULL) "
+                        "ON CONFLICT(auction_id,ckey) DO UPDATE SET base=excluded.base", (aid, norm(category), category, base))
+        n = self.db.execute("UPDATE auction_players SET base=? WHERE auction_id=? AND LOWER(category)=? AND status IN ('available','unsold')",
+                            (base, aid, norm(category))).rowcount
+        self.db.commit()
+        return n
+
+    def set_limit(self, aid, category, maximum):
+        self.db.execute("INSERT INTO auction_cats(auction_id,ckey,label,base,max_per_squad) VALUES(?,?,?,NULL,?) "
+                        "ON CONFLICT(auction_id,ckey) DO UPDATE SET max_per_squad=excluded.max_per_squad", (aid, norm(category), category, maximum))
+        self.db.commit()
+
+    def set_rtm(self, aid, tid, n):
+        self.db.execute("UPDATE auction_teams SET rtm=? WHERE id=?", (n, tid))
+        self.db.commit()
+
+    def shuffle(self, aid, category=None):
+        rows = self.db.execute("SELECT id,category FROM auction_players WHERE auction_id=? AND status='available' ORDER BY seq", (aid,)).fetchall()
+        if category:
+            chosen = [r for r in rows if norm(r["category"]) == norm(category)]
+            seqs = sorted(self.db.execute("SELECT seq FROM auction_players WHERE id=?", (r["id"],)).fetchone()[0] for r in chosen)
+            random.shuffle(chosen)
+            for r, s in zip(chosen, seqs):
+                self.db.execute("UPDATE auction_players SET seq=? WHERE id=?", (s, r["id"]))
+            n = len(chosen)
+        else:
+            order = [r["id"] for r in rows]
+            seqs = sorted(self.db.execute("SELECT seq FROM auction_players WHERE id=?", (i,)).fetchone()[0] for i in order)
+            random.shuffle(order)
+            for i, s in zip(order, seqs):
+                self.db.execute("UPDATE auction_players SET seq=? WHERE id=?", (s, i))
+            n = len(order)
+        self.db.commit()
+        return n
+
+    def sort_sets(self, aid, categories):
+        """Auction category by category in the order given; whatever is not named follows afterwards."""
+        wanted = [norm(c) for c in categories]
+        rows = self.db.execute("SELECT id,category,seq FROM auction_players WHERE auction_id=? AND status='available' ORDER BY seq", (aid,)).fetchall()
+
+        def rank(r):
+            k = norm(r["category"])
+            return (wanted.index(k) if k in wanted else len(wanted), r["seq"])
+        ordered = sorted(rows, key=rank)
+        for new_seq, r in enumerate(ordered, 1):
+            self.db.execute("UPDATE auction_players SET seq=? WHERE id=?", (new_seq, r["id"]))
+        self.db.commit()
+        return len(ordered)
+
+    def retain(self, aid, tid, player_name, price, cat=None):
+        a = self.get(aid)
+        if a["status"] != "setup":
+            return False, "Retentions can only be added before the auction starts."
+        t = self.team_by_id(tid)
+        p, _ = self.find_player(aid, player_name)
+        if not p:
+            status, pid = self.add_player(aid, player_name, price, cat)
+            if status != "ok":
+                return False, "Could not add that player."
+            p = self.player_by_id(pid)
+        if self.count(aid, tid) >= a["max_squad"]:
+            return False, "That squad is full."
+        if price > self.remaining(t):
+            return False, f"{t['name']} only has {money(self.remaining(t))} left."
+        self.db.execute("UPDATE auction_teams SET spent=spent+? WHERE id=?", (price, tid))
+        self.db.execute("UPDATE auction_players SET status='sold',team_id=?,price=?,retained=1 WHERE id=?", (tid, price, p["id"]))
+        self.log(aid, "retain", f"{p['id']}:{tid}:{price}")
+        self.db.commit()
+        return True, p
+
+    def readiness(self, aid):
+        """What is still missing before the auction can start. Empty list = ready."""
+        problems = []
+        teams = self.teams(aid)
+        players = self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND status='available'", (aid,)).fetchone()[0]
+        if len(teams) < 2:
+            problems.append("Add at least two teams (`+auction team create <name>` or `+auction team bulk`).")
+        for t in teams:
+            if not t["captain"]:
+                problems.append(f"**{t['name']}** has no captain (`+auction team captain {t['name']} @member`).")
+        if players < 1:
+            problems.append("Add players (`+auction player import`, `+auction player role @role` or `+auction player add`).")
+        return problems
+
+    # ------------------------------------------------------------------------------------------ bidding rules
+    def inc_for(self, a, current):
+        step = a["increment"]
+        for frm, st in parse_tiers(a["tiers"]):
+            if current >= frm:
+                step = st
+        return step
+
+    def min_bid(self, a, p=None):
+        p = p or self.current(a)
+        if not a["current_team"]:
+            return p["base"]
+        return a["current_bid"] + self.inc_for(a, a["current_bid"])
+
+    def category_room(self, a, t, p):
+        info = self.cat_info(a["id"], p["category"])
+        if not info or not info["max_per_squad"]:
+            return True
+        n = self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND team_id=? AND status='sold' AND LOWER(category)=?", (a["id"], t["id"], norm(p["category"]))).fetchone()[0]
+        return n < info["max_per_squad"]
+
+    def reserve_needed(self, a, t, exclude_pid=None):
+        """Purse a team has to keep so it can still reach its minimum squad at the cheapest base prices left."""
+        if not a["reserve"]:
+            return 0
+        goal = a["min_squad"] or a["max_squad"]
+        slots = max(0, goal - self.count(a["id"], t["id"]) - 1)
+        prices = [r[0] for r in self.db.execute("SELECT base FROM auction_players WHERE auction_id=? AND status='available' AND id IS NOT ? ORDER BY base", (a["id"], exclude_pid)).fetchall()]
+        slots = min(slots, len(prices))
+        return sum(prices[:slots])
+
+    def bid_problem(self, a, t, p, value):
+        """Why this team cannot bid `value` on this player (None = fine)."""
+        if self.count(a["id"], t["id"]) >= a["max_squad"]:
+            return "Your squad is full."
+        if not self.category_room(a, t, p):
+            return f"Your squad already has the maximum number of **{p['category']}** players."
+        left = self.remaining(t)
+        if value > left:
+            return f"Only {money(left)} left in your purse."
+        keep = self.reserve_needed(a, t, p["id"])
+        if left - value < keep:
+            return f"That bid leaves too little purse to fill the rest of your squad (you must keep {money(keep)} at base prices)."
+        return None
+
+    def can_open(self, a, t, p):
+        return self.bid_problem(a, t, p, p["base"]) is None
+
+    def eligible_teams(self, a, p):
+        return [t for t in self.teams(a["id"]) if self.can_open(a, t, p)]
+
+    def max_bid(self, a, t, p):
+        """Highest amount this team can bid on the player right now."""
+        keep = self.reserve_needed(a, t, p["id"])
+        return max(0, self.remaining(t) - keep)
+
+    def place_bid(self, gid, uid, raw=None):
+        """One bid from a captain. Returns (ok, message, auction_id)."""
+        a = self.live(gid)
+        if not a or a["status"] != "live" or not a["current_player"]:
+            return False, "No player is up for bidding right now.", None
+        if not a["deadline"] or a["deadline"] < _now():
+            return False, "Bidding on this player has just closed.", a["id"]
+        t = self.team_of(a["id"], uid)
+        if not t:
+            return False, "Only team captains can bid.", a["id"]
+        p = self.current(a)
+        minimum = self.min_bid(a, p)
+        value, error = parse_bid(raw, a["unit"] or 1, minimum, self.remaining(t))
+        if error:
+            return False, error, a["id"]
+        if value < minimum:
+            return False, f"Bid must be at least {money(minimum)}.", a["id"]
+        if a["current_team"] == t["id"]:
+            return False, "Your team already has the highest bid.", a["id"]
+        problem = self.bid_problem(a, t, p, value)
+        if problem:
+            return False, problem, a["id"]
+        remaining_time = a["deadline"] - _now()
+        deadline = _now() + max(remaining_time, a["bid_timer"] or 15)
+        self.db.execute("UPDATE auctions SET current_bid=?,current_team=?,deadline=? WHERE id=?", (value, t["id"], deadline, a["id"]))
+        self.db.execute("INSERT INTO auction_bids(auction_id,player_id,team_id,amount,user_id,at) VALUES(?,?,?,?,?,?)", (a["id"], p["id"], t["id"], value, uid, _now()))
+        self.db.execute("UPDATE auction_players SET bids=bids+1 WHERE id=?", (p["id"],))
+        self.log(a["id"], "bid", f"{p['id']}:{t['id']}:{value}")
+        self.db.commit()
+        return True, f"**{t['name']}** bids **{money(value)}** for **{p['name']}**.", a["id"]
+
+    def bids_for(self, aid, pid, limit=5):
+        return self.db.execute("SELECT b.*,t.name team FROM auction_bids b JOIN auction_teams t ON t.id=b.team_id WHERE b.auction_id=? AND b.player_id=? AND b.voided=0 ORDER BY b.id DESC LIMIT ?", (aid, pid, limit)).fetchall()
+
+    def undo_bid(self, aid):
+        a = self.get(aid)
+        if not a["current_player"]:
+            return False, "No player is on the block."
+        last = self.db.execute("SELECT * FROM auction_bids WHERE auction_id=? AND player_id=? AND voided=0 ORDER BY id DESC LIMIT 1", (aid, a["current_player"])).fetchone()
+        if not last:
+            return False, "There is no bid to undo."
+        self.db.execute("UPDATE auction_bids SET voided=1 WHERE id=?", (last["id"],))
+        self.db.execute("UPDATE auction_players SET bids=MAX(0,bids-1) WHERE id=?", (a["current_player"],))
+        prev = self.db.execute("SELECT * FROM auction_bids WHERE auction_id=? AND player_id=? AND voided=0 ORDER BY id DESC LIMIT 1", (aid, a["current_player"])).fetchone()
+        p = self.current(a)
+        bid, team = (prev["amount"], prev["team_id"]) if prev else (p["base"], None)
+        self.db.execute("UPDATE auctions SET current_bid=?,current_team=?,deadline=? WHERE id=?", (bid, team, _now() + (a["bid_timer"] or 15), aid))
+        self.db.commit()
+        return True, f"Removed the last bid ({money(last['amount'])})."
+
+    # ------------------------------------------------------------------------------------------ the flow of a lot
+    def start_lot(self, aid, pid):
+        a = self.get(aid)
+        p = self.player_by_id(pid)
+        if not a or not p or a["status"] != "live" or a["current_player"]:
+            return False
+        self.db.execute("UPDATE auction_players SET status='bidding' WHERE id=?", (pid,))
+        self.db.execute("UPDATE auctions SET current_player=?,current_bid=?,current_team=NULL,deadline=?,view_message=NULL WHERE id=?",
+                        (pid, p["base"], _now() + a["timer_seconds"], aid))
+        self.db.commit()
+        return True
+
+    def pick_next(self, aid):
+        """Next player somebody can actually afford. Players nobody can take are marked unsold on the spot."""
+        a = self.get(aid)
+        skipped = []
+        while True:
+            p = self.db.execute("SELECT * FROM auction_players WHERE auction_id=? AND status='available' ORDER BY seq LIMIT 1", (aid,)).fetchone()
+            if not p:
+                return None, skipped
+            if self.eligible_teams(a, p):
+                return p, skipped
+            self.db.execute("UPDATE auction_players SET status='unsold' WHERE id=?", (p["id"],))
+            self.log(aid, "unsold", f"{p['id']}:auto")
+            self.db.commit()
+            skipped.append(p)
+
+    def lot_number(self, aid, p):
+        total = self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=?", (aid,)).fetchone()[0]
+        done = self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND status IN ('sold','unsold') AND retained=0", (aid,)).fetchone()[0]
+        return done + 1, total
+
+    def upcoming(self, aid, limit=6):
+        return self.db.execute("SELECT * FROM auction_players WHERE auction_id=? AND status='available' ORDER BY seq LIMIT ?", (aid, limit)).fetchall()
+
+    def rtm_candidate(self, a, p, winner_tid, price):
+        """The team that could Right-to-Match this sale, if any."""
+        prev = norm(p["prev_team"])
+        if not prev or not a["current_team"]:
+            return None
+        t = next((x for x in self.teams(a["id"]) if x["name_key"] == prev), None)
+        if not t or t["id"] == winner_tid or (t["rtm"] or 0) <= 0 or not t["captain"]:
+            return None
+        if self.bid_problem(a, t, p, price):
+            return None
+        return t
+
+    def sell(self, aid, tid, price, rtm=False):
+        a = self.get(aid)
+        if not a or not a["current_player"]:
+            return None
+        p = self.current(a)
+        t = self.team_by_id(tid)
+        if not t or self.count(aid, tid) >= a["max_squad"] or price > self.remaining(t):
+            return None
+        self.db.execute("UPDATE auction_teams SET spent=spent+?,rtm=rtm-? WHERE id=?", (price, 1 if rtm else 0, tid))
+        self.db.execute("UPDATE auction_players SET status='sold',team_id=?,price=? WHERE id=?", (tid, price, p["id"]))
+        self.db.execute("UPDATE auctions SET current_player=NULL,current_bid=0,current_team=NULL,deadline=NULL WHERE id=?", (aid,))
+        self.log(aid, "sold", f"{p['id']}:{tid}:{price}:{1 if rtm else 0}")
+        self.db.commit()
+        return self.player_by_id(p["id"])
+
+    def mark_unsold(self, aid):
+        a = self.get(aid)
+        if not a or not a["current_player"]:
+            return None
+        pid = a["current_player"]
+        self.db.execute("UPDATE auction_players SET status='unsold' WHERE id=?", (pid,))
+        self.db.execute("UPDATE auction_bids SET voided=1 WHERE auction_id=? AND player_id=?", (aid, pid))
+        self.db.execute("UPDATE auctions SET current_player=NULL,current_bid=0,current_team=NULL,deadline=NULL WHERE id=?", (aid,))
+        self.log(aid, "unsold", f"{pid}")
+        self.db.commit()
+        return self.player_by_id(pid)
+
+    def skip_lot(self, aid):
+        """Send the player on the block to the back of the queue, bids cleared."""
+        a = self.get(aid)
+        if not a or not a["current_player"]:
+            return None
+        pid = a["current_player"]
+        self.db.execute("UPDATE auction_players SET status='available',seq=? WHERE id=?", (self.next_seq(aid), pid))
+        self.db.execute("UPDATE auction_bids SET voided=1 WHERE auction_id=? AND player_id=?", (aid, pid))
+        self.db.execute("UPDATE auctions SET current_player=NULL,current_bid=0,current_team=NULL,deadline=NULL WHERE id=?", (aid,))
+        self.db.commit()
+        return self.player_by_id(pid)
+
+    def reauction(self, aid):
+        n = self.db.execute("UPDATE auction_players SET status='available' WHERE auction_id=? AND status='unsold'", (aid,)).rowcount
+        self.db.commit()
+        return n
+
+    def unsold_count(self, aid):
+        return self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND status='unsold'", (aid,)).fetchone()[0]
+
+    def next_round(self, aid):
+        a = self.get(aid)
+        n = self.reauction(aid)
+        if n:
+            self.db.execute("UPDATE auctions SET round=round+1 WHERE id=?", (aid,))
+            self.db.commit()
+        return n
+
+    def all_full(self, a):
+        teams = self.teams(a["id"])
+        return bool(teams) and all(self.count(a["id"], t["id"]) >= a["max_squad"] for t in teams)
+
+    def finish(self, aid):
+        a = self.get(aid)
+        if a["current_player"]:
+            self.skip_lot(aid)
+        self.db.execute("UPDATE auctions SET status='ended',ended_at=?,deadline=NULL WHERE id=?", (_now(), aid))
+        self.db.commit()
+
+    def pause(self, aid):
+        a = self.get(aid)
+        left = max(1, (a["deadline"] or _now()) - _now()) if a["current_player"] else None
+        self.db.execute("UPDATE auctions SET status='paused',paused_left=?,deadline=NULL WHERE id=?", (left, aid))
+        self.db.commit()
+
+    def resume(self, aid):
+        a = self.get(aid)
+        deadline = _now() + (a["paused_left"] or a["timer_seconds"]) if a["current_player"] else None
+        self.db.execute("UPDATE auctions SET status='live',deadline=?,paused_left=NULL WHERE id=?", (deadline, aid))
+        self.db.commit()
+
+    def undo_sale(self, aid):
+        """Reverse the latest sale. The player goes to the front of the queue so bidding can start over."""
+        a = self.get(aid)
+        ev = self.db.execute("SELECT * FROM auction_events WHERE auction_id=? AND kind='sold' ORDER BY id DESC LIMIT 1", (aid,)).fetchone()
+        if not ev:
+            return False, "There is no sale to undo."
+        try:
+            parts = ev["payload"].split(":")
+            pid, tid, price = int(parts[0]), int(parts[1]), int(parts[2])
+            rtm = len(parts) > 3 and parts[3] == "1"
+        except ValueError:
+            return False, "Could not safely undo that sale."
+        p = self.player_by_id(pid)
+        if not p or p["status"] != "sold":
+            return False, "That player is no longer sold."
+        low = self.db.execute("SELECT COALESCE(MIN(seq),1) FROM auction_players WHERE auction_id=?", (aid,)).fetchone()[0]
+        if a["current_player"]:
+            self.skip_lot(aid)
+            self.db.execute("UPDATE auction_players SET seq=? WHERE id=?", (low - 2, a["current_player"]))
+        self.db.execute("UPDATE auction_teams SET spent=MAX(0,spent-?),rtm=rtm+? WHERE id=?", (price, 1 if rtm else 0, tid))
+        self.db.execute("UPDATE auction_players SET status='available',team_id=NULL,price=NULL,seq=? WHERE id=?", (low - 3, pid))
+        self.db.execute("UPDATE auction_bids SET voided=1 WHERE auction_id=? AND player_id=?", (aid, pid))
+        self.db.execute("UPDATE auction_players SET bids=0 WHERE id=?", (pid,))
+        self.db.execute("DELETE FROM auction_events WHERE id=?", (ev["id"],))
+        self.db.commit()
+        return True, p
+
+    # ------------------------------------------------------------------------------------------ results
+    def summary(self, aid):
+        a = self.get(aid)
+        teams = []
+        for t in self.teams(aid):
+            squad = self.squad(aid, t["id"])
+            teams.append({"team": t, "name": t["name"], "captain": t["captain"], "spent": t["spent"], "remaining": self.remaining(t),
+                          "purse": t["purse"], "count": len(squad), "players": squad, "rtm": t["rtm"] or 0})
+        sold = self.db.execute("SELECT p.*,t.name team FROM auction_players p JOIN auction_teams t ON t.id=p.team_id WHERE p.auction_id=? AND p.status='sold' AND p.retained=0 ORDER BY p.price DESC, p.name", (aid,)).fetchall()
+        retained = self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND retained=1", (aid,)).fetchone()[0]
+        unsold = self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND status='unsold'", (aid,)).fetchone()[0]
+        left = self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND status IN ('available','bidding')", (aid,)).fetchone()[0]
+        total = sum(r["price"] for r in sold)
+        war = self.db.execute("SELECT p.name,p.bids,t.name team FROM auction_players p LEFT JOIN auction_teams t ON t.id=p.team_id WHERE p.auction_id=? ORDER BY p.bids DESC LIMIT 1", (aid,)).fetchone()
+        over = max((r for r in sold if r["base"]), key=lambda r: r["price"] / r["base"], default=None)
+        return {"auction": a, "teams": sorted(teams, key=lambda x: -x["spent"]), "top": list(sold[:5]), "sold": len(sold), "retained": retained,
+                "unsold": unsold, "left": left, "total": total, "avg": (total // len(sold)) if sold else 0,
+                "war": dict(war) if war and war["bids"] else None, "multiple": dict(over) if over else None}
+
+    def export_csv(self, aid):
+        out = io.StringIO()
+        w = csv.writer(out)
+        w.writerow(["player", "category", "role", "base", "status", "team", "price", "bids", "retained"])
+        for r in self.db.execute("SELECT p.*,t.name team FROM auction_players p LEFT JOIN auction_teams t ON t.id=p.team_id WHERE p.auction_id=? ORDER BY p.seq", (aid,)):
+            w.writerow([r["name"], r["category"], r["pos"] or "", r["base"], r["status"], r["team"] or "", r["price"] or "", r["bids"], r["retained"]])
+        out.write("\n")
+        w.writerow(["bid_log: time", "player", "team", "amount", "voided"])
+        for r in self.db.execute("SELECT b.*,p.name pname,t.name tname FROM auction_bids b JOIN auction_players p ON p.id=b.player_id JOIN auction_teams t ON t.id=b.team_id WHERE b.auction_id=? ORDER BY b.id", (aid,)):
+            w.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(r["at"])), r["pname"], r["tname"], r["amount"], r["voided"]])
+        return out.getvalue()
