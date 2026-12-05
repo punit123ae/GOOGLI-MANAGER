@@ -1063,9 +1063,10 @@ class TeamCommandsB:
         ))
         try:   # players who used to play for this team still count towards its totals
             historical = self.db.execute(
-                "SELECT DISTINCT user_id FROM player_team_transfers "
-                "WHERE guild_id=? AND (old_team_id=? OR new_team_id=?)",
-                (int(guild.id), int(team["id"]), int(team["id"])),
+                "SELECT DISTINCT user_id FROM player_team_transfers t "
+                "WHERE guild_id=? AND new_team_id=? AND id=(SELECT MAX(id) FROM player_team_transfers "
+                "WHERE guild_id=t.guild_id AND user_id=t.user_id)",
+                (int(guild.id), int(team["id"])),
             ).fetchall()
             total_ids = list(dict.fromkeys(member_ids + [int(row[0]) for row in historical]))
         except sqlite3.Error:
@@ -1430,20 +1431,8 @@ class TeamCommandsB:
         transfers = self._team_transfer_history(guild_id, user_id)
         if not transfers:
             return str(saved_team) if saved_team else None
-        match_at = self._team_match_time(source_message_id, imported_at)
-        team_name = str(transfers[0]["old_team_name"])
-        for transfer in transfers:
-            try:
-                transferred_at = datetime.fromisoformat(
-                    str(transfer["transferred_at"]).replace("Z", "+00:00")
-                ).timestamp()
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if match_at >= transferred_at:
-                team_name = str(transfer["new_team_name"])
-            else:
-                break
-        return team_name
+        # A stolen player's whole record belongs to the team they play for now, not to the team they left.
+        return str(transfers[-1]["new_team_name"])
 
     def _team_stat_rows(self, guild_id, team):
         """Main-tournament batting/bowling rows assigned to the team at match time."""
@@ -1608,9 +1597,10 @@ class TeamCommandsB:
         # Include players who used to represent this team, even after a steal.
         try:
             historical = self.db.execute(
-                "SELECT DISTINCT user_id FROM player_team_transfers "
-                "WHERE guild_id=? AND (old_team_id=? OR new_team_id=?)",
-                (int(ctx.guild.id), int(team["id"]), int(team["id"])),
+                "SELECT DISTINCT user_id FROM player_team_transfers t "
+                "WHERE guild_id=? AND new_team_id=? AND id=(SELECT MAX(id) FROM player_team_transfers "
+                "WHERE guild_id=t.guild_id AND user_id=t.user_id)",
+                (int(ctx.guild.id), int(team["id"])),
             ).fetchall()
             member_ids = list(dict.fromkeys(member_ids + [int(row[0]) for row in historical]))
         except sqlite3.Error:

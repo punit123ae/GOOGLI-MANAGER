@@ -11,7 +11,7 @@ teams. The background is split in the two teams' Discord role colours (the logo 
 is used for a team that has no role colour).
 
 Numbers use the same rules as +teaminfo: the whole team history, with every match
-counted for the team a player was on when it was played (transfers respected).
+counted for the team a player is on now (a stolen player counts only for the new team).
 """
 
 import asyncio
@@ -309,15 +309,7 @@ class CompareTeams(commands.Cog):
             if not history:
                 name = str(saved) if saved else None
             else:
-                match_at = core._team_match_time(mid, imported_at)
-                name = history[0][0]
-                for _old, new, when in history:
-                    if when is None:
-                        continue
-                    if match_at >= when:
-                        name = new
-                    else:
-                        break
+                name = history[-1][1]   # a stolen player's whole record counts for their current team only
             return name or current.get(uid)
 
         stats, fielding = {}, {}
@@ -460,9 +452,10 @@ class CompareTeams(commands.Cog):
         ))
         try:   # players who used to play for this team still count towards its totals
             historical = core.db.execute(
-                "SELECT DISTINCT user_id FROM player_team_transfers "
-                "WHERE guild_id=? AND (old_team_id=? OR new_team_id=?)",
-                (int(guild.id), int(team["id"]), int(team["id"])),
+                "SELECT DISTINCT user_id FROM player_team_transfers t "
+                "WHERE guild_id=? AND new_team_id=? AND id=(SELECT MAX(id) FROM player_team_transfers "
+                "WHERE guild_id=t.guild_id AND user_id=t.user_id)",
+                (int(guild.id), int(team["id"])),
             ).fetchall()
             total_ids = list(dict.fromkeys(ordered + [int(row[0]) for row in historical]))
         except sqlite3.Error:
@@ -658,9 +651,10 @@ class CompareTeams(commands.Cog):
             + [int(row["user_id"]) for row in player_rows]
         try:
             ids += [int(row[0]) for row in core.db.execute(
-                "SELECT DISTINCT user_id FROM player_team_transfers "
-                "WHERE guild_id=? AND (old_team_id=? OR new_team_id=?)",
-                (int(guild.id), int(team["id"]), int(team["id"])),
+                "SELECT DISTINCT user_id FROM player_team_transfers t "
+                "WHERE guild_id=? AND new_team_id=? AND id=(SELECT MAX(id) FROM player_team_transfers "
+                "WHERE guild_id=t.guild_id AND user_id=t.user_id)",
+                (int(guild.id), int(team["id"])),
             ).fetchall()]
         except sqlite3.Error:
             pass
