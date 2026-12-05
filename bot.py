@@ -100,6 +100,7 @@ class GoogIManagerBot(commands.Bot):
             "cogs.predictions",
             "cogs.draws",
             "cogs.custom_image_commands",
+            "cogs.custom_embeds",
             "cogs.mvp",
             "cogs.results",
             "cogs.matchnumbers",
