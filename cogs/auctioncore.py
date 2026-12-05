@@ -299,6 +299,8 @@ class Engine:
         if key in ("purse", "rtm") and a["status"] != "setup":
             return False, f"`{key}` can only be changed before the auction starts."
         self.db.execute(f"UPDATE auctions SET {col}=? WHERE id=?", (value, aid))
+        if key == "base":
+            self.db.execute("UPDATE auction_players SET base=? WHERE auction_id=? AND status IN ('available','unsold')", (value, aid))
         if key == "purse":
             self.db.execute("UPDATE auction_teams SET purse=? WHERE auction_id=?", (value, aid))
         if key == "rtm":
@@ -309,14 +311,6 @@ class Engine:
                 self.db.execute("UPDATE auctions SET deadline=? WHERE id=?", (_now() + seconds, aid))
         self.db.commit()
         return True, value
-
-    def set_tiers(self, aid, text):
-        tiers = parse_tiers(text)
-        if not tiers and str(text).strip().lower() not in ("", "off", "none", "clear"):
-            return False, "Use pairs like `0:100k 5m:250k 20m:500k` (from this price up, the step is...)."
-        self.db.execute("UPDATE auctions SET tiers=? WHERE id=?", (tiers_text(tiers), aid))
-        self.db.commit()
-        return True, tiers
 
     def add_team(self, aid, gid, name):
         a = self.get(aid)
@@ -346,31 +340,24 @@ class Engine:
         self.db.commit()
         return True, None
 
-    def add_player(self, aid, name, base=None, cat=None, pos=None, prev=None, user_id=None):
+    def add_player(self, aid, name, user_id=None, prev=None):
+        """Add one player to the queue. Every player has the auction's base price."""
         a = self.get(aid)
         name = " ".join(str(name).split())
         if not name:
             return "bad", None
-        cat = cat or "Uncategorized"
-        info = self.cat_info(aid, cat)
-        if base is None:
-            base = info["base"] if info and info["base"] else a["base"]
         key = norm(name) + (f"#{user_id}" if user_id else "")
         try:
-            cur = self.db.execute("INSERT INTO auction_players(auction_id,name,name_key,category,base,seq,user_id,pos,prev_team) VALUES(?,?,?,?,?,?,?,?,?)",
-                                  (aid, name, key, cat, int(base), self.next_seq(aid), user_id, pos, prev))
+            cur = self.db.execute("INSERT INTO auction_players(auction_id,name,name_key,category,base,seq,user_id,prev_team) VALUES(?,?,?,?,?,?,?,?)",
+                                  (aid, name, key, "Player", a["base"], self.next_seq(aid), user_id, prev))
             self.db.commit()
         except sqlite3.IntegrityError:
             return "dup", None
         return "ok", cur.lastrowid
 
-    def import_rows(self, aid, rows):
-        added = dup = 0
-        for r in rows:
-            status, _ = self.add_player(aid, r["name"], r.get("base"), r.get("cat"), r.get("pos"), r.get("prev"), r.get("user_id"))
-            added += status == "ok"
-            dup += status == "dup"
-        return added, dup
+    def set_prev_team(self, aid, pid, team_name):
+        self.db.execute("UPDATE auction_players SET prev_team=? WHERE id=? AND auction_id=?", (team_name, pid, aid))
+        self.db.commit()
 
     def set_display(self, aid, mode):
         if mode not in ("image", "embed"):
@@ -400,69 +387,27 @@ class Engine:
         self.db.commit()
         return True
 
-    def set_player_base(self, aid, pid, base):
-        self.db.execute("UPDATE auction_players SET base=? WHERE id=? AND status IN ('available','unsold')", (base, pid))
-        self.db.commit()
-
-    def set_tier(self, aid, category, base):
-        """Default base price of a category; applies to the players already in it that have not been sold."""
-        self.db.execute("INSERT INTO auction_cats(auction_id,ckey,label,base,max_per_squad) VALUES(?,?,?,?,NULL) "
-                        "ON CONFLICT(auction_id,ckey) DO UPDATE SET base=excluded.base", (aid, norm(category), category, base))
-        n = self.db.execute("UPDATE auction_players SET base=? WHERE auction_id=? AND LOWER(category)=? AND status IN ('available','unsold')",
-                            (base, aid, norm(category))).rowcount
-        self.db.commit()
-        return n
-
-    def set_limit(self, aid, category, maximum):
-        self.db.execute("INSERT INTO auction_cats(auction_id,ckey,label,base,max_per_squad) VALUES(?,?,?,NULL,?) "
-                        "ON CONFLICT(auction_id,ckey) DO UPDATE SET max_per_squad=excluded.max_per_squad", (aid, norm(category), category, maximum))
-        self.db.commit()
-
     def set_rtm(self, aid, tid, n):
         self.db.execute("UPDATE auction_teams SET rtm=? WHERE id=?", (n, tid))
         self.db.commit()
 
-    def shuffle(self, aid, category=None):
-        rows = self.db.execute("SELECT id,category FROM auction_players WHERE auction_id=? AND status='available' ORDER BY seq", (aid,)).fetchall()
-        if category:
-            chosen = [r for r in rows if norm(r["category"]) == norm(category)]
-            seqs = sorted(self.db.execute("SELECT seq FROM auction_players WHERE id=?", (r["id"],)).fetchone()[0] for r in chosen)
-            random.shuffle(chosen)
-            for r, s in zip(chosen, seqs):
-                self.db.execute("UPDATE auction_players SET seq=? WHERE id=?", (s, r["id"]))
-            n = len(chosen)
-        else:
-            order = [r["id"] for r in rows]
-            seqs = sorted(self.db.execute("SELECT seq FROM auction_players WHERE id=?", (i,)).fetchone()[0] for i in order)
-            random.shuffle(order)
-            for i, s in zip(order, seqs):
-                self.db.execute("UPDATE auction_players SET seq=? WHERE id=?", (s, i))
-            n = len(order)
+    def shuffle(self, aid):
+        order = [r["id"] for r in self.queue(aid)]
+        seqs = sorted(self.db.execute("SELECT seq FROM auction_players WHERE id=?", (i,)).fetchone()[0] for i in order)
+        random.shuffle(order)
+        for i, sq in zip(order, seqs):
+            self.db.execute("UPDATE auction_players SET seq=? WHERE id=?", (sq, i))
         self.db.commit()
-        return n
+        return len(order)
 
-    def sort_sets(self, aid, categories):
-        """Auction category by category in the order given; whatever is not named follows afterwards."""
-        wanted = [norm(c) for c in categories]
-        rows = self.db.execute("SELECT id,category,seq FROM auction_players WHERE auction_id=? AND status='available' ORDER BY seq", (aid,)).fetchall()
-
-        def rank(r):
-            k = norm(r["category"])
-            return (wanted.index(k) if k in wanted else len(wanted), r["seq"])
-        ordered = sorted(rows, key=rank)
-        for new_seq, r in enumerate(ordered, 1):
-            self.db.execute("UPDATE auction_players SET seq=? WHERE id=?", (new_seq, r["id"]))
-        self.db.commit()
-        return len(ordered)
-
-    def retain(self, aid, tid, player_name, price, cat=None):
+    def retain(self, aid, tid, player_name, price):
         a = self.get(aid)
         if a["status"] != "setup":
             return False, "Retentions can only be added before the auction starts."
         t = self.team_by_id(tid)
         p, _ = self.find_player(aid, player_name)
         if not p:
-            status, pid = self.add_player(aid, player_name, price, cat)
+            status, pid = self.add_player(aid, player_name)
             if status != "ok":
                 return False, "Could not add that player."
             p = self.player_by_id(pid)
@@ -492,11 +437,7 @@ class Engine:
 
     # ------------------------------------------------------------------------------------------ bidding rules
     def inc_for(self, a, current):
-        step = a["increment"]
-        for frm, st in parse_tiers(a["tiers"]):
-            if current >= frm:
-                step = st
-        return step
+        return a["increment"]
 
     def min_bid(self, a, p=None):
         p = p or self.current(a)

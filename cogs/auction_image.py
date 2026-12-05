@@ -77,7 +77,8 @@ def render_lot(data):
     size = _fit(d, name, 400, 76, 26, "head")
     _title(d, (490, 280), _clip(d, name, 410, size, "head"), size, WHITE, "lm", "head")
     x = 490
-    x += _pill(d, x, 330, data["category"].upper(), 20, fill=_mix(color, _INK, 0.8), fg=color, outline=_mix(color, _INK, 0.35), pad=18, h=42) + 12
+    if data.get("category"):
+        x += _pill(d, x, 330, data["category"].upper(), 20, fill=_mix(color, _INK, 0.8), fg=color, outline=_mix(color, _INK, 0.35), pad=18, h=42) + 12
     if data.get("pos"):
         _pill(d, x, 330, str(data["pos"]).upper(), 20, fill=_mix(BLUE, _INK, 0.85), fg=BLUE, outline=_mix(BLUE, _INK, 0.4), pad=18, h=42)
     _text(d, (490, 430), "BASE PRICE", 18, MUTED, "lm")
@@ -120,7 +121,8 @@ def render_result(data):
     _avatar(c, data.get("avatar"), 420, 330, 130, data["name"], color)
     size = _fit(d, data["name"], 640, 58, 26, "head")
     _title(d, (420, 530), _clip(d, data["name"], 660, size, "head"), size, WHITE, "mm", "head")
-    _pill(d, 420 - int((d.textlength(data["category"].upper(), font=font(20, "bold")) + 36) / 2), 585, data["category"].upper(), 20, fill=_mix(color, _INK, 0.8), fg=color, outline=_mix(color, _INK, 0.35), pad=18, h=42)
+    if data.get("category"):
+        _pill(d, 420 - int((d.textlength(data["category"].upper(), font=font(20, "bold")) + 36) / 2), 585, data["category"].upper(), 20, fill=_mix(color, _INK, 0.8), fg=color, outline=_mix(color, _INK, 0.35), pad=18, h=42)
     _text(d, (420, 700), f"Base price {short(data['base'])}", 22, MUTED, "mm")
     if data.get("bids"):
         _text(d, (420, 740), f"{data['bids']} bids", 20, DIM, "mm")
@@ -164,8 +166,9 @@ def render_squad(data):
         d.ellipse((x, y - 16, x + 32, y + 16), fill=_mix(color, _INK, 0.7), outline=color, width=2)
         _text(d, (x + 16, y), (p["name"].strip(". _") or "?")[:1].upper(), 17, color, "mm", "head")
         _text(d, (x + 46, y - 8), _clip(d, p["name"], colw - 180, 22), 22, WHITE, "lm")
-        tag = p["category"] + ("  •  retained" if p.get("retained") else "")
-        _text(d, (x + 46, y + 14), _clip(d, tag, colw - 180, 15), 15, MUTED, "lm")
+        tag = " • ".join(t for t in (p.get("category"), "retained" if p.get("retained") else "") if t)
+        if tag:
+            _text(d, (x + 46, y + 14), _clip(d, tag, colw - 180, 15), 15, MUTED, "lm")
         _text(d, (x + colw - 6, y), short(p["price"]), 24, GOLD, "rm", "head")
     if len(players) > len(shown):
         _text(d, (82, 818), f"+ {len(players) - len(shown)} more", 18, MUTED, "lm")
@@ -177,8 +180,10 @@ def render_squad(data):
     _stat(d, 1325, 304, 195, "RTM cards", str(data.get("rtm", 0)), VIOLET, 32)
     _bar(d, 1110, 1520, 438, 14, data["remaining"] / max(1, data["purse"]), UP)
     _text(d, (1110, 480), f"of {short(data['purse'])} total purse", 16, MUTED, "lm")
-    _text(d, (1110, 540), "BY CATEGORY", 18, VIOLET, "lm")
-    for i, (label, n) in enumerate(list((data.get("categories") or {}).items())[:7]):
+    cats = data.get("categories") or {}
+    if cats:
+        _text(d, (1110, 540), "BY CATEGORY", 18, VIOLET, "lm")
+    for i, (label, n) in enumerate(list(cats.items())[:7]):
         y = 586 + i * 36
         _text(d, (1112, y), _clip(d, label, 280, 20), 20, WHITE, "lm")
         _text(d, (1520, y), str(n), 22, GOLD, "rm", "head")
