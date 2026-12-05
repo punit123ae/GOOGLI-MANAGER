@@ -290,14 +290,40 @@ async def on_interaction(interaction):
 
 
 @bot.event
-async def on_ready():
-    print(f"Logged in as {bot.user} (ID: {bot.user.id})")
-    # Show the combined member count across every server the bot is in.
+async def update_member_count_presence():
+    # Sum member counts across all servers the bot is in.
+    # This is a server-member total, so a person in multiple servers is counted once per server.
     total_users = sum(guild.member_count or len(guild.members) for guild in bot.guilds)
     await bot.change_presence(
-        activity=discord.Game(name=f"Stats of {total_users} users")
+        activity=discord.CustomActivity(name=f"Analysing stats of {total_users} users")
     )
     print(f"Presence updated: Analysing stats of {total_users} users", flush=True)
+
+
+@bot.event
+async def on_member_join(member):
+    await update_member_count_presence()
+
+
+@bot.event
+async def on_member_remove(member):
+    await update_member_count_presence()
+
+
+@bot.event
+async def on_guild_join(guild):
+    await update_member_count_presence()
+
+
+@bot.event
+async def on_guild_remove(guild):
+    await update_member_count_presence()
+
+
+@bot.event
+async def on_ready():
+    print(f"Logged in as {bot.user} (ID: {bot.user.id})")
+    await update_member_count_presence()
     if not getattr(bot, "_gc_tuned", False):
         # Everything loaded so far lives for the whole run: park it so garbage collections skip it
         # (less CPU), and collect the young generation less often.
