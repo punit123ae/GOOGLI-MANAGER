@@ -153,6 +153,8 @@ CREATE TABLE IF NOT EXISTS auction_teams(id INTEGER PRIMARY KEY,auction_id INTEG
 CREATE TABLE IF NOT EXISTS auction_players(id INTEGER PRIMARY KEY,auction_id INTEGER,name TEXT,name_key TEXT,category TEXT,base INTEGER,status TEXT DEFAULT 'available',team_id INTEGER,price INTEGER,seq INTEGER,UNIQUE(auction_id,name_key));
 CREATE TABLE IF NOT EXISTS auction_events(id INTEGER PRIMARY KEY,auction_id INTEGER,kind TEXT,payload TEXT,at REAL);
 CREATE TABLE IF NOT EXISTS auction_bids(id INTEGER PRIMARY KEY,auction_id INTEGER,player_id INTEGER,team_id INTEGER,amount INTEGER,user_id INTEGER,at REAL,voided INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS auction_logch(auction_id INTEGER,kind TEXT,channel_id INTEGER,PRIMARY KEY(auction_id,kind));
+CREATE TABLE IF NOT EXISTS auction_logmsg(auction_id INTEGER,kind TEXT,key TEXT,channel_id INTEGER,message_id INTEGER,PRIMARY KEY(auction_id,kind,key));
 CREATE TABLE IF NOT EXISTS auction_cats(auction_id INTEGER,ckey TEXT,label TEXT,base INTEGER,max_per_squad INTEGER,PRIMARY KEY(auction_id,ckey));
 """
 
@@ -358,6 +360,49 @@ class Engine:
     def set_prev_team(self, aid, pid, team_name):
         self.db.execute("UPDATE auction_players SET prev_team=? WHERE id=? AND auction_id=?", (team_name, pid, aid))
         self.db.commit()
+
+    # ------------------------------------------------------------------------------------------ live log boards
+    LOG_KINDS = ("sold", "unsold", "purse", "squad", "queue", "bids")
+
+    def set_log_channel(self, aid, kind, channel_id):
+        if channel_id:
+            self.db.execute("INSERT INTO auction_logch(auction_id,kind,channel_id) VALUES(?,?,?) ON CONFLICT(auction_id,kind) DO UPDATE SET channel_id=excluded.channel_id", (aid, kind, channel_id))
+        else:
+            self.db.execute("DELETE FROM auction_logch WHERE auction_id=? AND kind=?", (aid, kind))
+            self.db.execute("DELETE FROM auction_logmsg WHERE auction_id=? AND kind=?", (aid, kind))
+        self.db.commit()
+
+    def log_channels(self, aid):
+        return {r["kind"]: r["channel_id"] for r in self.db.execute("SELECT kind,channel_id FROM auction_logch WHERE auction_id=?", (aid,))}
+
+    def log_message(self, aid, kind, key=""):
+        return self.db.execute("SELECT * FROM auction_logmsg WHERE auction_id=? AND kind=? AND key=?", (aid, kind, str(key))).fetchone()
+
+    def save_log_message(self, aid, kind, key, channel_id, message_id):
+        self.db.execute("INSERT INTO auction_logmsg(auction_id,kind,key,channel_id,message_id) VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(auction_id,kind,key) DO UPDATE SET channel_id=excluded.channel_id,message_id=excluded.message_id", (aid, kind, str(key), channel_id, message_id))
+        self.db.commit()
+
+    def forget_log_messages(self, aid, kind):
+        self.db.execute("DELETE FROM auction_logmsg WHERE auction_id=? AND kind=?", (aid, kind))
+        self.db.commit()
+
+    def sales(self, aid):
+        """Every sale and retention in the order it happened."""
+        out = []
+        for ev in self.db.execute("SELECT * FROM auction_events WHERE auction_id=? AND kind IN ('sold','retain') ORDER BY id", (aid,)):
+            try:
+                parts = ev["payload"].split(":")
+                pid, tid, price = int(parts[0]), int(parts[1]), int(parts[2])
+            except (ValueError, IndexError):
+                continue
+            p, t = self.player_by_id(pid), self.team_by_id(tid)
+            if p and t and p["status"] == "sold":
+                out.append({"name": p["name"], "team": t["name"], "price": price, "retained": ev["kind"] == "retain", "rtm": len(parts) > 3 and parts[3] == "1"})
+        return out
+
+    def unsold_players(self, aid):
+        return self.db.execute("SELECT * FROM auction_players WHERE auction_id=? AND status='unsold' ORDER BY seq", (aid,)).fetchall()
 
     def set_display(self, aid, mode):
         if mode not in ("image", "embed"):
