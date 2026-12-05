@@ -34,8 +34,8 @@ HANDCRICKET_BOT_ID = 753191385296928808
 log = logging.getLogger("balltrack")
 
 AUTO_DELAY = 30                       # seconds after the last "match is over" message before the analysis is posted
-DEFAULT_CARDS = ["worm", "usage_bat", "moments", "matchups"]          # one message; the AFK card is added when there was AFK
-ALL_CARDS = ["overs", "worm", "usage_bat", "usage_bowl", "moments", "matchups", "afk"]
+DEFAULT_CARDS = ["winprob", "usage_bat", "moments", "matchups"]          # one message; the AFK card is added when there was AFK
+ALL_CARDS = ["winprob", "overs", "worm", "usage_bat", "usage_bowl", "moments", "matchups", "afk"]
 END_SIGNALS = ("match has ended", "match has been abandoned", "raw statistics of the match", "won the game by", "match ended in a tie",
                "match is tied", "match was tied")
 
@@ -150,6 +150,27 @@ class BallTrack(commands.Cog):
             if self._timers.get(channel_id) is asyncio.current_task():
                 self._timers.pop(channel_id, None)
 
+    @staticmethod
+    def _headline(result, info):
+        """One line: the match's best batter and bowler (and the game's MVP when it was captured)."""
+        from . import ballstats
+        bats, bowls = [], []
+        for s in ballstats.moment_stats(result):
+            if s["top_batter"]:
+                bats.append(s["top_batter"])
+            if s["top_bowler"] and s["top_bowler"]["wickets"]:
+                bowls.append(s["top_bowler"])
+        bits = []
+        if bats:
+            b = max(bats, key=lambda x: (x["runs"], -x["balls"]))
+            bits.append(f"🏏 {b['name']} {b['runs']} ({b['balls']})")
+        if bowls:
+            b = max(bowls, key=lambda x: (x["wickets"], -x["runs"]))
+            bits.append(f"🎯 {b['name']} {b['wickets']} wkt{'s' if b['wickets'] != 1 else ''} for {b['runs']}")
+        if info.get("mvp"):
+            bits.append(f"⭐ MVP <@{info['mvp']}>")
+        return "  •  ".join(bits)
+
     async def _post_analysis(self, channel_id):
         channel = self.bot.get_channel(channel_id)
         if channel is None or channel_id not in self.active:
@@ -176,6 +197,9 @@ class BallTrack(commands.Cog):
         if not files:
             return
         head = f"📊 **Match #{match['number']} analysis**" + (f" — {info['result']}" if info["result"] else "")
+        stars = self._headline(result, info)
+        if stars:
+            head += "\n" + stars
         await channel.send(head + "\n-# More: `+balltrack report` (every card), `player <name>`, `top`, `numbers`, `overs`. Turn this off with `+balltrack auto off`.",
                            files=files, allowed_mentions=discord.AllowedMentions.none())
 
@@ -184,7 +208,7 @@ class BallTrack(commands.Cog):
     @commands.guild_only()
     async def balltrack(self, ctx):
         """Ball-by-ball tracking: start, stop, status, sample, export, clear."""
-        await ctx.reply("Use `+balltrack start [label]`, `stop`, `status`, `matches`, `check [n]`, `afks [n]`, `rawverify [n]`, `info [n]`, `balls [n]`, `overs [n]`, `worm [n]`, `numbers [n]`, `player [name]`, `top`, `matchups [n]`, `moments [n]`, `afkimpact [n]`, `report [n]` (all pictures), `auto on|off|cards`, `export [all]`, `emoji` or `clear`.",
+        await ctx.reply("Use `+balltrack start [label]`, `stop`, `status`, `matches`, `check [n]`, `afks [n]`, `rawverify [n]`, `info [n]`, `balls [n]`, `overs [n]`, `winprob [n]`, `worm [n]`, `numbers [n]`, `player [name]`, `top`, `matchups [n]`, `moments [n]`, `afkimpact [n]`, `report [n]` (all pictures), `auto on|off|cards`, `export [all]`, `emoji` or `clear`.",
                         mention_author=False)
 
     async def _allowed(self, ctx):
@@ -700,6 +724,18 @@ class BallTrack(commands.Cog):
             extra = None
             if part == "overs":
                 data = ballstats.over_table(result)
+            elif part == "winprob":
+                results = self._guild_results(guild)
+                dist, used = ballstats.ball_distribution(results or [result])
+                overs, size = ballstats.match_setup(info, result)
+                data = ballstats.win_curve(result, overs, size, dist)
+                if data is None:                                 # no second innings / overs unknown: show the worm instead
+                    if "worm" in parts:
+                        continue
+                    part = "worm"
+                    data = ballstats.worm(result)
+                else:
+                    meta["dist_balls"] = used
             elif part == "worm":
                 data = ballstats.worm(result)
             elif part in ("usage_bat", "usage_bowl"):
@@ -796,6 +832,20 @@ class BallTrack(commands.Cog):
     async def bt_numbers(self, ctx, which: str = ""):
         """Pictures: how often each number was used by every team and player, batting and bowling."""
         await self._analysis_command(ctx, which, ["usage_bat", "usage_bowl"])
+
+    @balltrack.command(name="winprob", aliases=["wp", "chase", "winchance"])
+    async def bt_winprob(self, ctx, which: str = ""):
+        """Picture: the chasing team's win chance after every ball, with the turning points."""
+        if not await self._allowed(ctx):
+            return
+        match, result, info, error = self._analysed(ctx, which)
+        if error:
+            return await ctx.reply(error, mention_author=False)
+        files = await self._render_cards(ctx.guild, ctx.channel.id, match, result, info, ["winprob"])
+        if not files or files[0].filename.endswith("_worm.png"):
+            return await ctx.reply("I need a finished first innings and the match's overs setting (from the lobby message) to "
+                                   "work out win chances. The progress chart is below.", files=files or None, mention_author=False)
+        await ctx.reply(files=files, mention_author=False)
 
     @balltrack.command(name="worm", aliases=["progress"])
     async def bt_worm(self, ctx, which: str = ""):

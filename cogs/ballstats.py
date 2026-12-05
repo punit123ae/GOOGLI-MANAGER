@@ -366,3 +366,77 @@ def leaderboards(people, min_balls=6):
             "strike": top(lambda r: r["sr"], lambda r: f"SR {r['sr']:.0f} ({r['runs']}/{r['balls']})",
                           pool=[r for r in rows if r["balls"] >= min_balls]),
             "afk": top(lambda r: r["afk"], lambda r: f"{r['afk']} AFK")}
+
+
+# ---------------------------------------------------------------------------------------------------- win probability
+def ball_distribution(results, alpha=3.0):
+    """Chance of each ball outcome (0..6 runs, W) from the tracked balls, with `alpha` pseudo-balls per outcome of a flat prior
+    so a handful of matches does not make a number impossible. Returns ({outcome: p}, balls_used)."""
+    counts = {k: 0 for k in OUTCOMES}
+    for r in results:
+        for b in r["balls"]:
+            if b.get("striker") and b.get("bowler"):
+                counts[_outcome(b, "bat")] += 1
+    used = sum(counts.values())
+    total = used + alpha * len(OUTCOMES)
+    return {k: (counts[k] + alpha) / total for k in OUTCOMES}, used
+
+
+def chase_probability(need, balls_left, wickets_left, dist, memo):
+    """Chance the chasing side wins from here: `need` runs, `balls_left` balls, `wickets_left` wickets, every ball independent
+    with the outcome chances in `dist`."""
+    if need <= 0:
+        return 1.0
+    if balls_left <= 0 or wickets_left <= 0:
+        return 0.0
+    key = (need, balls_left, wickets_left)
+    if key in memo:
+        return memo[key]
+    p = 0.0
+    for k in OUTCOMES:
+        if k == "W":
+            p += dist[k] * chase_probability(need, balls_left - 1, wickets_left - 1, dist, memo)
+        else:
+            p += dist[k] * chase_probability(need - int(k), balls_left - 1, wickets_left, dist, memo)
+    memo[key] = p
+    return p
+
+
+def win_curve(result, overs, team_size, dist):
+    """Win chance of the chasing team after every ball of the second innings, plus the biggest swings.
+    None when there is no second innings or the match overs / team size are unknown."""
+    order = _innings_order(result["balls"])
+    if len(order) < 2 or not overs or not team_size:
+        return None
+    first = [b for b in result["balls"] if b["innings"] == order[0]]
+    second = [b for b in result["balls"] if b["innings"] == order[1]]
+    target = sum(b["runs"] or 0 for b in first) + 1
+    limit = overs * BALLS_PER_OVER
+    declared = sorted(e["ball"] for e in _declared(result, order[1]) if e.get("ball") is not None)
+    memo = {}
+    runs = wickets = 0
+    points = [(0, chase_probability(target, limit, team_size, dist, memo))]
+    swings = []
+    for i, b in enumerate(second, 1):
+        runs += b["runs"] or 0
+        wickets += 1 if b["wicket"] else 0
+        lost = wickets + sum(1 for d in declared if d <= i)
+        p = chase_probability(target - runs, limit - i, team_size - lost, dist, memo)
+        swings.append({"ball": i, "prob": p, "delta": p - points[-1][1], "batter": b.get("striker"), "bowler": b.get("bowler"),
+                       "runs": b["runs"] or 0, "wicket": bool(b["wicket"])})
+        points.append((i, p))
+    turns = sorted(swings, key=lambda s: -abs(s["delta"]))[:3]
+    return {"innings": order[1], "target": target, "overs": overs, "team_size": team_size, "points": points, "swings": swings,
+            "turns": sorted(turns, key=lambda s: s["ball"]), "start": points[0][1], "final": points[-1][1], "limit": limit}
+
+
+def match_setup(info, result):
+    """(overs, team_size) of a match from its lobby info, with the balls as a fallback for the team size."""
+    import re
+    m = re.search(r"\d+", str((info or {}).get("settings", {}).get("Overs", "")))
+    overs = int(m.group()) if m else None
+    sizes = [len(r["players"]) for r in (info or {}).get("rosters", []) if r["players"]]
+    if sizes:
+        return overs, max(sizes)
+    names = {b["striker"] for b in result["balls"] if b.get("striker")} | {b["bowler"] for b in result["balls"] if b.get("bowler")}
+    return overs, (len(names) + 1) // 2 or None

@@ -490,6 +490,58 @@ def render_top(boards, meta):
     return c.image
 
 
+# ============================================================================================================ win chance
+def render_winprob(w, meta):
+    boxes = _boxes(1)
+    chaser = _team(meta, w["innings"])
+    other = _team(meta, "ONE") if (meta.get("teams") or {}).get("ONE") else "DEFENDING SIDE"
+    c, d = _page(meta, "WIN PROBABILITY", _subtitle(meta, f"{chaser} chasing {w['target']} in {w['overs']} overs"), boxes, [UP])
+    x1, y1, x2, y2 = boxes[0]
+    left, right, top, base = x1 + 100, x2 - 70, y1 + 70, y2 - 240
+    limit = w["limit"]
+    for pct in (0, 25, 50, 75, 100):
+        y = base - (base - top) * pct / 100
+        d.line((left, y, right, y), fill=_mix(MUTED, _INK, 0.8 if pct == 50 else 0.9), width=2 if pct == 50 else 1)
+        _text(d, (left - 12, y), f"{pct}%", 13, DIM, "rm", "bold")
+    _text(d, (left + 8, top - 14), f"{chaser} WIN", 13, UP, "lm", "head")
+    _text(d, (left + 8, base + 16), f"{other} WIN", 13, DOWN, "lm", "head")
+    for b in range(0, limit + 1, 6 if limit <= 72 else 12):
+        x = left + (right - left) * b / limit
+        d.line((x, base, x, base + 6), fill=DIM, width=2)
+        _text(d, (x, base + 40), f"{b // 6}", 12, DIM, "mm", "bold")
+    _text(d, ((left + right) // 2, base + 62), "OVERS", 11, MUTED, "mm", "head")
+    pts = [(left + (right - left) * b / limit, base - (base - top) * p) for b, p in w["points"]]
+    for (xa, ya), (xb, yb) in zip(pts, pts[1:]):             # light fill under the line, then the line itself
+        tone = UP if (ya + yb) / 2 <= (base + top) / 2 else DOWN
+        d.polygon([(xa, ya), (xb, yb), (xb, base), (xa, base)], fill=_mix(tone, _INK, 0.86))
+    for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
+        tone = UP if (ya + yb) / 2 <= (base + top) / 2 else DOWN
+        d.line((xa, ya, xb, yb), fill=tone, width=5)
+    for n, t in enumerate(w["turns"], 1):
+        x, y = pts[t["ball"]]
+        d.ellipse((x - 14, y - 14, x + 14, y + 14), fill=_INK, outline=GOLD, width=3)
+        _text(d, (x, y), n, 16, GOLD, "mm", "head")
+    sx, sy = pts[0]
+    ex, ey = pts[-1]
+    _text(d, (sx + 14, sy - 16), f"{w['start'] * 100:.0f}% at the start", 13, WHITE, "lm", "bold")
+    d.ellipse((ex - 7, ey - 7, ex + 7, ey + 7), fill=UP if w["final"] >= 0.5 else DOWN, outline=WHITE, width=2)
+    _text(d, (ex - 14, ey - 22 if w["final"] < 0.5 else ey + 24), f"{w['final'] * 100:.0f}%", 18, WHITE, "rm", "head")
+    _text(d, (x1 + 34, base + 92), "TURNING POINTS", 14, GOLD, "lm", "head")
+    from .ballstats import over_ball
+    for n, t in enumerate(w["turns"], 1):
+        y = base + 122 + (n - 1) * 34
+        who = f"{t['batter']} vs {t['bowler']}" if t["batter"] else "batter unknown"
+        what = "WICKET" if t["wicket"] else f"{t['runs']} run(s)"
+        side = chaser if t["delta"] > 0 else other
+        d.ellipse((x1 + 34, y - 12, x1 + 58, y + 12), fill=_INK, outline=GOLD, width=2)
+        _text(d, (x1 + 46, y), n, 13, GOLD, "mm", "head")
+        _text(d, (x1 + 74, y), _clip(d, f"{over_ball(t['ball'])}  {what}  ({who})", 900, 16, "head"), 16, WHITE, "lm", "head")
+        _text(d, (x2 - 34, y), f"{t['delta'] * 100:+.0f}% for {_clip(d, side, 260, 16, 'head')}", 16, UP if t["delta"] > 0 else DOWN, "rm", "head")
+    _text(d, (x2 - 34, y2 - 20), f"estimate from {meta.get('dist_balls', 0)} tracked balls (each ball independent)", 11, DIM, "rm", "bold")
+    _footer(c, "GOOGLI MANAGER  •  BALL BY BALL  •  WIN PROBABILITY", meta.get("guild"))
+    return c.image
+
+
 def render_png(kind, data, meta, extra=None):
     if kind == "matchups":
         image = render_matchups(data, meta, extra)
@@ -499,6 +551,8 @@ def render_png(kind, data, meta, extra=None):
         image = render_player(data, meta)
     elif kind == "top":
         image = render_top(data, meta)
+    elif kind == "winprob":
+        image = render_winprob(data, meta)
     else:
         image = {"overs": render_overs, "moments": render_moments, "afk": render_afk, "worm": render_worm}[kind](data, meta)
     return _png(image)
