@@ -53,7 +53,7 @@ def _page(meta, title, subtitle, boxes, colors):
     _title(d, (82, 52), title, 38, WHITE, "lm", "head")
     sub = subtitle
     _text(d, (82, 98), _clip(d, sub, 1100, 17, "bold"), 17, MUTED, "lm", "bold")
-    _pill(d, 1550 - 30 - 150, 50, f"MATCH #{meta['match']}", 18, fill=_mix(GOLD, _INK, 0.85), fg=GOLD, outline=_mix(GOLD, _INK, 0.4), pad=20, h=44)
+    _pill(d, 1550 - 30 - 150, 50, meta.get("badge") or f"MATCH #{meta['match']}", 18, fill=_mix(GOLD, _INK, 0.85), fg=GOLD, outline=_mix(GOLD, _INK, 0.4), pad=20, h=44)
     return c, d
 
 
@@ -406,11 +406,99 @@ def render_afk(rows, meta):
     return c.image
 
 
+# ============================================================================================================== player
+def _numbers_panel(d, box, counts, total, color, label):
+    """Donut + legend for one set of numbers inside a panel (used by the player card)."""
+    x1, y1, x2, y2 = box
+    cx, cy = x1 + 150, y1 + 340
+    _donut(d, cx, cy, 92, 32, counts, total)
+    _text(d, (cx, cy - 8), total, 32, WHITE, "mm", "head")
+    _text(d, (cx, cy + 22), label, 11, MUTED, "mm", "head")
+    lx = x1 + 320
+    top = max(counts.values()) if counts and total else 1
+    for i, k in enumerate(OUTCOMES):
+        y = y1 + 236 + i * 31
+        n = counts[k]
+        d.rounded_rectangle((lx, y + 4, lx + 18, y + 22), radius=6, fill=OUTCOME_COLORS[k])
+        _text(d, (lx + 30, y + 13), "OUT" if k == "W" else k, 15, WHITE, "lm", "head")
+        bx = lx + 84
+        bl = (x2 - 150) - bx
+        d.rounded_rectangle((bx, y + 8, bx + bl, y + 18), radius=5, fill=_mix(MUTED, _INK, 0.88))
+        if n:
+            d.rounded_rectangle((bx, y + 8, bx + max(8, int(bl * n / top)), y + 18), radius=5, fill=OUTCOME_COLORS[k])
+        _text(d, (x2 - 100, y + 13), n, 16, WHITE, "rm", "head")
+        _text(d, (x2 - 34, y + 13), f"{(100 * n / total) if total else 0:.0f}%", 14, MUTED, "rm", "bold")
+
+
+def render_player(rec, meta):
+    boxes = _boxes(2)
+    meta = dict(meta, badge="CAREER")
+    c, d = _page(meta, rec["name"].upper()[:26], _subtitle(meta, f"{rec['matches']} match(es) tracked  •  {rec['afk']} AFK"), boxes, [BLUE, VIOLET])
+    # batting side
+    x1, y1, x2, y2 = boxes[0]
+    _text(d, (x1 + 34, y1 + 40), "BATTING", 26, BLUE, "lm", "head")
+    _text(d, (x2 - 34, y1 + 40), f"{rec['runs']} RUNS", 34, WHITE, "rm", "head")
+    gap = 14
+    tw = (x2 - x1 - 68 - 3 * gap) // 4
+    tiles = [("BALLS", rec["balls"], BLUE, f"{rec['innings_bat']} inn"), ("STRIKE RATE", f"{rec['sr']:.0f}", GOLD, ""),
+             ("BEST", rec["best"], UP, "in an innings"), ("AVERAGE", f"{rec['avg']:.1f}" if rec["avg"] is not None else "-", VIOLET,
+                                                           f"{rec['outs']} out")]
+    for i, (lab, val, tone, sub) in enumerate(tiles):
+        _big_tile(d, x1 + 34 + i * (tw + gap), y1 + 84, tw, lab, val, tone, sub)
+    _text(d, (x1 + 34, y1 + 212), f"{rec['fours']} FOURS   •   {rec['sixes']} SIXES   •   {rec['dots']} DOT BALLS", 14, MUTED, "lm", "head")
+    _numbers_panel(d, boxes[0], rec["bat_counts"], rec["balls"], BLUE, "PLAYED")
+    if rec["fav_bat"] is not None:
+        _text(d, (x1 + 34, y2 - 24), f"Favourite number: {rec['fav_bat']}  ({rec['bat_counts'][rec['fav_bat']]} of {rec['balls']} balls)", 14, WHITE, "lm", "head")
+    # bowling side
+    x1, y1, x2, y2 = boxes[1]
+    _text(d, (x1 + 34, y1 + 40), "BOWLING", 26, VIOLET, "lm", "head")
+    _text(d, (x2 - 34, y1 + 40), f"{rec['b_wkts']} WICKETS", 34, WHITE, "rm", "head")
+    best = f"{rec['best_bowl'][0]}/{rec['best_bowl'][1]}" if rec["best_bowl"] else "-"
+    tiles = [("BALLS", rec["b_balls"], BLUE, f"{rec['innings_bowl']} inn"), ("ECONOMY", f"{rec['econ']:.1f}" if rec["b_balls"] else "-", GOLD, ""),
+             ("BEST", best, UP, "wkts/runs"), ("DOT BALLS", rec["b_dots"], DOWN,
+                                              f"{(100 * rec['b_dots'] / rec['b_balls']) if rec['b_balls'] else 0:.0f}%")]
+    for i, (lab, val, tone, sub) in enumerate(tiles):
+        _big_tile(d, x1 + 34 + i * (tw + gap), y1 + 84, tw, lab, val, tone, sub)
+    _text(d, (x1 + 34, y1 + 212), f"{rec['b_runs']} RUNS CONCEDED", 14, MUTED, "lm", "head")
+    _numbers_panel(d, boxes[1], rec["bowl_counts"], rec["b_balls"], VIOLET, "CONCEDED")
+    _footer(c, "GOOGLI MANAGER  •  BALL BY BALL  •  PLAYER CAREER", meta.get("guild"))
+    return c.image
+
+
+# ================================================================================================================== tops
+def render_top(boards, meta):
+    quads = [(50, PANEL_TOP, 790, 490), (810, PANEL_TOP, 1550, 490), (50, 510, 790, PANEL_BOTTOM), (810, 510, 1550, PANEL_BOTTOM)]
+    titles = [("runs", "MOST RUNS", GOLD), ("wickets", "MOST WICKETS", BLUE), ("strike", "BEST STRIKE RATE", UP), ("afk", "MOST AFK", DOWN)]
+    meta = dict(meta, badge="ALL MATCHES")
+    c, d = _page(meta, "LEADERBOARDS", _subtitle(meta, f"over {meta.get('overall_matches', 1)} tracked match(es)"), quads, [t[2] for t in titles])
+    for box, (key, title, color) in zip(quads, titles):
+        x1, y1, x2, y2 = box
+        _text(d, (x1 + 34, y1 + 36), title, 22, color, "lm", "head")
+        rows = boards.get(key) or []
+        if not rows:
+            _text(d, ((x1 + x2) // 2, (y1 + y2) // 2 + 10), "Nobody yet.", 18, MUTED, "mm", "head")
+        for i, (name, text, _raw) in enumerate(rows[:5]):
+            y = y1 + 66 + i * 52
+            if i % 2 == 0:
+                d.rounded_rectangle((x1 + 20, y, x2 - 20, y + 46), radius=13, fill=_mix(MUTED, _INK, 0.93))
+            mid = y + 23
+            _text(d, (x1 + 46, mid), f"{i + 1}", 19, color if i == 0 else MUTED, "mm", "head")
+            _initial(d, x1 + 90, mid, name, 15)
+            _text(d, (x1 + 118, mid), _clip(d, name, 330, 19, "head"), 19, WHITE, "lm", "head")
+            _text(d, (x2 - 34, mid), text, 16, color if i == 0 else MUTED, "rm", "bold")
+    _footer(c, "GOOGLI MANAGER  •  BALL BY BALL  •  LEADERBOARDS", meta.get("guild"))
+    return c.image
+
+
 def render_png(kind, data, meta, extra=None):
     if kind == "matchups":
         image = render_matchups(data, meta, extra)
     elif kind in ("usage_bat", "usage_bowl"):
         image = render_usage(data, meta, kind.split("_")[1])
+    elif kind == "player":
+        image = render_player(data, meta)
+    elif kind == "top":
+        image = render_top(data, meta)
     else:
         image = {"overs": render_overs, "moments": render_moments, "afk": render_afk, "worm": render_worm}[kind](data, meta)
     return _png(image)

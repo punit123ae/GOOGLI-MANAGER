@@ -263,3 +263,106 @@ def matchups_combined(results):
     for p in rows:
         p["sr"] = _rate(p["runs"], p["balls"], 100)
     return rows
+
+
+# ------------------------------------------------------------------------------------------------------- careers / tops
+def career(results):
+    """Totals per player over many matches: {key: record}. A player is keyed by Discord id when the balls have one, else by name."""
+    people = {}
+
+    def rec(name, uid):
+        key = str(uid) if uid else (name or "?").casefold()
+        r = people.get(key)
+        if r is None:
+            r = people[key] = {"key": key, "id": uid, "name": name, "matches": 0, "innings_bat": 0, "innings_bowl": 0,
+                               "runs": 0, "balls": 0, "fours": 0, "sixes": 0, "dots": 0, "outs": 0, "best": 0,
+                               "b_balls": 0, "b_runs": 0, "b_wkts": 0, "b_dots": 0, "best_bowl": None,
+                               "bat_counts": {k: 0 for k in OUTCOMES}, "bowl_counts": {k: 0 for k in OUTCOMES}, "afk": 0, "_m": set()}
+        if uid and not r["id"]:
+            r["id"] = uid
+        r["name"] = name or r["name"]
+        return r
+
+    for mi, result in enumerate(results):
+        for innings in _innings_order(result["balls"]):
+            bat_inn, bowl_inn = {}, {}
+            for b in result["balls"]:
+                if b["innings"] != innings or not b.get("striker") or not b.get("bowler"):
+                    continue
+                r = rec(b["striker"], b.get("striker_id"))
+                r["_m"].add(mi)
+                o = _outcome(b, "bat")
+                r["bat_counts"][o] += 1
+                r["balls"] += 1
+                r["runs"] += b["bat_runs"] or 0
+                if not b["bonus"] and b["bat_runs"] == 4:
+                    r["fours"] += 1
+                if not b["bonus"] and b["bat_runs"] == 6:
+                    r["sixes"] += 1
+                if not b["wicket"] and not (b["bat_runs"] or 0):
+                    r["dots"] += 1
+                if b["wicket"]:
+                    r["outs"] += 1
+                bat_inn.setdefault(r["key"], [r, 0])[1] += b["bat_runs"] or 0
+                w = rec(b["bowler"], b.get("bowler_id"))
+                w["_m"].add(mi)
+                w["bowl_counts"][o] += 1
+                w["b_balls"] += 1
+                w["b_runs"] += b["bowler_runs"] or 0
+                w["b_wkts"] += 1 if b["wicket"] else 0
+                if not b["runs"] and not b["wicket"]:
+                    w["b_dots"] += 1
+                spell = bowl_inn.setdefault(w["key"], [w, 0, 0])
+                spell[1] += 1 if b["wicket"] else 0
+                spell[2] += b["bowler_runs"] or 0
+            for r, runs in bat_inn.values():
+                r["innings_bat"] += 1
+                r["best"] = max(r["best"], runs)
+            for w, wk, runs in bowl_inn.values():
+                w["innings_bowl"] += 1
+                if w["best_bowl"] is None or (wk, -runs) > (w["best_bowl"][0], -w["best_bowl"][1]):
+                    w["best_bowl"] = (wk, runs)
+        for a in result["afks"]:
+            r = people.get(next((k for k, v in people.items() if v["name"] and v["name"].casefold() == (a["name"] or "").casefold()), None))
+            if r:
+                r["afk"] += 1
+    for r in people.values():
+        r["matches"] = len(r.pop("_m"))
+        r["sr"] = _rate(r["runs"], r["balls"], 100)
+        r["avg"] = _rate(r["runs"], r["outs"]) if r["outs"] else None
+        r["econ"] = _rate(r["b_runs"], r["b_balls"], BALLS_PER_OVER)
+        r["fav_bat"] = max(OUTCOMES[:7], key=lambda k: r["bat_counts"][k]) if r["balls"] else None
+    return people
+
+
+def find_player(people, query, user_id=None):
+    """The record for a mention id or a (partial) name: ({record}, []) or (None, [similar names])."""
+    if user_id and str(user_id) in people:
+        return people[str(user_id)], []
+    q = (query or "").strip().casefold()
+    if not q:
+        return None, []
+    exact = [r for r in people.values() if r["name"] and r["name"].casefold() == q]
+    if len(exact) == 1:
+        return exact[0], []
+    part = [r for r in people.values() if r["name"] and q in r["name"].casefold()]
+    if len(part) == 1:
+        return part[0], []
+    return None, [r["name"] for r in (part or [])][:8]
+
+
+def leaderboards(people, min_balls=6):
+    """Four boards over all matches: runs, wickets, strike rate (min balls), AFKs. Each: [(name, value text, raw)] top 6."""
+    rows = list(people.values())
+
+    def top(key, fmt, pool=None, rev=True, skip_zero=True):
+        pool = pool if pool is not None else rows
+        ranked = sorted(pool, key=key, reverse=rev)
+        return [(r["name"], fmt(r), key(r)) for r in ranked if (not skip_zero or key(r))][:6]
+
+    return {"runs": top(lambda r: r["runs"], lambda r: f"{r['runs']} ({r['balls']}b)"),
+            "wickets": top(lambda r: (r["b_wkts"], -r["b_runs"]), lambda r: f"{r['b_wkts']} wkt{'s' if r['b_wkts'] != 1 else ''}, econ {r['econ']:.1f}",
+                           skip_zero=False, pool=[r for r in rows if r["b_wkts"]]),
+            "strike": top(lambda r: r["sr"], lambda r: f"SR {r['sr']:.0f} ({r['runs']}/{r['balls']})",
+                          pool=[r for r in rows if r["balls"] >= min_balls]),
+            "afk": top(lambda r: r["afk"], lambda r: f"{r['afk']} AFK")}

@@ -176,7 +176,7 @@ class BallTrack(commands.Cog):
         if not files:
             return
         head = f"📊 **Match #{match['number']} analysis**" + (f" — {info['result']}" if info["result"] else "")
-        await channel.send(head + "\n-# More: `+balltrack report` (every card), `numbers`, `overs`, `afkimpact`. Turn this off with `+balltrack auto off`.",
+        await channel.send(head + "\n-# More: `+balltrack report` (every card), `player <name>`, `top`, `numbers`, `overs`. Turn this off with `+balltrack auto off`.",
                            files=files, allowed_mentions=discord.AllowedMentions.none())
 
     # ------------------------------------------------------------------ commands
@@ -184,7 +184,7 @@ class BallTrack(commands.Cog):
     @commands.guild_only()
     async def balltrack(self, ctx):
         """Ball-by-ball tracking: start, stop, status, sample, export, clear."""
-        await ctx.reply("Use `+balltrack start [label]`, `stop`, `status`, `matches`, `check [n]`, `afks [n]`, `rawverify [n]`, `info [n]`, `balls [n]`, `overs [n]`, `worm [n]`, `numbers [n]`, `matchups [n]`, `moments [n]`, `afkimpact [n]`, `report [n]` (all pictures), `auto on|off|cards`, `export [all]`, `emoji` or `clear`.",
+        await ctx.reply("Use `+balltrack start [label]`, `stop`, `status`, `matches`, `check [n]`, `afks [n]`, `rawverify [n]`, `info [n]`, `balls [n]`, `overs [n]`, `worm [n]`, `numbers [n]`, `player [name]`, `top`, `matchups [n]`, `moments [n]`, `afkimpact [n]`, `report [n]` (all pictures), `auto on|off|cards`, `export [all]`, `emoji` or `clear`.",
                         mention_author=False)
 
     async def _allowed(self, ctx):
@@ -757,6 +757,40 @@ class BallTrack(commands.Cog):
         if not files:
             return await ctx.reply(f"No AFK notice in match #{match['number']}.", mention_author=False)
         await ctx.reply(files=files, mention_author=False)
+
+    @balltrack.command(name="player", aliases=["career", "pstats"])
+    async def bt_player(self, ctx, *, who: str = ""):
+        """Picture: one player's career over every tracked match: batting, bowling, favourite numbers, AFKs."""
+        if not await self._allowed(ctx):
+            return
+        import re
+        from . import ballstats, ballstats_image
+        people = ballstats.career(self._guild_results(ctx.guild))
+        if not people:
+            return await ctx.reply("No tracked match has proven balls yet.", mention_author=False)
+        m = re.search(r"\d{15,}", who or "")
+        query = "" if m else who
+        rec, similar = ballstats.find_player(people, query, int(m.group()) if m else (ctx.author.id if not who.strip() else None))
+        if rec is None:
+            hint = f" Did you mean: {', '.join(similar)}?" if similar else ""
+            return await ctx.reply(f"No tracked player matches `{who or ctx.author.display_name}`.{hint}", mention_author=False)
+        meta = {"match": 0, "result": None, "teams": {}, "guild": ctx.guild.name}
+        png = await asyncio.to_thread(ballstats_image.render_png, "player", rec, meta)
+        await ctx.reply(file=discord.File(io.BytesIO(png), filename="player.png"), mention_author=False)
+
+    @balltrack.command(name="top", aliases=["leaderboard", "lb", "tops"])
+    async def bt_top(self, ctx):
+        """Picture: leaderboards over every tracked match: runs, wickets, strike rate, AFKs."""
+        if not await self._allowed(ctx):
+            return
+        from . import ballstats, ballstats_image
+        results = self._guild_results(ctx.guild)
+        if not results:
+            return await ctx.reply("No tracked match has proven balls yet.", mention_author=False)
+        boards = ballstats.leaderboards(ballstats.career(results))
+        meta = {"match": 0, "result": None, "teams": {}, "guild": ctx.guild.name, "overall_matches": len(results)}
+        png = await asyncio.to_thread(ballstats_image.render_png, "top", boards, meta)
+        await ctx.reply(file=discord.File(io.BytesIO(png), filename="leaderboards.png"), mention_author=False)
 
     @balltrack.command(name="numbers", aliases=["usage", "teams"])
     async def bt_numbers(self, ctx, which: str = ""):
