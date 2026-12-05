@@ -295,7 +295,7 @@ async def on_ready():
     # Show the combined member count across every server the bot is in.
     total_users = sum(guild.member_count or len(guild.members) for guild in bot.guilds)
     await bot.change_presence(
-        activity=discord.Game(name=f"Analysing stats of {total_users} users")
+        activity=discord.Game(name=f"Stats of {total_users} users")
     )
     print(f"Presence updated: Analysing stats of {total_users} users", flush=True)
     if not getattr(bot, "_gc_tuned", False):
