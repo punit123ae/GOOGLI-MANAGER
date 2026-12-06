@@ -404,12 +404,29 @@ class Engine:
     # ------------------------------------------------------------------------------------------ live log boards
     LOG_KINDS = ("sold", "unsold", "purse", "squad", "queue", "bids", "summary")
 
+    DEFAULT_ON = ("sold", "unsold", "purse", "squad", "summary")
+
+    def effective_logs(self, a):
+        """kind -> channel id. Unset kinds in DEFAULT_ON use the main auction channel; 0 means switched off."""
+        out = {}
+        saved = self.log_channels(a["id"])
+        for k in self.LOG_KINDS:
+            cid = saved.get(k)
+            if cid is None and k in self.DEFAULT_ON:
+                cid = a["view_channel"]
+            if cid:
+                out[k] = cid
+        return out
+
     def set_log_channel(self, aid, kind, channel_id):
+        """channel_id: a channel, 0 = off, None = back to the default."""
         if channel_id:
             self.db.execute("INSERT INTO auction_logch(auction_id,kind,channel_id) VALUES(?,?,?) ON CONFLICT(auction_id,kind) DO UPDATE SET channel_id=excluded.channel_id", (aid, kind, channel_id))
         else:
             self.db.execute("DELETE FROM auction_logch WHERE auction_id=? AND kind=?", (aid, kind))
             self.db.execute("DELETE FROM auction_logmsg WHERE auction_id=? AND kind=?", (aid, kind))
+            if channel_id == 0:
+                self.db.execute("INSERT INTO auction_logch(auction_id,kind,channel_id) VALUES(?,?,0)", (aid, kind))
         self.db.commit()
 
     def log_channels(self, aid):

@@ -386,7 +386,7 @@ class Auction(commands.Cog):
 
     async def _update_boards(self, aid):
         a = self.eng.get(aid)
-        chans = self.eng.log_channels(aid) if a else {}
+        chans = self.eng.effective_logs(a) if a else {}
         for kind, cid in chans.items():
             for key, embed in self.board_embeds(a, kind):
                 await self._put_board(aid, kind, key, cid, embed)
@@ -688,7 +688,17 @@ class Auction(commands.Cog):
             await self._finish(aid, "All players have been auctioned.")
             return False
 
+    def _lock(self, aid):
+        if not hasattr(self, "_locks"):
+            self._locks = {}
+        return self._locks.setdefault(aid, asyncio.Lock())
+
     async def _close(self, aid):
+        # One result per player: the lock serialises the timer, staff commands and buttons.
+        async with self._lock(aid):
+            await self._close_locked(aid)
+
+    async def _close_locked(self, aid):
         a = self.eng.get(aid)
         if not a or not a["current_player"] or (a["deadline"] or 0) > time.time():
             return
@@ -739,6 +749,11 @@ class Auction(commands.Cog):
         await self.clear_notices(aid)
         self.boards(aid)
         ch = await self.channel_of(a)
+        scid = self.eng.log_channels(aid).get("summary")
+        if scid:
+            ch = await self.get_channel_id(scid) or ch
+        elif scid == 0:
+            return
         if not ch:
             return
         text = f"🏁 **{a['name']} is over.** {why} Use `+auction squad <team>` for any squad, `+auction export` for the full log."
@@ -1144,13 +1159,17 @@ class Auction(commands.Cog):
         t, e = self.eng.find_team(a["id"], team_name)
         if e:
             return await ctx.send(e)
-        p = self.eng.current(a)
-        price = a["current_bid"] if a["current_team"] else p["base"]
-        sold = self.eng.sell(a["id"], t["id"], price)
-        if not sold:
-            return await ctx.send("That team's squad is full or it cannot afford that price.")
-        self._wake(a["id"])
-        await self.finish_lot_message(a, p, t["id"])
+        async with self._lock(a["id"]):
+            a = self.eng.get(a["id"])
+            p = self.eng.current(a)
+            if not p:
+                return await ctx.send("That player was already settled.")
+            price = a["current_bid"] if a["current_team"] else p["base"]
+            sold = self.eng.sell(a["id"], t["id"], price)
+            if not sold:
+                return await ctx.send("That team's squad is full or it cannot afford that price.")
+            self._wake(a["id"])
+            await self.finish_lot_message(a, p, t["id"])
 
     @auction.command(name="unsold")
     async def unsold(self, ctx):
@@ -1159,9 +1178,13 @@ class Auction(commands.Cog):
         a = self.active(ctx)
         if not a or not a["current_player"]:
             return await ctx.send("No player on the block.")
-        p = self.eng.mark_unsold(a["id"])
-        self._wake(a["id"])
-        await self.finish_lot_message(a, p, None)
+        async with self._lock(a["id"]):
+            a = self.eng.get(a["id"])
+            if not a["current_player"]:
+                return await ctx.send("That player was already settled.")
+            p = self.eng.mark_unsold(a["id"])
+            self._wake(a["id"])
+            await self.finish_lot_message(a, p, None)
 
     @auction.command(name="undo")
     async def undo(self, ctx):
@@ -1230,28 +1253,29 @@ class Auction(commands.Cog):
             return await ctx.send("No active auction.")
         kinds = self.eng.LOG_KINDS
         if not kind:
-            chans = self.eng.log_channels(a["id"])
+            chans = self.eng.effective_logs(a)
             lines = [f"`{k}` → " + (f"<#{chans[k]}>" if k in chans else "off") for k in kinds]
             return await ctx.send("**Live log boards** (each one is a single message that the bot edits):\n" + "\n".join(lines) +
-                                  "\nSet one: `+auction logs <kind> [#channel]` • all at once: `+auction logs all [#channel]` • turn off: `+auction logs <kind> off`",
+                                  "\nSet one: `+auction logs <kind> [#channel]` • all at once: `+auction logs all [#channel]` • turn off: `+auction logs <kind> off` • default channel again: `+auction logs <kind> reset`",
                                   allowed_mentions=discord.AllowedMentions.none())
         if not await self.need_staff(ctx):
             return
         kind = kind.lower()
         if kind != "all" and kind not in kinds:
             return await ctx.send("Kinds: " + ", ".join(kinds) + ", all")
-        off = where.strip().lower() == "off"
+        word = where.strip().lower()
+        off, reset = word == "off", word == "reset"
         m = re.search(r"\d{15,22}", where)
-        cid = None if off else (int(m.group()) if m else ctx.channel.id)
+        cid = 0 if off else None if reset else (int(m.group()) if m else ctx.channel.id)
         for k in (kinds if kind == "all" else (kind,)):
             self.eng.set_log_channel(a["id"], k, cid)
             for key in [kk for kk in self.board_sig if kk[0] == a["id"] and kk[1] == k]:
                 self.board_sig.pop(key, None)
         self.boards(a["id"])
-        await ctx.send(f"✅ `{kind}` log is off." if off else f"✅ `{kind}` log will live in <#{cid}> and update by itself.", allowed_mentions=discord.AllowedMentions.none())
+        await ctx.send(f"✅ `{kind}` log is off." if off else f"✅ `{kind}` log is back to the default (auction channel)." if reset else f"✅ `{kind}` log will live in <#{cid}> and update by itself.", allowed_mentions=discord.AllowedMentions.none())
 
     # ================================================================================================ the queue (by hand)
-    @commands.command(name="add")
+    @commands.command(name="add", aliases=["enlist"])
     async def add_players(self, ctx, *, text: str = ""):
         """Add players to the auction queue by hand: members (`+add @a @b`) or names (`+add Name One, Name Two`)."""
         if not await self.need_staff(ctx):
@@ -1279,7 +1303,7 @@ class Auction(commands.Cog):
             self._wake(a["id"])
         self.boards(a["id"])
 
-    @commands.command(name="queue")
+    @commands.command(name="queue", aliases=["lineup"])
     async def queue_cmd(self, ctx, page: int = 1):
         """The queue in the order players will be auctioned."""
         a = self.eng.latest(ctx.guild.id) if ctx.guild else None
@@ -1300,7 +1324,7 @@ class Auction(commands.Cog):
         e.set_footer(text=f"Page {page}/{pages}" + (f" • {un} unsold (come back in the next round)" if un else ""))
         await ctx.send(embed=e)
 
-    @commands.command(name="shuffle")
+    @commands.command(name="shuffle", aliases=["mix"])
     async def shuffle_cmd(self, ctx):
         """Shuffle the queue."""
         if not await self.need_staff(ctx):
@@ -1312,7 +1336,7 @@ class Auction(commands.Cog):
         await ctx.send(f"🔀 Shuffled the queue ({n} players). `+queue` shows the new order.")
         self.boards(a["id"])
 
-    @commands.command(name="now")
+    @commands.command(name="now", aliases=["onblock"])
     async def now_cmd(self, ctx):
         """The player on the block right now."""
         a = self.eng.live(ctx.guild.id) if ctx.guild else None
@@ -1325,7 +1349,7 @@ class Auction(commands.Cog):
         card = await self.lot_card(a, p)
         await ctx.send(embed=embed, file=self.png(card, "lot.png"))
 
-    @commands.command(name="remove")
+    @commands.command(name="remove", aliases=["drop"])
     async def remove_cmd(self, ctx, *, name: str):
         """Take a player out of the queue."""
         if not await self.need_staff(ctx):
@@ -1338,7 +1362,7 @@ class Auction(commands.Cog):
         await ctx.send(f"Removed **{p['name']}** from the queue.")
         self.boards(a["id"])
 
-    @commands.command(name="first")
+    @commands.command(name="first", aliases=["bump"])
     async def first_cmd(self, ctx, *, name: str):
         """Move a player to the front of the queue."""
         if not await self.need_staff(ctx):
