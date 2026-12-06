@@ -26,7 +26,7 @@ HELP = (
     "`+auction set` shows every setting • `+auction set <name> <value>` changes one • `+auction currency Name | Symbol` sets currency\n"
     "`+auction team create <name>` • `team bulk` (`Team | @captain` per line) • `team captain <team> <member>`\n"
     "`+add <@member or name>` puts players in the queue (`+add @a @b` or `+add Name1, Name2`)\n"
-    "`+auction logs <sold|unsold|purse|squad|queue|bids|summary|all> [#channel|off]` live boards that edit themselves\n"
+    "`+setsoldlogs #ch` • `+setunsoldlogs` • `+setpurselogs` • `+setsquadlogs` • `+setsummarylogs` • `+setqueuelogs` • `+setbidlogs` (each takes `#channel`, `off` or `reset`; sold/unsold post a new message per player, the rest edit one message)\n"
     "`+auction display image|embed` • `+auction bidding` • `+auction how` • `+auction check`\n\n"
     "**Queue**: `+queue` see it • `+add` • `+remove <player>` • `+first <player>` • `+shuffle` • `+now` player on the block\n\n"
     "**Run**: `+auction start` starts a session in your saved server auction. The server auction stays available after a session ends. Every bid and each player result is a new message; one countdown message edits itself and live log boards update automatically. Use `+auction sessions` to view sessions.\n"
@@ -388,6 +388,8 @@ class Auction(commands.Cog):
         a = self.eng.get(aid)
         chans = self.eng.effective_logs(a) if a else {}
         for kind, cid in chans.items():
+            if kind in ("sold", "unsold"):
+                continue  # these are new messages per player, see finish_lot_message
             for key, embed in self.board_embeds(a, kind):
                 await self._put_board(aid, kind, key, cid, embed)
 
@@ -571,9 +573,7 @@ class Auction(commands.Cog):
             return
         log_kind = "sold" if team else "unsold"
         configured = self.eng.log_channels(a["id"]).get(log_kind)
-        ch = await self.get_channel_id(configured) if configured else auction_ch
-        if ch is None:
-            ch = auction_ch
+        ch = auction_ch
         p = self.eng.player_by_id(p["id"])
         t = self.eng.team_by_id(team) if team else None
         as_image = a["display"] != "embed"
@@ -597,10 +597,16 @@ class Auction(commands.Cog):
                 await auction_ch.get_partial_message(mid).edit(view=None)
             except discord.HTTPException:
                 pass
-        try:
-            await ch.send(embed=embed, **({"file": self.png(card, "result.png")} if as_image else {}))
-        except discord.HTTPException:
-            pass
+        targets = [ch]
+        if configured:
+            extra = await self.get_channel_id(configured)
+            if extra is not None and extra.id != ch.id:
+                targets.append(extra)
+        for dest in targets:
+            try:
+                await dest.send(embed=embed, **({"file": self.png(card, "result.png")} if as_image else {}))
+            except discord.HTTPException:
+                pass
         await self.clear_notices(a["id"])
         self.boards(a["id"])
 
@@ -1273,6 +1279,58 @@ class Auction(commands.Cog):
                 self.board_sig.pop(key, None)
         self.boards(a["id"])
         await ctx.send(f"✅ `{kind}` log is off." if off else f"✅ `{kind}` log is back to the default (auction channel)." if reset else f"✅ `{kind}` log will live in <#{cid}> and update by itself.", allowed_mentions=discord.AllowedMentions.none())
+
+    async def _set_log(self, ctx, kind, where):
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create the server auction first.")
+        if not await self.need_staff(ctx):
+            return
+        word = (where or "").strip().lower()
+        m = re.search(r"\d{15,22}", where or "")
+        cid = 0 if word == "off" else None if word == "reset" else (int(m.group()) if m else ctx.channel.id)
+        self.eng.set_log_channel(a["id"], kind, cid)
+        for key in [k for k in self.board_sig if k[0] == a["id"] and k[1] == kind]:
+            self.board_sig.pop(key, None)
+        self.boards(a["id"])
+        how = "a new message for every player" if kind in ("sold", "unsold") else "one message that edits itself"
+        await ctx.send(f"✅ {kind.title()} logs: " + ("off." if cid == 0 else "back to the auction channel." if cid is None else f"<#{cid}> ({how}).") + " Use `off` or `reset` to change it back.",
+                       allowed_mentions=discord.AllowedMentions.none())
+
+    @commands.command(name="setsoldlogs")
+    async def set_sold_logs(self, ctx, *, where: str = ""):
+        """Sold logs: a new message in this channel for every sold player. `+setsoldlogs #channel | off | reset`"""
+        await self._set_log(ctx, "sold", where)
+
+    @commands.command(name="setunsoldlogs")
+    async def set_unsold_logs(self, ctx, *, where: str = ""):
+        """Unsold logs: a new message for every unsold player."""
+        await self._set_log(ctx, "unsold", where)
+
+    @commands.command(name="setpurselogs")
+    async def set_purse_logs(self, ctx, *, where: str = ""):
+        """Purse log: one message that always shows current purses."""
+        await self._set_log(ctx, "purse", where)
+
+    @commands.command(name="setsquadlogs")
+    async def set_squad_logs(self, ctx, *, where: str = ""):
+        """Squad logs: one self-updating message per team."""
+        await self._set_log(ctx, "squad", where)
+
+    @commands.command(name="setsummarylogs")
+    async def set_summary_logs(self, ctx, *, where: str = ""):
+        """Where the final summary is posted."""
+        await self._set_log(ctx, "summary", where)
+
+    @commands.command(name="setqueuelogs")
+    async def set_queue_logs(self, ctx, *, where: str = ""):
+        """Queue log: one self-updating message with the queue order."""
+        await self._set_log(ctx, "queue", where)
+
+    @commands.command(name="setbidlogs")
+    async def set_bid_logs(self, ctx, *, where: str = ""):
+        """Bid log for the current player (self-updating)."""
+        await self._set_log(ctx, "bids", where)
 
     # ================================================================================================ the queue (by hand)
     @commands.command(name="add", aliases=["enlist"])
