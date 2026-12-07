@@ -23,7 +23,7 @@ DB = Path(__file__).resolve().parent.parent / "auction.db"
 GOLD, GREEN, RED, BLUE = 0xFFCE5A, 0x3EE0AC, 0xFF6470, 0x64B9FF
 # Seconds the bot still waits after the clock hits zero before it settles a player. A bid typed in the last moments
 # needs a moment to travel to the bot, so it must still be able to extend the clock.
-CLOSE_GRACE = 1.5
+CLOSE_GRACE = 0.2
 
 HELP = (
     "**Set up**\n"
@@ -960,6 +960,19 @@ class Auction(commands.Cog):
                 await dest.send(embed=embed, **({"file": self.png(card, "result.png")} if as_image else {}))
             except discord.HTTPException:
                 pass
+        # Replace the stale live player card immediately; don't leave the old lot
+        # visible during the auto-next delay after the result has been posted.
+        if mid:
+            try:
+                result_embed = discord.Embed(
+                    title=f"✅ SOLD — {p['name']}" if t else f"⏱️ UNSOLD — {p['name']}",
+                    description=(f"Sold to **{t['name']}** for **{self.money(a, p['price'])}**."
+                                if t else "This player is unsold and stored for a later round."),
+                    color=GREEN if t else RED,
+                )
+                await auction_ch.get_partial_message(mid).edit(embed=result_embed, attachments=[], view=None)
+            except discord.HTTPException:
+                pass
         await self.clear_notices(a["id"])
         self.boards(a["id"])
 
@@ -1714,10 +1727,17 @@ class Auction(commands.Cog):
         a = self.active(ctx)
         if not a or a["status"] != "live":
             return await ctx.send("Auction is not live.")
+        # A paused lot returns to the back of the queue with its bids cleared.
+        # Resume will nominate it again from the current queue order.
+        paused_player = None
+        if a["current_player"]:
+            paused_player = self.eng.skip_lot(a["id"])
+            if paused_player:
+                await self._note_message(a, f"⏸️ Auction paused — **{paused_player['name']}** returned to the back of the queue.")
         self.eng.pause(a["id"])
         self._wake(a["id"])
         self.boards(a["id"])
-        await ctx.send("⏸️ Auction paused. Clocks are stopped; `+auction resume` continues.")
+        await ctx.send("⏸️ Auction paused. The current player (if any) was returned to the queue; `+auction resume` continues.")
 
     @auction.command(name="resume")
     async def resume(self, ctx):
@@ -1834,6 +1854,29 @@ class Auction(commands.Cog):
         await ctx.send(f"↩️ Undid the sale of **{r['name']}** and refunded the team. They will be auctioned again next.")
         if a["status"] == "live":
             self._ensure(a["id"])
+
+    @auction.command(name="unsell")
+    async def unsell_player(self, ctx, *, player: str = ""):
+        """Reverse a specific mistaken sale, refund the team, and queue the player first."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("No active auction.")
+        if not player:
+            return await ctx.send("Usage: `+auction unsell <player name>`.")
+        p, err = self.eng.find_player(a["id"], player, ("sold",))
+        if err:
+            return await ctx.send(err)
+        async with self._lock(a["id"]):
+            ok, result = self.eng.undo_player_sale(a["id"], p["id"])
+            if not ok:
+                return await ctx.send(result)
+            self._wake(a["id"])
+            self.boards(a["id"])
+            await ctx.send(f"↩️ Reversed **{result['name']}**'s sale, refunded the team and placed the player at the front of the queue.")
+            if a["status"] == "live":
+                self._ensure(a["id"])
 
     @auction.command(name="undobid")
     async def undobid(self, ctx):
@@ -2004,6 +2047,22 @@ class Auction(commands.Cog):
             except discord.HTTPException:
                 pass
 
+    @auction.command(name="tradetoggle", aliases=["tradeenabled"])
+    async def trade_toggle(self, ctx, state: str = ""):
+        """Staff: enable or disable captain trades with +auction tradetoggle on|off."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("No auction has been created.")
+        state = state.lower().strip()
+        if state not in ("on", "off", "enable", "disable"):
+            return await ctx.send("Usage: `+auction tradetoggle on` or `+auction tradetoggle off`.")
+        enabled = int(state in ("on", "enable"))
+        self.db.execute("UPDATE auctions SET trade_enabled=? WHERE id=?", (enabled, a["id"]))
+        self.db.commit()
+        await ctx.send(f"🔀 Trades are now **{'enabled' if enabled else 'disabled'}** for this auction.")
+
     @commands.command(name="trade")
     @commands.guild_only()
     async def trade(self, ctx, opponent: discord.Member = None):
@@ -2011,6 +2070,8 @@ class Auction(commands.Cog):
         a = self.active(ctx)
         if not a:
             return await ctx.send("No auction has been created.")
+        if not a["trade_enabled"]:
+            return await ctx.send("Trades are currently disabled by auction staff.")
         teams = self.eng.teams(a["id"])
         mine = next((t for t in teams if t["captain"] == ctx.author.id), None)
         if not mine:
