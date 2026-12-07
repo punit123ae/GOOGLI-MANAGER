@@ -1359,6 +1359,142 @@ class Auction(commands.Cog):
         ok, r = self.eng.remove_team(a["id"], t["id"])
         await ctx.send(f"Removed **{t['name']}**." if ok else r)
 
+    @auction.command(name="shuffle")
+    async def shuffle(self, ctx):
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("No active auction.")
+        n = self.eng.shuffle(a["id"])
+        await ctx.send(f"🔀 Shuffled the queue ({n} players).")
+        self.boards(a["id"])
+
+    @auction.command(name="retain")
+    async def retain(self, ctx, *, text: str):
+        """Retention before the auction: `+auction retain Team | Player | 5m` (price comes off the purse)."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        parts = [x.strip() for x in text.split("|")]
+        price = amount(parts[2]) if len(parts) >= 3 else None
+        if not a or not price:
+            return await ctx.send("Usage: `+auction retain <team> | <player> | <price>`")
+        t, e = self.eng.find_team(a["id"], parts[0])
+        if e:
+            return await ctx.send(e)
+        ok, r = self.eng.retain(a["id"], t["id"], parts[1], price)
+        await ctx.send(f"✅ **{t['name']}** retained **{r['name']}** for {self.money(a, price)}." if ok else r)
+        self.boards(a["id"])
+
+    @auction.command(name="check", aliases=["ready", "checklist"])
+    async def check(self, ctx):
+        """Pre-auction checklist: what blocks the start, what to look at, and small tips."""
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("No active auction.")
+        problems, warnings, tips = self.eng.checklist(a["id"])
+        teams = len(self.eng.teams(a["id"]))
+        pool = len(self.eng.queue(a["id"]))
+        e = discord.Embed(title=f"{a['name']} | checklist", color=RED if problems else GREEN,
+                          description=f"Teams **{teams}** | queue **{pool}** | squad up to **{a['max_squad']}** | purse **{self.money(a, a['purse'])}** | base **{self.money(a, a['base'])}** | step **{self.money(a, a['increment'])}**")
+        e.add_field(name="Must fix" if problems else "Ready", value="\n".join("- " + x for x in problems) or "Nothing blocks the start. Type `+auction start` in the auction channel.", inline=False)
+        if warnings:
+            e.add_field(name="Look at", value="\n".join("- " + x for x in warnings), inline=False)
+        if tips:
+            e.add_field(name="Tips", value="\n".join("- " + x for x in tips)[:1000], inline=False)
+        await ctx.send(embed=e)
+
+    @auction.command(name="rename")
+    async def rename(self, ctx, *, name: str):
+        """Rename the server auction: `+auction rename My Super League`."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create the server auction first.")
+        name = " ".join(name.split())[:60]
+        if len(name) < 2:
+            return await ctx.send("Give the auction a name of at least 2 characters.")
+        self.eng.rename(a["id"], name)
+        self.boards(a["id"])
+        await self.refresh_lot_display(a["id"])
+        await ctx.send(f"Auction renamed to **{name}**.", allowed_mentions=discord.AllowedMentions.none())
+
+    @auction.command(name="reset", aliases=["wipe", "restart"])
+    async def reset(self, ctx):
+        """Delete EVERYTHING of this server's auction (name, settings, teams, players, bids, logs, history) after a confirmation."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("This server has no auction to reset.")
+        teams = len(self.eng.teams(a["id"]))
+        players = self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=?", (a["id"],)).fetchone()[0]
+        sales = len(self.eng.sales(a["id"]))
+        view = ConfirmReset(ctx.author.id)
+        msg = await ctx.send(f"**Reset the whole auction \"{a['name']}\"?** This permanently deletes the auction itself with its name and settings, **{teams}** team(s), "
+                             f"**{players}** player(s), **{sales}** sale(s), every bid, trade, log board and all session history"
+                             + (", and stops the auction that is running" if a["status"] in ("live", "paused") else "")
+                             + ". Afterwards you start from nothing with `+auction create <name>`. This cannot be undone.", view=view,
+                             allowed_mentions=discord.AllowedMentions.none())
+        await view.wait()
+        if not view.confirmed:
+            return await msg.edit(content="Reset cancelled. Nothing was changed." if view.answered else "Reset timed out. Nothing was changed.", view=None)
+        gid = ctx.guild.id
+        ids = [r["id"] for r in self.db.execute("SELECT id FROM auctions WHERE guild_id=?", (gid,)).fetchall()]
+        # remove the live messages the bot posted (boards, lot card) as far as possible, then stop everything for this server
+        doomed = []
+        for aid in ids:
+            doomed += [(r["channel_id"], r["message_id"]) for r in self.db.execute("SELECT channel_id,message_id FROM auction_logmsg WHERE auction_id=?", (aid,)).fetchall()]
+        for aid in ids:
+            await self.clear_notices(aid)
+            task = self.loops.pop(aid, None)
+            if task and not task.done():
+                task.cancel()
+            self.pending_trades.pop(aid, None)
+            for key in [k for k in self.board_sig if k[0] == aid]:
+                self.board_sig.pop(key, None)
+        for cid, mid in doomed:
+            ch = await self.get_channel_id(cid)
+            try:
+                if ch is not None:
+                    await ch.get_partial_message(mid).delete()
+            except (discord.HTTPException, AttributeError):
+                pass
+        self.eng.wipe_guild(gid)
+        await msg.edit(content="**The auction was reset completely.** Name, settings, teams, players and history are gone. Start again with `+auction create <name>`.", view=None)
+
+    @auction.command(name="photo", aliases=["pic", "picture"])
+    async def photo(self, ctx, *, args: str = ""):
+        """Give a player a picture: attach an image or add a link. `+auction photo <player> [link]`, `+auction photo <player> remove`."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create the server auction first.")
+        url = ""
+        m = re.search(r"(https?://\S+)\s*$", args)
+        if m:
+            url, args = m.group(1), args[:m.start()].strip()
+        remove = args.lower().endswith(" remove") or args.lower() == "remove"
+        if remove:
+            args = args[:-6].strip()
+        if not args:
+            return await ctx.send("Usage: `+auction photo <player> [link]` with an attached image, or `+auction photo <player> remove`.")
+        p, e = self.eng.find_player(a["id"], args, ("available", "unsold", "sold", "bidding"))
+        if e:
+            return await ctx.send(e)
+        if remove:
+            self.eng.set_photo(p["id"], None)
+            return await ctx.send(f"Removed the picture of **{p['name']}**; their Discord avatar (or a letter) is used again.")
+        data, err = await self.read_image(ctx, url)
+        if err:
+            return await ctx.send(err)
+        self.eng.set_photo(p["id"], data)
+        await self.refresh_lot_display(a["id"])
+        await ctx.send(f"Picture saved for **{p['name']}**.", file=self.png(data, "photo.png"))
+
     @team_group.command(name="color", aliases=["colour"])
     async def team_color(self, ctx, *, args: str):
         """`+auction team color <team> #ff8800` (or `reset`)."""

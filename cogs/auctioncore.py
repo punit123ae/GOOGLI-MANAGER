@@ -663,6 +663,16 @@ class Engine:
                 continue
         return out
 
+    def wipe_guild(self, gid):
+        """Delete every auction of this server (settings, teams, players, bids, logs, sessions). Returns the removed auction ids."""
+        ids = [r["id"] for r in self.db.execute("SELECT id FROM auctions WHERE guild_id=?", (gid,)).fetchall()]
+        for aid in ids:
+            for table in ("auction_bids", "auction_events", "auction_players", "auction_teams", "auction_logmsg", "auction_logch", "auction_cats", "auction_sessions"):
+                self.db.execute(f"DELETE FROM {table} WHERE auction_id=?", (aid,))
+            self.db.execute("DELETE FROM auctions WHERE id=?", (aid,))
+        self.db.commit()
+        return ids
+
     def hot_players(self, aid, limit=5):
         return self.db.execute("SELECT p.name,p.bids,p.price,p.base,p.status,t.name team FROM auction_players p LEFT JOIN auction_teams t ON t.id=p.team_id "
                                "WHERE p.auction_id=? AND p.bids>0 ORDER BY p.bids DESC, p.price DESC LIMIT ?", (aid, limit)).fetchall()
