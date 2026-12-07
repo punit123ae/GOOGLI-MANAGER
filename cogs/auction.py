@@ -1001,6 +1001,10 @@ class Auction(commands.Cog):
                     if not a or a["status"] != "live":
                         return
                     if not a["current_player"]:
+                        # Manual mode must not nominate players automatically.
+                        # Staff use +auction next to advance after each result.
+                        if not a["auto_next"]:
+                            return
                         if not await self._advance(aid):
                             return
                         continue
@@ -1796,14 +1800,23 @@ class Auction(commands.Cog):
             return await ctx.send("Auction is not live.")
         if a["current_player"]:
             return await ctx.send("Finish the current player first (`+auction sold`, `unsold` or `skip`).")
-        if query:
-            p, e = self.eng.find_player(a["id"], query, ("available", "unsold"))
-            if e:
-                return await ctx.send(e)
-            self.db.execute("UPDATE auction_players SET status='available',seq=(SELECT COALESCE(MIN(seq),1)-1 FROM auction_players WHERE auction_id=?) WHERE id=?", (a["id"], p["id"]))
-            self.db.commit()
+        async with self._lock(a["id"]):
+            a = self.eng.get(a["id"])
+            if a["current_player"]:
+                return await ctx.send("A player is already on the block.")
+            if query:
+                p, e = self.eng.find_player(a["id"], query, ("available", "unsold"))
+                if e:
+                    return await ctx.send(e)
+                self.db.execute(
+                    "UPDATE auction_players SET status='available',seq=(SELECT COALESCE(MIN(seq),1)-1 FROM auction_players WHERE auction_id=?) WHERE id=?",
+                    (a["id"], p["id"]),
+                )
+                self.db.commit()
+            if not await self._advance(a["id"]):
+                return await ctx.send("There are no eligible players left to bring up.")
         self._ensure(a["id"])
-        await ctx.send("🔨 Next player coming up.")
+        await ctx.send("🔨 Next player is on the block.")
 
     @auction.command(name="skip")
     async def skip(self, ctx):
