@@ -20,6 +20,10 @@ from .auctioncore import OPTIONS, MONEY_OPTIONS, Engine, amount, looks_like_bid,
 log = logging.getLogger(__name__)
 DB = Path(__file__).resolve().parent.parent / "auction.db"
 GOLD, GREEN, RED, BLUE = 0xFFCE5A, 0x3EE0AC, 0xFF6470, 0x64B9FF
+# Seconds the bot still waits after the clock hits zero before it settles a player. A bid typed in the last moments
+# needs a moment to travel to the bot, so it must still be able to extend the clock.
+CLOSE_GRACE = 1.5
+
 HELP = (
     "**Set up**\n"
     "`+auction create <name> [purse] [base] [increment] [squad]`\n"
@@ -950,6 +954,15 @@ class Auction(commands.Cog):
                         except asyncio.TimeoutError:
                             pass
                         continue
+                    if left > -CLOSE_GRACE:
+                        # clock is at zero: give late bids still on their way a moment to arrive
+                        ev = self._event(aid)
+                        ev.clear()
+                        try:
+                            await asyncio.wait_for(ev.wait(), left + CLOSE_GRACE)
+                        except asyncio.TimeoutError:
+                            pass
+                        continue
                     await self._close(aid)
                     a = self.eng.get(aid)
                     if a and a["status"] == "live":
@@ -1004,7 +1017,7 @@ class Auction(commands.Cog):
 
     async def _close_locked(self, aid):
         a = self.eng.get(aid)
-        if not a or not a["current_player"] or (a["deadline"] or 0) > time.time():
+        if not a or not a["current_player"] or (a["deadline"] or 0) + CLOSE_GRACE > time.time():
             return
         p = self.eng.current(a)
         if not a["current_team"]:
@@ -1675,7 +1688,7 @@ class Auction(commands.Cog):
         if not team_name:
             if not a["current_team"]:
                 return await ctx.send("No bids yet. Use `+auction unsold`, or `+auction sold <team>` to award at base price.")
-            self.db.execute("UPDATE auctions SET deadline=? WHERE id=?", (time.time() - 1, a["id"]))
+            self.db.execute("UPDATE auctions SET deadline=? WHERE id=?", (time.time() - CLOSE_GRACE - 1, a["id"]))
             self.db.commit()
             self._wake(a["id"])
             return await ctx.message.add_reaction("✅")
