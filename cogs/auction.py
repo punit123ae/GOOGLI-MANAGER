@@ -2426,9 +2426,12 @@ class Auction(commands.Cog):
                 sheet.sheet_view.showGridLines = False
             wb.save(path)
             wb.close()
-        except Exception:
+        except Exception as exc:
             log.exception("auction Excel export failed")
-            return await ctx.send("Could not create the Excel workbook. Check the bot console for the export error.")
+            # Show the short exception to staff so missing packages / schema issues
+            # can be diagnosed without needing access to the host console.
+            detail = f"{type(exc).__name__}: {str(exc)[:350]}"
+            return await ctx.send(f"Could not create the Excel workbook.\nError: `{discord.utils.escape_markdown(detail)}`")
 
         verb = "Updated" if action in ("update", "refresh") else "Created"
         await ctx.send(f"{verb} the auction workbook with the latest players, bids and trades:", file=discord.File(str(path), filename=f"auction_{a['id']}.xlsx"))
