@@ -3,6 +3,8 @@
 Every render_* takes plain dicts (built in cogs/auction.py) and returns PNG bytes.
 """
 import io
+import math
+import threading
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
@@ -17,42 +19,79 @@ TOP, BOTTOM = 150, 852
 
 W, H = 1600, 900
 EMERALD = (46, 204, 150)
-BG_TOP, BG_BOT = (7, 10, 16), (14, 18, 30)
-PANEL, EDGE = (17, 22, 33), (42, 52, 72)
+
+
+THEMES = {
+    1: dict(top=(7, 10, 16), bot=(14, 18, 30), panel=(17, 22, 33), edge=(42, 52, 72), beams=(EMERALD, GOLD), dot=(30, 38, 54), tag=GOLD),
+    2: dict(top=(8, 38, 24), bot=(5, 24, 16), panel=(10, 44, 30), edge=(40, 110, 78), beams=((255, 255, 255), (120, 230, 160)), dot=None, tag=(240, 240, 235)),
+    3: dict(top=(20, 8, 40), bot=(10, 6, 26), panel=(26, 16, 52), edge=(90, 62, 140), beams=((200, 120, 255), GOLD), dot=(60, 40, 100), tag=(255, 196, 70)),
+}
+_current = threading.local()
+
+
+def _themed(fn):
+    """Render with the theme named in data['theme'] (1 Floodlight, 2 Pitch, 3 Royal night)."""
+    def wrapper(data):
+        _current.theme = THEMES.get(int(data.get("theme") or 1), THEMES[1])
+        _current.number = int(data.get("theme") or 1) if int(data.get("theme") or 1) in THEMES else 1
+        return fn(data)
+    wrapper.__name__ = fn.__name__
+    wrapper.__doc__ = fn.__doc__
+    return wrapper
+
+
+def _th():
+    return getattr(_current, "theme", THEMES[1])
 
 
 class _Stage:
-    """Auction-only look: floodlit dark stadium, flat panels with a coloured notch (not the glass cards used elsewhere)."""
+    """Auction-only look: flat panels with a coloured notch (not the glass cards used elsewhere), drawn per theme."""
 
     def __init__(self, accent):
-        img = Image.new("RGB", (W, H), BG_TOP)
+        t = _th()
+        img = Image.new("RGB", (W, H), t["top"])
         px = ImageDraw.Draw(img)
         for y in range(H):
-            px.line((0, y, W, y), fill=_mix(BG_TOP, BG_BOT, y / H))
+            px.line((0, y, W, y), fill=_mix(t["top"], t["bot"], y / H))
+        number = getattr(_current, "number", 1)
+        if number == 2:  # mown-grass stripes and pitch markings
+            for i, x in enumerate(range(0, W, 100)):
+                if i % 2 == 0:
+                    px.rectangle((x, 0, x + 99, H), fill=_mix(t["top"], (30, 90, 55), 0.35))
+            px.rounded_rectangle((-40, 130, W + 40, H + 40), radius=60, outline=(60, 140, 100), width=3)
+            px.ellipse((W // 2 - 260, 200, W // 2 + 260, 720), outline=(50, 120, 85), width=3)
         beams = Image.new("RGB", (W, H), (0, 0, 0))
         bd = ImageDraw.Draw(beams)
-        for x0, w, col in ((-80, 260, accent), (420, 200, EMERALD), (1050, 240, GOLD), (1500, 200, accent)):
-            bd.polygon([(x0 + w // 2, -20), (x0 + w // 2 + 60, -20), (x0 + w + 420, H), (x0 - 300, H)], fill=_mix((0, 0, 0), col, 0.22))
-        beams = beams.filter(ImageFilter.GaussianBlur(60))
-        img = ImageChops.add(img, beams)
+        cols = t["beams"]
+        for x0, w, col in ((-80, 260, accent if number == 1 else cols[0]), (420, 200, cols[0]), (1050, 240, cols[1]), (1500, 200, accent if number == 1 else cols[1])):
+            bd.polygon([(x0 + w // 2, -20), (x0 + w // 2 + 60, -20), (x0 + w + 420, H), (x0 - 300, H)], fill=_mix((0, 0, 0), col, 0.22 if number != 2 else 0.12))
+        img = ImageChops.add(img, beams.filter(ImageFilter.GaussianBlur(60)))
         dots = ImageDraw.Draw(img)
-        for gx in range(20, W, 40):
-            for gy in range(170, H, 40):
-                dots.point((gx, gy), fill=(30, 38, 54))
+        if number == 3:  # hexagon lattice
+            for gx in range(0, W, 90):
+                for gy in range(170, H, 78):
+                    ox = 45 if (gy // 78) % 2 else 0
+                    cx, cy = gx + ox, gy
+                    dots.polygon([(cx + 30 * math.cos(k * 1.0472), cy + 30 * math.sin(k * 1.0472)) for k in range(6)], outline=t["dot"])
+        elif t["dot"]:
+            for gx in range(20, W, 40):
+                for gy in range(170, H, 40):
+                    dots.point((gx, gy), fill=t["dot"])
         self.image = img
         self.d = ImageDraw.Draw(img)
         self.accent = accent
 
     def panel(self, box, color):
+        t = _th()
         x1, y1, x2, y2 = box
-        self.d.rounded_rectangle(box, radius=14, fill=PANEL, outline=EDGE, width=2)
+        self.d.rounded_rectangle(box, radius=14, fill=t["panel"], outline=t["edge"], width=2)
         self.d.rounded_rectangle((x1 + 22, y1 - 1, x1 + 110, y1 + 4), radius=3, fill=color)
 
 
 def _page(title, subtitle, badge, boxes, colors, accent_a=EMERALD, accent_b=VIOLET, badge_color=GOLD):
     c = _Stage(colors[0] if colors else accent_a)
     d = c.d
-    d.polygon([(50, 30), (66, 30), (50, 118), (34, 118)], fill=GOLD)
+    d.polygon([(50, 30), (66, 30), (50, 118), (34, 118)], fill=_th()["tag"])
     for box, color in zip(boxes, colors):
         c.panel(box, color)
     _title(d, (92, 58), _clip(d, title, 1050, 40, "head"), 40, WHITE, "lm", "head")
@@ -96,6 +135,7 @@ def _stat(d, x, y, w, label, value, color, size=40):
 
 
 # ======================================================================================================== on the block
+@_themed
 def render_lot(data):
     """data: auction, name, pos, base, prev_team, lot, total, round, rounds, avatar, upcoming[{name,base}], teams[...],
     bid (current amount, 0 = none), leader (team name), next_bid, recent[{team,amount}], methods (text), currency_display"""
@@ -117,7 +157,7 @@ def render_lot(data):
     _text(d, (440, 440), "BASE PRICE", 16, MUTED, "lm")
     _title(d, (440, 490), short(data["base"]), 64, WHITE, "lm", "head")
     _text(d, (440, 540), f"{data['base']:,} {cur}", 18, DIM, "lm")
-    d.line((90, 560, 860, 560), fill=EDGE, width=2)
+    d.line((90, 560, 860, 560), fill=_th()["edge"], width=2)
     _text(d, (90, 604), "HOW TO BID", 16, EMERALD, "lm")
     _text(d, (90, 646), _clip(d, data.get("methods") or "Bidding is closed", 760, 24), 24, WHITE, "lm")
     _text(d, (90, 800), f"Round {data['round']}  |  {data['lot']} of {data['total']} players", 17, DIM, "lm")
@@ -152,6 +192,7 @@ def render_lot(data):
 
 
 # ======================================================================================================== sold / unsold
+@_themed
 def render_result(data):
     """data: auction, name, category, status('sold'|'unsold'), team, price, base, bids, rtm, retained, left, count, max, avatar"""
     sold = data["status"] == "sold"
@@ -189,6 +230,7 @@ def render_result(data):
 
 
 # ======================================================================================================== squad
+@_themed
 def render_squad(data):
     """data: auction, team, captain(str), purse, spent, remaining, count, max, rtm, players[{name,category,price,retained}], categories{label:n}"""
     boxes = [(50, TOP, 1060, BOTTOM), (1080, TOP, 1550, BOTTOM)]
@@ -236,6 +278,7 @@ def render_squad(data):
 
 
 # ======================================================================================================== summary
+@_themed
 def render_summary(data):
     """data: auction, teams[{name,count,spent,remaining,purse,max}], top[{name,team,price,base}], sold, unsold, retained, total, avg, war, multiple"""
     boxes = [(50, TOP, 960, BOTTOM), (980, TOP, 1550, BOTTOM)]

@@ -168,7 +168,7 @@ NEW_COLUMNS = {
                  "view_message": "INTEGER", "next_delay": "INTEGER DEFAULT 4", "bid_timer": "INTEGER DEFAULT 15", "min_squad": "INTEGER DEFAULT 0",
                  "unit": "INTEGER DEFAULT 1", "tiers": "TEXT DEFAULT ''", "rounds": "INTEGER DEFAULT 2", "round": "INTEGER DEFAULT 1",
                  "rtm_default": "INTEGER DEFAULT 0", "paused_left": "REAL", "reserve": "INTEGER DEFAULT 1", "ended_at": "REAL",
-                 "display": "TEXT DEFAULT 'image'", "allow_btn": "INTEGER DEFAULT 1", "allow_cmd": "INTEGER DEFAULT 1", "allow_num": "INTEGER DEFAULT 1"},
+                 "display": "TEXT DEFAULT 'image'", "allow_btn": "INTEGER DEFAULT 1", "allow_cmd": "INTEGER DEFAULT 1", "allow_num": "INTEGER DEFAULT 1", "theme": "INTEGER DEFAULT 1"},
     "auction_teams": {"rtm": "INTEGER DEFAULT 0"},
     "auction_players": {"session_id": "INTEGER", "user_id": "INTEGER", "pos": "TEXT", "prev_team": "TEXT", "bids": "INTEGER DEFAULT 0", "retained": "INTEGER DEFAULT 0"},
 }
@@ -460,6 +460,15 @@ class Engine:
 
     def unsold_players(self, aid):
         return self.db.execute("SELECT * FROM auction_players WHERE auction_id=? AND status='unsold' ORDER BY seq", (aid,)).fetchall()
+
+    THEMES = {1: "Floodlight", 2: "Pitch", 3: "Royal night"}
+
+    def set_theme(self, aid, n):
+        if n not in self.THEMES:
+            return False
+        self.db.execute("UPDATE auctions SET theme=? WHERE id=?", (n, aid))
+        self.db.commit()
+        return True
 
     def set_display(self, aid, mode):
         if mode not in ("image", "embed"):

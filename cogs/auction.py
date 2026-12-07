@@ -224,7 +224,7 @@ class Auction(commands.Cog):
     async def lot_card(self, a, p):
         n, total = self.eng.lot_number(a["id"], p)
         leader = self.eng.team_by_id(a["current_team"]) if a["current_team"] else None
-        data = {"auction": a["name"], "currency_display": self.currency_label(a), "name": p["name"], "category": "", "pos": p["pos"], "base": p["base"], "prev_team": p["prev_team"],
+        data = {"auction": a["name"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "name": p["name"], "category": "", "pos": p["pos"], "base": p["base"], "prev_team": p["prev_team"],
                 "lot": n, "total": total, "round": a["round"], "rounds": a["rounds"], "avatar": await self.avatar_bytes(a["guild_id"], p["user_id"]),
                 "upcoming": [{"name": r["name"], "base": r["base"]} for r in self.eng.upcoming(a["id"], 5)], "teams": self.team_rows(a), "guild": self.guild_name(a["guild_id"]),
                 "bid": a["current_bid"] if a["current_team"] else 0, "leader": leader["name"] if leader else None, "next_bid": self.eng.min_bid(a, p),
@@ -232,7 +232,7 @@ class Auction(commands.Cog):
         return await self.render("render_lot", data)
 
     async def result_card(self, a, p, team=None, rtm=False):
-        data = {"auction": a["name"], "currency_display": self.currency_label(a), "name": p["name"], "category": "", "base": p["base"], "bids": p["bids"], "rtm": rtm,
+        data = {"auction": a["name"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "name": p["name"], "category": "", "base": p["base"], "bids": p["bids"], "rtm": rtm,
                 "status": "sold" if team else "unsold", "avatar": await self.avatar_bytes(a["guild_id"], p["user_id"]), "guild": self.guild_name(a["guild_id"])}
         if team:
             t = self.eng.team_by_id(team)
@@ -244,13 +244,13 @@ class Auction(commands.Cog):
         a = s["auction"]
         teams = [{"name": t["name"], "count": t["count"], "spent": t["spent"], "remaining": t["remaining"], "purse": t["purse"], "max": a["max_squad"]} for t in s["teams"]]
         top = [{"name": r["name"], "team": r["team"], "price": r["price"], "base": r["base"]} for r in s["top"]]
-        return {"auction": a["name"], "currency_display": self.currency_label(a), "teams": teams, "top": top, "sold": s["sold"], "unsold": s["unsold"], "retained": s["retained"], "total": s["total"], "avg": s["avg"],
+        return {"auction": a["name"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "teams": teams, "top": top, "sold": s["sold"], "unsold": s["unsold"], "retained": s["retained"], "total": s["total"], "avg": s["avg"],
                 "war": s["war"], "multiple": s["multiple"], "left": s["left"], "final": final, "guild": self.guild_name(a["guild_id"])}
 
     def squad_data(self, a, t):
         squad = self.eng.squad(a["id"], t["id"])
         member = self.bot.get_guild(a["guild_id"]).get_member(t["captain"]) if t["captain"] and self.bot.get_guild(a["guild_id"]) else None
-        return {"auction": a["name"], "currency_display": self.currency_label(a), "team": t["name"], "captain": member.name if member else "not set", "purse": t["purse"], "spent": t["spent"],
+        return {"auction": a["name"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "team": t["name"], "captain": member.name if member else "not set", "purse": t["purse"], "spent": t["spent"],
                 "remaining": self.eng.remaining(t), "count": len(squad), "max": a["max_squad"], "rtm": t["rtm"] or 0,
                 "players": [{"name": p["name"], "category": "", "price": p["price"], "retained": bool(p["retained"])} for p in squad],
                 "categories": {}, "guild": self.guild_name(a["guild_id"])}
@@ -1500,6 +1500,28 @@ class Auction(commands.Cog):
         if not self.eng.set_display(a["id"], mode.lower()):
             return await ctx.send("Use `image` or `embed`.")
         await ctx.send(f"✅ Display is now **{mode.lower()}** (applies from the next player).")
+
+    @auction.command(name="theme", aliases=["look", "style"])
+    async def theme(self, ctx, number: int = 0):
+        """Pick the look of the auction pictures: `+auction theme 1` Floodlight, `2` Pitch, `3` Royal night."""
+        a = self.active(ctx) or (self.eng.latest(ctx.guild.id) if ctx.guild else None)
+        if not a:
+            return await ctx.send("No auction has been created.")
+        names = self.eng.THEMES
+        if not number:
+            lines = "\n".join(f"`{k}` **{v}**" + (" (current)" if k == (a["theme"] or 1) else "") for k, v in names.items())
+            return await ctx.send(f"**Auction picture themes**\n{lines}\nChange it with `+auction theme <number>`.")
+        if not await self.need_staff(ctx):
+            return
+        if not self.eng.set_theme(a["id"], number):
+            return await ctx.send("Pick one of: " + ", ".join(f"{k} ({v})" for k, v in names.items()))
+        await self.refresh_lot_display(a["id"])
+        a = self.eng.get(a["id"])
+        card = await self.render("render_lot", {"auction": a["name"], "theme": number, "name": "Sample Player", "pos": "Batter", "base": a["base"], "prev_team": "", "lot": 1, "total": 20,
+                                               "round": 1, "rounds": 1, "avatar": None, "upcoming": [{"name": "Next Player", "base": a["base"]}], "teams": [], "bid": a["base"] * 12,
+                                               "leader": "Sample Team", "next_bid": a["base"] * 13, "recent": [{"team": "Sample Team", "amount": a["base"] * 12}],
+                                               "methods": self.methods_text(a), "currency_display": self.currency_label(a)})
+        await ctx.send(f"✅ Theme is now **{names[number]}**. New cards use it from now on.", file=self.png(card, "theme.png"))
 
     @auction.command(name="bidding")
     async def bidding(self, ctx, method: str = "", state: str = ""):
