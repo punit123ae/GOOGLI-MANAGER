@@ -203,8 +203,6 @@ OPTIONS = {
     "base": ("base", 1, 10**12, "default base price"),
     "purse": ("purse", 1, 10**15, "starting purse of every team"),
     "unit": ("unit", 1, 10**9, "what a bare number means: with 1000, typing 100 bids 100K"),
-    "rounds": ("rounds", 1, 10, "auction rounds; unsold players come back for each extra round"),
-    "rtm": ("rtm_default", 0, 20, "Right-to-Match cards per team"),
     "reserve": ("reserve", 0, 1, "1 = teams must keep enough purse to fill their squad at base price"),
     "auto": ("auto_next", 0, 1, "1 = fully automatic, 0 = staff run +auction next after every player"),
 }
@@ -316,15 +314,13 @@ class Engine:
                 value = None
         if value is None or not lo <= value <= hi:
             return False, f"`{key}` needs a value between {lo:,} and {hi:,}."
-        if key in ("purse", "rtm") and a["status"] != "setup":
+        if key == "purse" and a["status"] != "setup":
             return False, f"`{key}` can only be changed before the auction starts."
         self.db.execute(f"UPDATE auctions SET {col}=? WHERE id=?", (value, aid))
         if key == "base":
             self.db.execute("UPDATE auction_players SET base=? WHERE auction_id=? AND status IN ('available','unsold')", (value, aid))
         if key == "purse":
             self.db.execute("UPDATE auction_teams SET purse=? WHERE auction_id=?", (value, aid))
-        if key == "rtm":
-            self.db.execute("UPDATE auction_teams SET rtm=? WHERE auction_id=?", (value, aid))
         if key in ("timer", "bidtimer") and a["current_player"] and a["deadline"] and a["status"] == "live":
             seconds = value if key == "timer" and not a["current_team"] else None
             if seconds:
@@ -598,6 +594,64 @@ class Engine:
                         "ended_at=NULL,current_session_id=? WHERE id=?", (session.lastrowid, aid))
         self.db.commit()
 
+    # ------------------------------------------------------------------------------------------ trades
+    def trade_check(self, aid, ta, tb, give, get, cash):
+        """give: player ids ta hands to tb; get: player ids tb hands to ta; cash > 0 means ta pays tb. Returns (ok, message)."""
+        a = self.get(aid)
+        if ta == tb:
+            return False, "A team cannot trade with itself."
+        if not give and not get and not cash:
+            return False, "Nothing to trade."
+        A, B = self.team_by_id(ta), self.team_by_id(tb)
+        if not A or not B:
+            return False, "Team not found."
+        gp, rp = [self.player_by_id(i) for i in give], [self.player_by_id(i) for i in get]
+        for p, owner in [(p, A) for p in gp] + [(p, B) for p in rp]:
+            if not p or p["status"] != "sold" or p["team_id"] != owner["id"]:
+                return False, f"{p['name'] if p else 'A player'} is not in {owner['name']}'s squad."
+        if len(set(give)) != len(give) or len(set(get)) != len(get):
+            return False, "A player is listed twice."
+        if self.count(aid, ta) - len(give) + len(get) > a["max_squad"]:
+            return False, f"{A['name']} would have more than {a['max_squad']} players."
+        if self.count(aid, tb) - len(get) + len(give) > a["max_squad"]:
+            return False, f"{B['name']} would have more than {a['max_squad']} players."
+        out_a, in_a = sum(p["price"] or 0 for p in gp), sum(p["price"] or 0 for p in rp)
+        spent_a = A["spent"] - out_a + in_a + cash
+        spent_b = B["spent"] + out_a - in_a - cash
+        if spent_a > A["purse"]:
+            return False, f"{A['name']} cannot afford this trade."
+        if spent_b > B["purse"]:
+            return False, f"{B['name']} cannot afford this trade."
+        return True, ""
+
+    def execute_trade(self, aid, ta, tb, give, get, cash):
+        ok, why = self.trade_check(aid, ta, tb, give, get, cash)
+        if not ok:
+            return False, why
+        gp, rp = [self.player_by_id(i) for i in give], [self.player_by_id(i) for i in get]
+        out_a, in_a = sum(p["price"] or 0 for p in gp), sum(p["price"] or 0 for p in rp)
+        self.db.execute("UPDATE auction_teams SET spent=spent-?+?+? WHERE id=?", (out_a, in_a, cash, ta))
+        self.db.execute("UPDATE auction_teams SET spent=spent+?-?-? WHERE id=?", (out_a, in_a, cash, tb))
+        for pid in give:
+            self.db.execute("UPDATE auction_players SET team_id=? WHERE id=?", (tb, pid))
+        for pid in get:
+            self.db.execute("UPDATE auction_players SET team_id=? WHERE id=?", (ta, pid))
+        self.log(aid, "trade", f"{ta}:{tb}:{','.join(map(str, give))}:{','.join(map(str, get))}:{cash}")
+        self.db.commit()
+        return True, ""
+
+    def trades(self, aid, limit=10):
+        out = []
+        for ev in self.db.execute("SELECT * FROM auction_events WHERE auction_id=? AND kind='trade' ORDER BY id DESC LIMIT ?", (aid, limit)).fetchall():
+            try:
+                ta, tb, give, get, cash = ev["payload"].split(":")
+                names = lambda ids: [(self.player_by_id(int(i)) or {"name": "?"})["name"] for i in ids.split(",") if i]
+                A, B = self.team_by_id(int(ta)), self.team_by_id(int(tb))
+                out.append({"at": ev["at"], "a": A["name"] if A else "?", "b": B["name"] if B else "?", "give": names(give), "get": names(get), "cash": int(cash)})
+            except (ValueError, TypeError):
+                continue
+        return out
+
     def hot_players(self, aid, limit=5):
         return self.db.execute("SELECT p.name,p.bids,p.price,p.base,p.status,t.name team FROM auction_players p LEFT JOIN auction_teams t ON t.id=p.team_id "
                                "WHERE p.auction_id=? AND p.bids>0 ORDER BY p.bids DESC, p.price DESC LIMIT ?", (aid, limit)).fetchall()
@@ -803,9 +857,11 @@ class Engine:
         return self.player_by_id(pid)
 
     def reauction(self, aid):
-        n = self.db.execute("UPDATE auction_players SET status='available' WHERE auction_id=? AND status='unsold'", (aid,)).rowcount
+        rows = self.db.execute("SELECT id FROM auction_players WHERE auction_id=? AND status='unsold' ORDER BY seq", (aid,)).fetchall()
+        for r in rows:
+            self.db.execute("UPDATE auction_players SET status='available',seq=? WHERE id=?", (self.next_seq(aid), r["id"]))
         self.db.commit()
-        return n
+        return len(rows)
 
     def unsold_count(self, aid):
         return self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND status='unsold'", (aid,)).fetchone()[0]
@@ -858,6 +914,8 @@ class Engine:
         p = self.player_by_id(pid)
         if not p or p["status"] != "sold":
             return False, "That player is no longer sold."
+        if p["team_id"] != tid:
+            return False, "That player was traded after the sale, so it cannot be undone."
         low = self.db.execute("SELECT COALESCE(MIN(seq),1) FROM auction_players WHERE auction_id=?", (aid,)).fetchone()[0]
         if a["current_player"]:
             self.skip_lot(aid)

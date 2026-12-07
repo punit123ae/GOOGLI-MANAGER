@@ -143,7 +143,7 @@ def render_lot(data):
     cur = data.get("currency_display", "HCG")
     boxes = [(50, TOP, 900, BOTTOM), (920, TOP, 1550, 560), (920, 580, 1550, BOTTOM)]
     badge = f"LOT {data['lot']} / {data['total']}"
-    sub = f"Round {data['round']} of {data['rounds']}" if data.get("rounds", 1) > 1 else "Live auction"
+    sub = "Live auction"
     c, d = _page(data["auction"], sub, badge, boxes, [color, GOLD, EMERALD])
     _avatar(c, data.get("avatar"), 250, 330, 140, data["name"], color)
     name = data["name"]
@@ -160,7 +160,7 @@ def render_lot(data):
     d.line((90, 560, 860, 560), fill=_th()["edge"], width=2)
     _text(d, (90, 604), "HOW TO BID", 16, EMERALD, "lm")
     _text(d, (90, 646), _clip(d, data.get("methods") or "Bidding is closed", 760, 24), 24, WHITE, "lm")
-    _text(d, (90, 800), f"Round {data['round']}  |  {data['lot']} of {data['total']} players", 17, DIM, "lm")
+    _text(d, (90, 800), f"Player {data['lot']} of {data['total']}", 17, DIM, "lm")
 
     bid = data.get("bid") or 0
     _text(d, (954, 198), "CURRENT BID" if bid else "OPENING PRICE", 18, GOLD, "lm")
@@ -191,7 +191,7 @@ def render_lot(data):
         _text(d, (990, y), _clip(d, p["name"], 360, 21), 21, WHITE, "lm")
         _text(d, (1520, y), short(p["base"]), 21, MUTED, "rm", "head")
     if not nxt:
-        _text(d, (956, 680), "Last player of this round", 20, MUTED, "lm")
+        _text(d, (956, 680), "Last player in the queue", 20, MUTED, "lm")
     _footer(c, "Googli Manager auction", data.get("guild"))
     return _png(c.image)
 
@@ -202,7 +202,7 @@ def render_result(data):
     """data: auction, name, category, status('sold'|'unsold'), team, price, base, bids, rtm, retained, left, count, max, avatar"""
     sold = data["status"] == "sold"
     team_color = tuple(data["team_color"]) if data.get("team_color") else None
-    accent = GOLD if data.get("rtm") else (team_color or UP) if sold else DOWN
+    accent = (team_color or UP) if sold else DOWN
     color = _player_color(data["name"])
     boxes = [(50, TOP, 790, BOTTOM), (810, TOP, 1550, BOTTOM)]
     c, d = _page(data["auction"], "Result", "SOLD" if sold else "UNSOLD", boxes, [color, accent], badge_color=accent)
@@ -216,7 +216,7 @@ def render_result(data):
         _text(d, (420, 740), f"{data['bids']} bids", 20, DIM, "mm")
 
     if sold:
-        label = "RIGHT TO MATCH" if data.get("rtm") else ("RETAINED" if data.get("retained") else "SOLD")
+        label = "RETAINED" if data.get("retained") else "SOLD"
         _title(d, (1180, 232), label, 76, accent, "mm", "head")
         _text(d, (1180, 312), "TO", 20, MUTED, "mm")
         wide = 660
@@ -234,7 +234,7 @@ def render_result(data):
     else:
         _title(d, (1180, 360), "UNSOLD", 92, DOWN, "mm", "head")
         _text(d, (1180, 450), "No team could or would pay the base price.", 22, MUTED, "mm")
-        _text(d, (1180, 500), "Unsold players come back in the next round.", 20, DIM, "mm")
+        _text(d, (1180, 500), "Stored as unsold. Staff can bring them back later.", 20, DIM, "mm")
     _footer(c, "Googli Manager auction", data.get("guild"))
     return _png(c.image)
 
@@ -270,7 +270,7 @@ def render_squad(data):
 
     _stat(d, 1110, 184, 410, "Purse left", short(data["remaining"]), UP, 46)
     _stat(d, 1110, 304, 195, "Spent", short(data["spent"]), GOLD, 32)
-    _stat(d, 1325, 304, 195, "RTM cards", str(data.get("rtm", 0)), VIOLET, 32)
+    _stat(d, 1325, 304, 195, "Slots left", str(max(0, data["max"] - data["count"])), VIOLET, 32)
     _bar(d, 1110, 1520, 438, 14, data["remaining"] / max(1, data["purse"]), UP)
     _text(d, (1110, 480), f"of {short(data['purse'])} total purse", 16, MUTED, "lm")
     cats = data.get("categories") or {}

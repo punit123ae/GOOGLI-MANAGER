@@ -23,7 +23,7 @@ GOLD, GREEN, RED, BLUE = 0xFFCE5A, 0x3EE0AC, 0xFF6470, 0x64B9FF
 HELP = (
     "**Set up**\n"
     "`+auction create <name> [purse] [base] [increment] [squad]`\n"
-    "`+settings` explains every setting • `+setbaseprice` `+setincrement` `+setpurse` `+setautosell` `+setautonext` `+setfirstbid` `+setsquadsize` `+setminsquad` `+setrounds` `+setrtm` • `+auction currency Name | Symbol`\n"
+    "`+settings` explains every setting • `+setbaseprice` `+setincrement` `+setpurse` `+setautosell` `+setautonext` `+setfirstbid` `+setsquadsize` `+setminsquad` • `+auction currency Name | Symbol`\n"
     "`+auction team create <name>` • `team bulk` (`Team | @captain` per line) • `team captain <team> <member>`\n"
     "`+add <@member or name>` puts players in the queue (`+add @a @b` or `+add Name1, Name2`)\n"
     "`+setsoldlogs #ch` • `+setunsoldlogs` • `+setpurselogs` • `+setsquadlogs` • `+setsummarylogs` • `+setqueuelogs` • `+setbidlogs` (each takes `#channel`, `off` or `reset`; sold/unsold post a new message per player, the rest edit one message)\n"
@@ -31,7 +31,8 @@ HELP = (
     "`+auction display image|embed` • `+auction theme 1|2|3` • `+auction bidding buttons|cmd|numbers|all` • `+auction how` • `+auction check`\n"
     "`+auction rename <name>` • `+auction reset` (asks to confirm) • `+brandname <text>` changes the name printed on pictures\n"
     "`+auction team color <team> #hex` • `+auction team logo <team>` (attach image) • `+auction photo <player>` (attach image)\n\n"
-    "**Queue**: `+queue` see it • `+add` • `+remove <player>` • `+first <player>` • `+shuffle` • `+now` player on the block\n\n"
+    "**Queue**: `+queue [page]` next 10 • `+add` • `+remove <player>` • `+first <player>` • `+shuffle` • `+now` player on the block\n"
+    "**Unsold** players are stored, never auctioned again by themselves: `+startunsolds` brings them back and starts. **Trades**: `+trade` between captains, `+trades` history\n\n"
     "**Run**: `+auction start` starts a session in your saved server auction. The server auction stays available after a session ends. Every bid and each player result is a new message; one countdown message edits itself and live log boards update automatically. Use `+auction sessions` to view sessions.\n"
     "`pause` `resume` `skip` `sold [team]` `unsold` `next <player>` `undo` `undobid` `reauction` `end`\n\n"
     "**Bid** (captains): the buttons, `+b` (next step) / `+b 300` / `+b 2.5m`, or just type `300` in the channel.\n\n"
@@ -91,6 +92,53 @@ class ConfirmReset(discord.ui.View):
         self.stop()
 
 
+class TradeView(discord.ui.View):
+    """Accept / decline buttons for a trade proposal. Only the other captain accepts; the proposer can cancel."""
+
+    def __init__(self, cog, aid, ta, tb, give, get, cash, proposer_id):
+        super().__init__(timeout=300)
+        self.cog, self.aid, self.ta, self.tb = cog, aid, ta, tb
+        self.give, self.get, self.cash, self.proposer_id = give, get, cash, proposer_id
+        self.message = None
+        self.done = False
+
+    async def on_timeout(self):
+        if self.message and not self.done:
+            try:
+                await self.message.edit(content="Trade proposal expired.", view=None)
+            except discord.HTTPException:
+                pass
+
+    @discord.ui.button(label="Accept trade", style=discord.ButtonStyle.success)
+    async def accept(self, interaction, button):
+        if interaction.user.id != self.tb["captain"]:
+            return await interaction.response.send_message(f"Only the captain of {self.tb['name']} can accept.", ephemeral=True)
+        cog = self.cog
+        async with cog._lock(self.aid):
+            a = cog.eng.get(self.aid)
+            if a["current_player"]:
+                return await interaction.response.send_message("A player is on the block. Accept again between players.", ephemeral=True)
+            ok, why = cog.eng.execute_trade(self.aid, self.ta["id"], self.tb["id"], self.give, self.get, self.cash)
+        if not ok:
+            return await interaction.response.send_message("The trade no longer works: " + why, ephemeral=True)
+        self.done = True
+        self.stop()
+        embed = cog.trade_embed(a, self.ta, self.tb, self.give, self.get, self.cash, "Trade completed")
+        embed.colour = GREEN
+        await interaction.response.edit_message(content=f"Trade accepted by **{self.tb['name']}**.", view=None)
+        await interaction.followup.send(embed=embed)
+        cog.boards(self.aid)
+
+    @discord.ui.button(label="Decline", style=discord.ButtonStyle.danger)
+    async def decline(self, interaction, button):
+        if interaction.user.id not in (self.tb["captain"], self.proposer_id):
+            return await interaction.response.send_message("Only the two captains can answer this.", ephemeral=True)
+        self.done = True
+        self.stop()
+        who = self.tb["name"] if interaction.user.id == self.tb["captain"] else self.ta["name"]
+        await interaction.response.edit_message(content=f"Trade cancelled by **{who}**.", view=None)
+
+
 class CustomBid(discord.ui.Modal, title="Place a bid"):
     value = discord.ui.TextInput(label="Amount (100, 2.5m, 300k)", placeholder="Leave empty for the next step", required=False, max_length=20)
 
@@ -102,31 +150,6 @@ class CustomBid(discord.ui.Modal, title="Place a bid"):
         await self.cog.button_bid(interaction, str(self.value.value or "").strip() or None)
 
 
-class RtmView(discord.ui.View):
-    def __init__(self, captain_id):
-        super().__init__(timeout=25)
-        self.captain_id = captain_id
-        self.choice = None
-
-    async def interaction_check(self, interaction: discord.Interaction):
-        if interaction.user.id != self.captain_id:
-            await interaction.response.send_message("Only that team's captain can answer.", ephemeral=True)
-            return False
-        return True
-
-    @discord.ui.button(label="Use RTM", style=discord.ButtonStyle.success)
-    async def yes(self, interaction: discord.Interaction, button):
-        self.choice = True
-        await interaction.response.defer()
-        self.stop()
-
-    @discord.ui.button(label="Decline", style=discord.ButtonStyle.secondary)
-    async def no(self, interaction: discord.Interaction, button):
-        self.choice = False
-        await interaction.response.defer()
-        self.stop()
-
-
 class Auction(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -134,7 +157,7 @@ class Auction(commands.Cog):
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.eng = Engine(self.db)
-        self.loops, self.events, self.board_task, self.rtm_pending = {}, {}, {}, set()
+        self.loops, self.events, self.board_task = {}, {}, {}
         self.warned, self.notices, self.board_sig = {}, {}, {}
 
     # ================================================================================================ plumbing
@@ -302,14 +325,14 @@ class Auction(commands.Cog):
         n, total = self.eng.lot_number(a["id"], p)
         leader = self.eng.team_by_id(a["current_team"]) if a["current_team"] else None
         data = {"auction": a["name"], "guild_id": a["guild_id"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "name": p["name"], "category": "", "pos": p["pos"], "base": p["base"], "prev_team": p["prev_team"],
-                "lot": n, "total": total, "round": a["round"], "rounds": a["rounds"], "avatar": p["photo"] or await self.avatar_bytes(a["guild_id"], p["user_id"]),
+                "lot": n, "total": total, "round": 1, "rounds": 1, "avatar": p["photo"] or await self.avatar_bytes(a["guild_id"], p["user_id"]),
                 "upcoming": [{"name": r["name"], "base": r["base"]} for r in self.eng.upcoming(a["id"], 5)], "teams": self.team_rows(a), "guild": self.guild_name(a["guild_id"]),
                 "bid": a["current_bid"] if a["current_team"] else 0, "leader": leader["name"] if leader else None, "leader_color": self.team_rgb(leader) if leader else None, "leader_logo": leader["logo"] if leader else None, "next_bid": self.eng.min_bid(a, p),
                 "recent": [{"team": r["team"], "amount": r["amount"]} for r in self.eng.bids_for(a["id"], p["id"], 3)], "methods": self.methods_text(a)}
         return await self.render("render_lot", data)
 
     async def result_card(self, a, p, team=None, rtm=False):
-        data = {"auction": a["name"], "guild_id": a["guild_id"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "name": p["name"], "category": "", "base": p["base"], "bids": p["bids"], "rtm": rtm,
+        data = {"auction": a["name"], "guild_id": a["guild_id"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "name": p["name"], "category": "", "base": p["base"], "bids": p["bids"],
                 "status": "sold" if team else "unsold", "avatar": p["photo"] or await self.avatar_bytes(a["guild_id"], p["user_id"]), "guild": self.guild_name(a["guild_id"])}
         if team:
             t = self.eng.team_by_id(team)
@@ -328,7 +351,7 @@ class Auction(commands.Cog):
         squad = self.eng.squad(a["id"], t["id"])
         member = self.bot.get_guild(a["guild_id"]).get_member(t["captain"]) if t["captain"] and self.bot.get_guild(a["guild_id"]) else None
         return {"auction": a["name"], "guild_id": a["guild_id"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "team": t["name"], "captain": member.name if member else "not set", "purse": t["purse"], "spent": t["spent"],
-                "remaining": self.eng.remaining(t), "count": len(squad), "max": a["max_squad"], "rtm": t["rtm"] or 0,
+                "remaining": self.eng.remaining(t), "count": len(squad), "max": a["max_squad"], 
                 "players": [{"name": p["name"], "category": "", "price": p["price"], "retained": bool(p["retained"])} for p in squad],
                 "categories": {}, "team_color": self.team_rgb(t), "guild": self.guild_name(a["guild_id"])}
 
@@ -345,7 +368,7 @@ class Auction(commands.Cog):
         d = self.squad_data(a, t)
         e = discord.Embed(title=f"{d['team']} — {d['count']}/{d['max']} players", color=BLUE,
                           description="\n".join(f"{i}. **{p['name']}** {'(retained) ' if p['retained'] else ''}— {self.short_money(a, p['price'])}" for i, p in enumerate(d["players"], 1)) or "No players bought yet.")
-        e.set_footer(text=f"Captain {d['captain']} • spent {self.short_money(a, d['spent'])} • {self.short_money(a, d['remaining'])} left of {self.short_money(a, d['purse'])} • RTM {d['rtm']}")
+        e.set_footer(text=f"Captain {d['captain']} • spent {self.short_money(a, d['spent'])} • {self.short_money(a, d['remaining'])} left of {self.short_money(a, d['purse'])}")
         return e
 
     def how_embed(self, a):
@@ -363,7 +386,7 @@ class Auction(commands.Cog):
         e.add_field(name="Rules", inline=False, value=(
             f"Purse **{self.money(a, a['purse'])}** • squad up to **{a['max_squad']}** • base price **{self.money(a, a['base'])}** for every player • bid step **{step}**\n"
             "You cannot outbid your own bid, bid more than your purse, or leave too little purse to fill your squad at base prices."
-            + (f"\nRight-to-Match cards are in play: a team's earlier player can be matched at the winning price." if a["rtm_default"] else "")))
+))
         return e
 
     # ================================================================================================ the live lot message
@@ -406,7 +429,7 @@ class Auction(commands.Cog):
         bits.append(f"base **{self.money(a, p['base'])}**")
         if p["prev_team"]:
             bits.append(f"previous team **{p['prev_team']}**")
-        return " • ".join(bits) + f"\nLot {n}/{total}" + (f" • round {a['round']}/{a['rounds']}" if a["rounds"] > 1 else "")
+        return " • ".join(bits) + f"\nPlayer {n}/{total}"
 
     def lot_view(self, a, p):
         if not a["allow_btn"]:
@@ -526,7 +549,7 @@ class Auction(commands.Cog):
         eng, aid = self.eng, a["id"]
         if kind == "sold":
             sales = eng.sales(aid)
-            lines = [f"`{i}.` **{x['name']}** → {x['team']} — **{self.short_money(a, x['price'])}**" + (" (retained)" if x["retained"] else " (RTM)" if x["rtm"] else "") for i, x in enumerate(sales, 1)]
+            lines = [f"`{i}.` **{x['name']}** → {x['team']} — **{self.short_money(a, x['price'])}**" + (" (retained)" if x["retained"] else "") for i, x in enumerate(sales, 1)]
             e = discord.Embed(title=f"✅ Sold — {a['name']}", color=GREEN, description=self.fit_lines(lines) or "Nobody has been sold yet.")
             e.set_footer(text=f"{len(sales)} sold • {self.short_money(a, sum(x['price'] for x in sales))} spent")
             return [("", e)]
@@ -534,7 +557,7 @@ class Auction(commands.Cog):
             rows = eng.unsold_players(aid)
             lines = [f"`{i}.` **{r['name']}** — base {self.short_money(a, r['base'])}" for i, r in enumerate(rows, 1)]
             e = discord.Embed(title=f"⏱️ Unsold — {a['name']}", color=RED, description=self.fit_lines(lines) or "Nobody is unsold.")
-            e.set_footer(text=f"{len(rows)} unsold" + (" • they return in the next round" if a["round"] < a["rounds"] else ""))
+            e.set_footer(text=f"{len(rows)} unsold" + (" • bring them back with +startunsolds" if rows else ""))
             return [("", e)]
         if kind == "purse":
             rows = sorted(eng.teams(aid), key=lambda t: -eng.remaining(t))
@@ -552,9 +575,9 @@ class Auction(commands.Cog):
             return out
         if kind == "queue":
             rows = eng.queue(aid)
-            lines = [f"`{i}.` {r['name']}" for i, r in enumerate(rows[:25], 1)]
+            lines = [f"`{i}.` {r['name']}" for i, r in enumerate(rows[:10], 1)]
             cur = eng.current(a)
-            e = discord.Embed(title=f"📋 Queue — {len(rows)} waiting", color=BLUE, description="\n".join(lines) or "The queue is empty.")
+            e = discord.Embed(title=f"📋 Next 10 of {len(rows)} in the queue", color=BLUE, description="\n".join(lines) or "The queue is empty.")
             if cur:
                 e.add_field(name="On the block", value=f"**{cur['name']}**")
             return [("", e)]
@@ -706,10 +729,10 @@ class Auction(commands.Cog):
         card = await self.result_card(a, p, team, rtm) if as_image else None
         if t:
             title, color = f"✅ SOLD — {p['name']}", GREEN
-            text = note or f"**{p['name']}** goes to **{t['name']}** for **{self.money(a, p['price'])}**" + (" (Right to Match)" if rtm else "") + "."
+            text = note or f"**{p['name']}** goes to **{t['name']}** for **{self.money(a, p['price'])}**" + "" + "."
         else:
             title, color = f"⏱️ UNSOLD — {p['name']}", RED
-            text = note or "No bids. The player returns in the next round."
+            text = note or "No bids. The player is stored as unsold; `+startunsolds` brings unsold players back."
         embed = discord.Embed(title=title, description=text, color=color)
         if as_image:
             embed.set_image(url="attachment://result.png")
@@ -810,14 +833,8 @@ class Auction(commands.Cog):
                 await self.post_lot(aid)
                 self.boards(aid)
                 return True
-            a = self.eng.get(aid)
-            if self.eng.unsold_count(aid) and a["round"] < a["rounds"]:
-                n = self.eng.next_round(aid)
-                a = self.eng.get(aid)
-                await self.say(a, f"🔁 **Round {a['round']}** — {n} unsold player(s) go back on the block.")
-                await asyncio.sleep(3)
-                continue
-            await self._finish(aid, "All players have been auctioned.")
+            left = self.eng.unsold_count(aid)
+            await self._finish(aid, "All players have been auctioned." + (f" {left} unsold player(s) are stored; run `+startunsolds` to bring them back." if left else ""))
             return False
 
     def _lock(self, aid):
@@ -840,40 +857,12 @@ class Auction(commands.Cog):
             await self.finish_lot_message(a, p, None)
             return
         winner, price = a["current_team"], a["current_bid"]
-        buyer, rtm = winner, False
-        cand = self.eng.rtm_candidate(a, p, winner, price)
-        if cand:
-            self.rtm_pending.add(aid)
-            try:
-                rtm = await self._offer_rtm(a, p, cand, price)
-            finally:
-                self.rtm_pending.discard(aid)
-            if rtm:
-                buyer = cand["id"]
-        sold = self.eng.sell(aid, buyer, price, rtm=rtm)
+        sold = self.eng.sell(aid, winner, price)
         if not sold:
             self.eng.mark_unsold(aid)
             await self.finish_lot_message(a, p, None, note="The winning team could not complete the purchase, so the player is unsold.")
             return
-        await self.finish_lot_message(a, p, buyer, rtm)
-
-    async def _offer_rtm(self, a, p, cand, price):
-        ch = await self.channel_of(a)
-        if not ch:
-            return False
-        view = RtmView(cand["captain"])
-        won = self.eng.team_by_id(a["current_team"])
-        try:
-            msg = await ch.send(f"🔁 <@{cand['captain']}> **{cand['name']}** can use a **Right to Match** card on **{p['name']}** at **{self.money(a, price)}** "
-                                f"(winning bid by {won['name']}). You have 25 seconds.", view=view)
-        except discord.HTTPException:
-            return False
-        await view.wait()
-        try:
-            await msg.edit(content=f"🔁 {cand['name']} " + ("**used** their Right to Match." if view.choice else "passed on the Right to Match."), view=None)
-        except discord.HTTPException:
-            pass
-        return bool(view.choice)
+        await self.finish_lot_message(a, p, winner)
 
     async def _finish(self, aid, why):
         self.eng.finish(aid)
@@ -923,7 +912,7 @@ class Auction(commands.Cog):
         t = self.eng.team_of(a["id"], interaction.user.id) if a else None
         if not t:
             return await interaction.response.send_message("You are not a team captain in this auction.", ephemeral=True)
-        text = f"**{t['name']}**: {self.money(a, self.eng.remaining(t))} left of {self.money(a, t['purse'])} • squad {self.eng.count(a['id'], t['id'])}/{a['max_squad']} • RTM cards {t['rtm'] or 0}"
+        text = f"**{t['name']}**: {self.money(a, self.eng.remaining(t))} left of {self.money(a, t['purse'])} • squad {self.eng.count(a['id'], t['id'])}/{a['max_squad']}"
         cur = self.eng.current(a)
         if cur:
             text += f"\nYour highest possible bid on **{cur['name']}**: {self.money(a, self.eng.max_bid(a, t, cur))}"
@@ -1047,8 +1036,6 @@ class Auction(commands.Cog):
         "delay": ("Auto next delay", "seconds of pause after a player is sold or unsold before the next player comes up by itself."),
         "squad": ("Squad size", "the most players one team can buy."),
         "minsquad": ("Minimum squad", "the squad size every team must still be able to reach. Teams keep enough purse to buy the rest at base price. 0 = same as squad size."),
-        "rounds": ("Rounds", "how many times the queue is run. Unsold players come back in each extra round."),
-        "rtm": ("Right-to-Match cards", "cards each team gets to match the winning bid on one of its earlier players."),
         "unit": ("Bare number unit", "what a plain number means when bidding. With 1000, typing 100 bids 100K."),
         "reserve": ("Purse reserve", "1 = a team may not bid so high that it cannot fill its squad at base price. 0 = no such protection."),
     }
@@ -1128,16 +1115,6 @@ class Auction(commands.Cog):
         """Squad size every team must still be able to reach: `+setminsquad 8`."""
         await self._setting(ctx, "minsquad", value)
 
-    @commands.command(name="setrounds")
-    async def set_rounds(self, ctx, *, value: str = ""):
-        """How many times the queue runs (unsold players come back): `+setrounds 2`."""
-        await self._setting(ctx, "rounds", value)
-
-    @commands.command(name="setrtm")
-    async def set_rtm(self, ctx, *, value: str = ""):
-        """Right-to-Match cards per team: `+setrtm 1`."""
-        await self._setting(ctx, "rtm", value)
-
     @commands.command(name="settings", aliases=["auctionsettings"])
     async def settings(self, ctx):
         """Every auction setting with a plain explanation and the command that changes it."""
@@ -1145,7 +1122,7 @@ class Auction(commands.Cog):
         if not a:
             return await ctx.send("Create the server auction first.")
         cmds = {"base": "+setbaseprice", "increment": "+setincrement", "purse": "+setpurse", "bidtimer": "+setautosell", "timer": "+setfirstbid", "delay": "+setautonext",
-                "squad": "+setsquadsize", "minsquad": "+setminsquad", "rounds": "+setrounds", "rtm": "+setrtm", "unit": "+auction set unit", "reserve": "+auction set reserve"}
+                "squad": "+setsquadsize", "minsquad": "+setminsquad", "unit": "+auction set unit", "reserve": "+auction set reserve"}
         lines = []
         for k, (title, what) in self.PLAIN.items():
             col = OPTIONS[k][0]
@@ -1158,7 +1135,7 @@ class Auction(commands.Cog):
 
     @auction.group(name="team", invoke_without_command=True)
     async def team_group(self, ctx):
-        await ctx.send("`team create <name>` • `team bulk` (lines of `Team | @captain`) • `team captain <team> <member>` • `team remove <team>` • `team rtm <team> <cards>`")
+        await ctx.send("`team create <name>` • `team bulk` (lines of `Team | @captain`) • `team captain <team> <member>` • `team remove <team>`")
 
     @team_group.command(name="create")
     async def team_create(self, ctx, *, name: str):
@@ -1230,157 +1207,6 @@ class Auction(commands.Cog):
             return await ctx.send(e)
         ok, r = self.eng.remove_team(a["id"], t["id"])
         await ctx.send(f"Removed **{t['name']}**." if ok else r)
-
-    @team_group.command(name="rtm")
-    async def team_rtm(self, ctx, *, args: str):
-        if not await self.need_staff(ctx):
-            return
-        a = self.active(ctx)
-        parts = args.rsplit(maxsplit=1)
-        if not a or len(parts) != 2 or not parts[1].isdigit():
-            return await ctx.send("Usage: `+auction team rtm <team> <cards>`")
-        t, e = self.eng.find_team(a["id"], parts[0])
-        if e:
-            return await ctx.send(e)
-        self.eng.set_rtm(a["id"], t["id"], int(parts[1]))
-        await ctx.send(f"**{t['name']}** now has {parts[1]} RTM card(s). Players need a previous team set for RTM to apply.")
-
-    @auction.command(name="prev")
-    async def prev(self, ctx, *, text: str):
-        """Set the team a player was in before, so that team can use a Right to Match: `+auction prev <player> | <team>`."""
-        if not await self.need_staff(ctx):
-            return
-        a = self.active(ctx)
-        parts = [x.strip() for x in text.split("|")]
-        if not a or len(parts) != 2:
-            return await ctx.send("Usage: `+auction prev <player> | <team>`")
-        p, e = self.eng.find_player(a["id"], parts[0], ("available", "unsold"))
-        if e:
-            return await ctx.send(e)
-        t, e = self.eng.find_team(a["id"], parts[1])
-        if e:
-            return await ctx.send(e)
-        self.eng.set_prev_team(a["id"], p["id"], t["name"])
-        await ctx.send(f"**{p['name']}** previously played for **{t['name']}** (they can use a Right to Match; give cards with `+auction team rtm`).")
-
-    @auction.command(name="shuffle")
-    async def shuffle(self, ctx):
-        if not await self.need_staff(ctx):
-            return
-        a = self.active(ctx)
-        if not a:
-            return await ctx.send("No active auction.")
-        n = self.eng.shuffle(a["id"])
-        await ctx.send(f"🔀 Shuffled the queue ({n} players).")
-        self.boards(a["id"])
-
-    @auction.command(name="retain")
-    async def retain(self, ctx, *, text: str):
-        """Retention before the auction: `+auction retain Team | Player | 5m` (price comes off the purse)."""
-        if not await self.need_staff(ctx):
-            return
-        a = self.active(ctx)
-        parts = [x.strip() for x in text.split("|")]
-        price = amount(parts[2]) if len(parts) >= 3 else None
-        if not a or not price:
-            return await ctx.send("Usage: `+auction retain <team> | <player> | <price>`")
-        t, e = self.eng.find_team(a["id"], parts[0])
-        if e:
-            return await ctx.send(e)
-        ok, r = self.eng.retain(a["id"], t["id"], parts[1], price)
-        await ctx.send(f"✅ **{t['name']}** retained **{r['name']}** for {self.money(a, price)}." if ok else r)
-        self.boards(a["id"])
-
-    @auction.command(name="check", aliases=["ready", "checklist"])
-    async def check(self, ctx):
-        """Pre-auction checklist: what blocks the start, what to look at, and small tips."""
-        a = self.active(ctx)
-        if not a:
-            return await ctx.send("No active auction.")
-        problems, warnings, tips = self.eng.checklist(a["id"])
-        teams = len(self.eng.teams(a["id"]))
-        pool = len(self.eng.queue(a["id"]))
-        e = discord.Embed(title=f"{a['name']} | checklist", color=RED if problems else GREEN,
-                          description=f"Teams **{teams}** | queue **{pool}** | squad up to **{a['max_squad']}** | purse **{self.money(a, a['purse'])}** | base **{self.money(a, a['base'])}** | step **{self.money(a, a['increment'])}**")
-        e.add_field(name="Must fix" if problems else "Ready", value="\n".join("- " + x for x in problems) or "Nothing blocks the start. Type `+auction start` in the auction channel.", inline=False)
-        if warnings:
-            e.add_field(name="Look at", value="\n".join("- " + x for x in warnings), inline=False)
-        if tips:
-            e.add_field(name="Tips", value="\n".join("- " + x for x in tips)[:1000], inline=False)
-        await ctx.send(embed=e)
-
-    @auction.command(name="rename")
-    async def rename(self, ctx, *, name: str):
-        """Rename the server auction: `+auction rename My Super League`."""
-        if not await self.need_staff(ctx):
-            return
-        a = self.active(ctx)
-        if not a:
-            return await ctx.send("Create the server auction first.")
-        name = " ".join(name.split())[:60]
-        if len(name) < 2:
-            return await ctx.send("Give the auction a name of at least 2 characters.")
-        self.eng.rename(a["id"], name)
-        self.boards(a["id"])
-        await self.refresh_lot_display(a["id"])
-        await ctx.send(f"Auction renamed to **{name}**.", allowed_mentions=discord.AllowedMentions.none())
-
-    @auction.command(name="reset", aliases=["wipe", "restart"])
-    async def reset(self, ctx):
-        """Delete all teams, players, bids and history and start again from the base setup (asks to confirm)."""
-        if not await self.need_staff(ctx):
-            return
-        a = self.active(ctx)
-        if not a:
-            return await ctx.send("Create the server auction first.")
-        teams = len(self.eng.teams(a["id"]))
-        players = self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=?", (a["id"],)).fetchone()[0]
-        sales = len(self.eng.sales(a["id"]))
-        view = ConfirmReset(ctx.author.id)
-        msg = await ctx.send(f"**Reset {a['name']}?** This permanently deletes **{teams}** team(s), **{players}** player(s), **{sales}** sale(s), every bid and all session history"
-                             + (" and stops the auction that is running" if a["status"] in ("live", "paused") else "")
-                             + ". Settings (purse, base price, step, currency, theme, log channels) are kept. This cannot be undone.", view=view,
-                             allowed_mentions=discord.AllowedMentions.none())
-        await view.wait()
-        if not view.confirmed:
-            return await msg.edit(content="Reset cancelled. Nothing was changed." if view.answered else "Reset timed out. Nothing was changed.", view=None)
-        async with self._lock(a["id"]):
-            await self.clear_notices(a["id"])
-            self.eng.reset_all(a["id"])
-            for key in [k for k in self.board_sig if k[0] == a["id"]]:
-                self.board_sig.pop(key, None)
-            self._wake(a["id"])
-        await msg.edit(content=f"**{a['name']}** was reset: no teams, no players, no history. Start again with `+auction team create`, `+add` and `+auction start`.", view=None)
-
-    @auction.command(name="photo", aliases=["pic", "picture"])
-    async def photo(self, ctx, *, args: str = ""):
-        """Give a player a picture: attach an image or add a link. `+auction photo <player> [link]`, `+auction photo <player> remove`."""
-        if not await self.need_staff(ctx):
-            return
-        a = self.active(ctx)
-        if not a:
-            return await ctx.send("Create the server auction first.")
-        url = ""
-        m = re.search(r"(https?://\S+)\s*$", args)
-        if m:
-            url, args = m.group(1), args[:m.start()].strip()
-        remove = args.lower().endswith(" remove") or args.lower() == "remove"
-        if remove:
-            args = args[:-6].strip()
-        if not args:
-            return await ctx.send("Usage: `+auction photo <player> [link]` with an attached image, or `+auction photo <player> remove`.")
-        p, e = self.eng.find_player(a["id"], args, ("available", "unsold", "sold", "bidding"))
-        if e:
-            return await ctx.send(e)
-        if remove:
-            self.eng.set_photo(p["id"], None)
-            return await ctx.send(f"Removed the picture of **{p['name']}**; their Discord avatar (or a letter) is used again.")
-        data, err = await self.read_image(ctx, url)
-        if err:
-            return await ctx.send(err)
-        self.eng.set_photo(p["id"], data)
-        await self.refresh_lot_display(a["id"])
-        await ctx.send(f"Picture saved for **{p['name']}**.", file=self.png(data, "photo.png"))
 
     @team_group.command(name="color", aliases=["colour"])
     async def team_color(self, ctx, *, args: str):
@@ -1609,17 +1435,31 @@ class Auction(commands.Cog):
             self.boards(a["id"])
         await ctx.send(r)
 
-    @auction.command(name="reauction")
-    async def reauction(self, ctx):
+    @commands.command(name="startunsolds", aliases=["unsolds", "bringunsolds"])
+    async def start_unsolds(self, ctx):
+        """Bring the stored unsold players back and start auctioning them."""
         if not await self.need_staff(ctx):
             return
         a = self.active(ctx)
         if not a:
-            return await ctx.send("No active auction.")
+            return await ctx.send("No auction has been created.")
+        if a["status"] in ("live", "paused") and a["current_player"]:
+            return await ctx.send("A player is on the block right now. Run it again when the lot is finished.")
+        if not self.eng.unsold_count(a["id"]):
+            return await ctx.send("There are no unsold players stored.")
         n = self.eng.reauction(a["id"])
-        await ctx.send(f"Returned {n} unsold player(s) to the queue.")
-        if a["status"] == "live":
+        await ctx.send(f"**{n}** unsold player(s) are back in the queue.")
+        a = self.eng.get(a["id"])
+        if a["status"] in ("setup", "ended"):
+            await self.start(ctx)
+        elif a["status"] == "live":
             self._ensure(a["id"])
+        self.boards(a["id"])
+
+    @auction.command(name="reauction")
+    async def reauction(self, ctx):
+        """Same as +startunsolds."""
+        await self.start_unsolds(ctx)
 
     @auction.command(name="end")
     async def end(self, ctx):
@@ -1721,6 +1561,119 @@ class Auction(commands.Cog):
         """Bid log for the current player (self-updating)."""
         await self._set_log(ctx, "bids", where)
 
+
+    # ================================================================================================ trades
+    TRADE_WORDS = re.compile(r"\b(give|get|pay|ask|force)\b", re.I)
+
+    def _trade_players(self, a, tid, text):
+        names = [x.strip() for x in re.split(r"[,&\n]", text) if x.strip()]
+        found, bad = [], []
+        for n in names:
+            rows = [r for r in self.eng.squad(a["id"], tid)]
+            key = n.lower()
+            hit = [r for r in rows if r["name"].lower() == key] or [r for r in rows if key in r["name"].lower()]
+            (found.append(hit[0]["id"]) if len(hit) == 1 else bad.append(n))
+        return found, bad
+
+    @commands.command(name="trade")
+    @commands.guild_only()
+    async def trade(self, ctx, *, text: str = ""):
+        """Trade players (and cash) between two teams. The other captain must accept.
+        `+trade <other team> give <my players> get <their players> pay <cash>` (use `ask <cash>` to be paid).
+        Staff: `+trade <team A> -> <team B> give ... get ... force` trades at once."""
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("No auction has been created.")
+        if not text.strip():
+            return await ctx.send("**Trades**: `+trade <other team> give <your players> get <their players> [pay <cash> | ask <cash>]`\n"
+                                  "Example: `+trade Mumbai give Rohit, Sam get Virat pay 2m`. Separate several players with commas. The other captain presses Accept.\n"
+                                  "Staff can name both teams: `+trade Alpha -> Beta give Rohit get Virat force`. See old trades with `+trades`.")
+        if a["current_player"]:
+            return await ctx.send("Trades are paused while a player is on the block. Try again between players.")
+        parts = self.TRADE_WORDS.split(text)
+        head = parts[0].strip()
+        fields = {"give": "", "get": "", "pay": "", "ask": "", "force": ""}
+        for kw, val in zip(parts[1::2], parts[2::2]):
+            fields[kw.lower()] = (fields[kw.lower()] + " " + val).strip()
+        staff = await self.staff(ctx)
+        force = bool(self.TRADE_WORDS.search(text) and re.search(r"\bforce\b", text, re.I))
+        if force and not staff:
+            return await ctx.send("Only auction staff can force a trade.")
+        mine = next((t for t in self.eng.teams(a["id"]) if t["captain"] == ctx.author.id), None)
+        if "->" in head:
+            if not staff:
+                return await ctx.send("Only auction staff can trade on behalf of two teams.")
+            left, right = [x.strip() for x in head.split("->", 1)]
+            ta, e1 = self.eng.find_team(a["id"], left)
+            tb, e2 = self.eng.find_team(a["id"], right)
+            if e1 or e2:
+                return await ctx.send(e1 or e2)
+        else:
+            if not mine:
+                return await ctx.send("Only a team captain can propose a trade (staff use `+trade Team A -> Team B ...`).")
+            ta = mine
+            tb, e2 = self.eng.find_team(a["id"], head)
+            if e2:
+                return await ctx.send(e2)
+        give, bad1 = self._trade_players(a, ta["id"], fields["give"])
+        get, bad2 = self._trade_players(a, tb["id"], fields["get"])
+        if bad1 or bad2:
+            return await ctx.send("I could not match these players in the right squad: " + ", ".join(bad1 + bad2) + ". Use the name as shown in `+auction squad <team>`.")
+        cash = 0
+        if fields["pay"] and fields["ask"]:
+            return await ctx.send("Use either `pay` or `ask`, not both.")
+        if fields["pay"] or fields["ask"]:
+            value = amount(fields["pay"] or fields["ask"])
+            if value is None:
+                return await ctx.send("I could not read that cash amount. Try `2m` or `500k`.")
+            cash = value if fields["pay"] else -value
+        ok, why = self.eng.trade_check(a["id"], ta["id"], tb["id"], give, get, cash)
+        if not ok:
+            return await ctx.send(why)
+        embed = self.trade_embed(a, ta, tb, give, get, cash, "Trade proposal")
+        if force:
+            async with self._lock(a["id"]):
+                ok, why = self.eng.execute_trade(a["id"], ta["id"], tb["id"], give, get, cash)
+            if not ok:
+                return await ctx.send(why)
+            embed.title = "Trade completed (staff)"
+            embed.colour = GREEN
+            await ctx.send(embed=embed)
+            self.boards(a["id"])
+            return
+        if not tb["captain"]:
+            return await ctx.send(f"**{tb['name']}** has no captain to accept. Staff can use `force`.")
+        view = TradeView(self, a["id"], ta, tb, give, get, cash, ctx.author.id)
+        embed.set_footer(text=f"<@{tb['captain']}> can accept for 5 minutes" if False else "Waiting for the other captain (5 minutes)")
+        view.message = await ctx.send(f"<@{tb['captain']}>, **{ta['name']}** proposes a trade.", embed=embed, view=view, allowed_mentions=discord.AllowedMentions(users=True))
+
+    def trade_embed(self, a, ta, tb, give, get, cash, title):
+        names = lambda ids: ", ".join(f"**{self.eng.player_by_id(i)['name']}**" for i in ids) or "nothing"
+        e = discord.Embed(title=title, color=GOLD)
+        e.add_field(name=f"{ta['name']} gives", value=names(give), inline=True)
+        e.add_field(name=f"{tb['name']} gives", value=names(get), inline=True)
+        if cash:
+            payer, taker = (ta, tb) if cash > 0 else (tb, ta)
+            e.add_field(name="Cash", value=f"{payer['name']} pays {taker['name']} **{self.money(a, abs(cash))}**", inline=False)
+        e.set_footer(text="Players keep the price they were bought for; it moves with them.")
+        return e
+
+    @commands.command(name="trades")
+    @commands.guild_only()
+    async def trades(self, ctx):
+        """Recent trades in the auction."""
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("No auction has been created.")
+        rows = self.eng.trades(a["id"], 10)
+        if not rows:
+            return await ctx.send("No trades yet.")
+        lines = []
+        for r in rows:
+            cash = f" + {self.short_money(a, abs(r['cash']))} from {r['a'] if r['cash'] > 0 else r['b']}" if r["cash"] else ""
+            lines.append(f"<t:{int(r['at'])}:R> **{r['a']}** ({', '.join(r['give']) or 'nothing'}) for **{r['b']}** ({', '.join(r['get']) or 'nothing'}){cash}")
+        await ctx.send(embed=discord.Embed(title=f"{a['name']} | trades", description="\n".join(lines)[:4000], color=GOLD), allowed_mentions=discord.AllowedMentions.none())
+
     # ================================================================================================ the queue (by hand)
     @commands.command(name="add", aliases=["enlist"])
     async def add_players(self, ctx, *, text: str = ""):
@@ -1778,7 +1731,7 @@ class Auction(commands.Cog):
             return await ctx.send("No auction has been created.")
         rows = self.eng.queue(a["id"])
         cur = self.eng.current(a)
-        size = 20
+        size = 10
         pages = max(1, -(-len(rows) // size))
         page = max(1, min(page, pages))
         chunk = rows[(page - 1) * size: page * size]
@@ -1788,7 +1741,7 @@ class Auction(commands.Cog):
         if cur:
             e.add_field(name="On the block", value=f"**{cur['name']}**")
         un = self.eng.unsold_count(a["id"])
-        e.set_footer(text=f"Page {page}/{pages}" + (f" • {un} unsold (come back in the next round)" if un else ""))
+        e.set_footer(text=f"Page {page}/{pages}" + (f" • {un} unsold stored (+startunsolds brings them back)" if un else ""))
         await ctx.send(embed=e)
 
     @commands.command(name="shuffle", aliases=["mix"])
@@ -1923,7 +1876,7 @@ class Auction(commands.Cog):
             return await ctx.send("No auction has been created.")
         counts = {r["status"]: r["n"] for r in self.db.execute("SELECT status,COUNT(*) n FROM auction_players WHERE auction_id=? GROUP BY status", (a["id"],))}
         e = discord.Embed(title=f"🏆 {a['name']} — {a['status'].upper()}", color=GOLD,
-                          description=f"Sold {counts.get('sold', 0)} • Unsold {counts.get('unsold', 0)} • Waiting {counts.get('available', 0)} • Round {a['round']}/{a['rounds']}")
+                          description=f"Sold {counts.get('sold', 0)} • Unsold {counts.get('unsold', 0)} • Waiting {counts.get('available', 0)}")
         p = self.eng.current(a)
         if p:
             t = self.eng.team_by_id(a["current_team"]) if a["current_team"] else None
@@ -1967,7 +1920,7 @@ class Auction(commands.Cog):
             t, e = self.eng.team_of(a["id"], ctx.author.id), None
         if e or not t:
             return await ctx.send(e or "Use `+auction purse <team>`.")
-        await ctx.send(f"**{t['name']}**: {self.money(a, self.eng.remaining(t))} left of {self.money(a, t['purse'])} • squad {self.eng.count(a['id'], t['id'])}/{a['max_squad']} • RTM {t['rtm'] or 0}")
+        await ctx.send(f"**{t['name']}**: {self.money(a, self.eng.remaining(t))} left of {self.money(a, t['purse'])} • squad {self.eng.count(a['id'], t['id'])}/{a['max_squad']}")
 
     @auction.command(name="players")
     async def players(self, ctx, *, which: str = ""):
