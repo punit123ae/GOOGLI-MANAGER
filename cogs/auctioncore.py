@@ -757,8 +757,8 @@ class Engine:
         col, label = self.METHODS.get(source, self.METHODS["cmd"])
         if not a[col]:
             return False, f"Bidding with {label} is switched off in this auction. Use: {', '.join(self.methods_on(a)) or 'nothing (bidding is closed)'}.", a["id"]
-        if not a["deadline"] or a["deadline"] < _now():
-            return False, "Bidding on this player has just closed.", a["id"]
+        # No deadline check on purpose: a bid counts for as long as the player is still on the block, i.e. until the
+        # result is settled. A bid that lands after the clock ran out simply restarts the timer.
         t = self.team_of(a["id"], uid)
         if not t:
             return False, "Only team captains can bid.", a["id"]
@@ -774,7 +774,7 @@ class Engine:
         problem = self.bid_problem(a, t, p, value)
         if problem:
             return False, problem, a["id"]
-        remaining_time = a["deadline"] - _now()
+        remaining_time = (a["deadline"] or 0) - _now()
         deadline = _now() + max(remaining_time, a["bid_timer"] or 15)
         self.db.execute("UPDATE auctions SET current_bid=?,current_team=?,deadline=? WHERE id=?", (value, t["id"], deadline, a["id"]))
         self.db.execute("INSERT INTO auction_bids(auction_id,player_id,team_id,amount,user_id,at) VALUES(?,?,?,?,?,?)", (a["id"], p["id"], t["id"], value, uid, _now()))

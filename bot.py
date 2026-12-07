@@ -11,6 +11,8 @@ import discord
 from discord.ext import commands
 from dotenv import load_dotenv
 
+import cogs.ratelimit_guard  # noqa: F401  (retries proxy 429s for every command; patches discord.py on import)
+
 try:   # fewer glibc memory arenas: image threads otherwise each keep their own pile of freed memory
     import ctypes
     ctypes.CDLL("libc.so.6").mallopt(-8, 2)       # M_ARENA_MAX = 2
