@@ -1358,6 +1358,8 @@ class Auction(commands.Cog):
             return await ctx.send(e)
         ok, r = self.eng.remove_team(a["id"], t["id"])
         await ctx.send(f"Removed **{t['name']}**." if ok else r)
+        if ok:
+            self.boards(a["id"])
 
     @auction.command(name="shuffle")
     async def shuffle(self, ctx):
@@ -1423,7 +1425,7 @@ class Auction(commands.Cog):
 
     @auction.command(name="reset", aliases=["wipe", "restart"])
     async def reset(self, ctx):
-        """Delete EVERYTHING of this server's auction (name, settings, teams, players, bids, logs, history) after a confirmation."""
+        """Start the server auction over: deletes teams, players, bids, trades, boards and history; keeps your settings. Asks to confirm."""
         if not await self.need_staff(ctx):
             return
         a = self.active(ctx)
@@ -1433,10 +1435,9 @@ class Auction(commands.Cog):
         players = self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=?", (a["id"],)).fetchone()[0]
         sales = len(self.eng.sales(a["id"]))
         view = ConfirmReset(ctx.author.id)
-        msg = await ctx.send(f"**Reset the whole auction \"{a['name']}\"?** This permanently deletes the auction itself with its name and settings, **{teams}** team(s), "
-                             f"**{players}** player(s), **{sales}** sale(s), every bid, trade, log board and all session history"
+        msg = await ctx.send(f"**Reset \"{a['name']}\"?** This permanently deletes **{teams}** team(s), **{players}** player(s), **{sales}** sale(s), every bid, trade, log board and all session history"
                              + (", and stops the auction that is running" if a["status"] in ("live", "paused") else "")
-                             + ". Afterwards you start from nothing with `+auction create <name>`. This cannot be undone.", view=view,
+                             + ". Your settings (purse, base price, increment, timers, currency, theme, log channels) stay as they are, and the name goes back to \"Auction\" (change it with `+auction rename`). This cannot be undone.", view=view,
                              allowed_mentions=discord.AllowedMentions.none())
         await view.wait()
         if not view.confirmed:
@@ -1462,8 +1463,8 @@ class Auction(commands.Cog):
                     await ch.get_partial_message(mid).delete()
             except (discord.HTTPException, AttributeError):
                 pass
-        self.eng.wipe_guild(gid)
-        await msg.edit(content="**The auction was reset completely.** Name, settings, teams, players and history are gone. Start again with `+auction create <name>`.", view=None)
+        self.eng.reset_keep_settings(gid, a["id"])
+        await msg.edit(content="**The auction was reset.** Teams, players, bids and history are gone; your settings are kept. Add teams with `+auction team create`, players with `+add`, then `+auction start`.", view=None)
 
     @auction.command(name="photo", aliases=["pic", "picture"])
     async def photo(self, ctx, *, args: str = ""):
