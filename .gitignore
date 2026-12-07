@@ -1,5 +1,13 @@
+# Environment variables and Google credentials
 .env
+google-service-account.json
+
+# Python environments
 .venv/
+venv/
+env/
+
+# Python cache
 __pycache__/
 *.pyc
 
@@ -9,10 +17,6 @@ __pycache__/
 *.sqlite3
 *.db-*
 *.sqlite-*
-
-# Python environment alternatives
-venv/
-env/
 
 # Logs and editor settings
 *.log
