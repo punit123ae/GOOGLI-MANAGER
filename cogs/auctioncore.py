@@ -168,7 +168,7 @@ NEW_COLUMNS = {
                  "view_message": "INTEGER", "next_delay": "INTEGER DEFAULT 4", "bid_timer": "INTEGER DEFAULT 15", "min_squad": "INTEGER DEFAULT 0",
                  "unit": "INTEGER DEFAULT 1", "tiers": "TEXT DEFAULT ''", "rounds": "INTEGER DEFAULT 2", "round": "INTEGER DEFAULT 1",
                  "rtm_default": "INTEGER DEFAULT 0", "paused_left": "REAL", "reserve": "INTEGER DEFAULT 1", "ended_at": "REAL",
-                 "display": "TEXT DEFAULT 'image'", "allow_btn": "INTEGER DEFAULT 1", "allow_cmd": "INTEGER DEFAULT 1", "allow_num": "INTEGER DEFAULT 1", "theme": "INTEGER DEFAULT 1", "max_trades": "INTEGER DEFAULT 0"},
+                 "display": "TEXT DEFAULT 'image'", "allow_btn": "INTEGER DEFAULT 1", "allow_cmd": "INTEGER DEFAULT 1", "allow_num": "INTEGER DEFAULT 1", "theme": "INTEGER DEFAULT 1", "max_trades": "INTEGER DEFAULT 0", "trade_enabled": "INTEGER DEFAULT 1"},
     "auction_teams": {"rtm": "INTEGER DEFAULT 0", "color": "TEXT", "logo": "BLOB"},
     "auction_players": {"session_id": "INTEGER", "user_id": "INTEGER", "pos": "TEXT", "prev_team": "TEXT", "bids": "INTEGER DEFAULT 0", "retained": "INTEGER DEFAULT 0", "photo": "BLOB"},
 }
@@ -599,6 +599,8 @@ class Engine:
     def trade_check(self, aid, ta, tb, give, get, cash):
         """give: player ids ta hands to tb; get: player ids tb hands to ta; cash > 0 means ta pays tb. Returns (ok, message)."""
         a = self.get(aid)
+        if not a or not a["trade_enabled"]:
+            return False, "Trades are currently disabled by auction staff."
         if ta == tb:
             return False, "A team cannot trade with itself."
         if not give and not get and not cash:
@@ -930,6 +932,43 @@ class Engine:
         deadline = _now() + (a["paused_left"] or a["timer_seconds"]) if a["current_player"] else None
         self.db.execute("UPDATE auctions SET status='live',deadline=?,paused_left=NULL WHERE id=?", (deadline, aid))
         self.db.commit()
+
+    def undo_player_sale(self, aid, pid):
+        """Reverse a selected sale, refund its team and put the player first in queue."""
+        a = self.get(aid)
+        rows = self.db.execute("SELECT * FROM auction_events WHERE auction_id=? AND kind='sold' ORDER BY id DESC", (aid,)).fetchall()
+        ev = None
+        parts = None
+        for row in rows:
+            try:
+                candidate = row["payload"].split(":")
+                if int(candidate[0]) == int(pid):
+                    ev, parts = row, candidate
+                    break
+            except (ValueError, IndexError):
+                continue
+        if not ev:
+            return False, "No sale record was found for that player."
+        try:
+            sold_pid, tid, price = int(parts[0]), int(parts[1]), int(parts[2])
+            rtm = len(parts) > 3 and parts[3] == "1"
+        except (ValueError, IndexError):
+            return False, "Could not safely reverse that sale."
+        p = self.player_by_id(sold_pid)
+        if not p or p["status"] != "sold":
+            return False, "That player is no longer sold."
+        if p["team_id"] != tid:
+            return False, "That player has been traded since the sale. Reverse the trade first."
+        if a["current_player"]:
+            self.skip_lot(aid)
+        low = self.db.execute("SELECT COALESCE(MIN(seq),1) FROM auction_players WHERE auction_id=?", (aid,)).fetchone()[0]
+        self.db.execute("UPDATE auction_teams SET spent=MAX(0,spent-?),rtm=rtm+? WHERE id=?", (price, 1 if rtm else 0, tid))
+        self.db.execute("UPDATE auction_players SET status='available',team_id=NULL,price=NULL,seq=? WHERE id=?", (low - 1, sold_pid))
+        self.db.execute("UPDATE auction_bids SET voided=1 WHERE auction_id=? AND player_id=?", (aid, sold_pid))
+        self.db.execute("UPDATE auction_players SET bids=0 WHERE id=?", (sold_pid,))
+        self.db.execute("DELETE FROM auction_events WHERE id=?", (ev["id"],))
+        self.db.commit()
+        return True, self.player_by_id(sold_pid)
 
     def undo_sale(self, aid):
         """Reverse the latest sale. The player goes to the front of the queue so bidding can start over."""
