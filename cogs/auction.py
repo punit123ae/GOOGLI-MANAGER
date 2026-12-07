@@ -1184,10 +1184,14 @@ class Auction(commands.Cog):
             prev = before["current_team"] if before else None
             ok, msg, aid = self.eng.place_bid(interaction.guild_id, interaction.user.id, raw, "btn")
             a = self.eng.get(aid) if aid else None
+            # Queue the accepted bid while still holding the same lock. This
+            # preserves true bid order if concurrent interactions finish their
+            # response handling in a different order.
+            if ok:
+                self._queue_bid_announce(aid, prev)
         if ok:
             self._wake(aid)
             msg = f"✅ You bid **{self.money(a, a['current_bid'])}**."
-            self._queue_bid_announce(aid, prev)
         if not ok and msg.startswith("No player is up") and self.late_text(interaction.guild_id):
             msg = self.late_text(interaction.guild_id)
         try:
@@ -1241,9 +1245,12 @@ class Auction(commands.Cog):
             prev = before["current_team"] if before else None
             ok, msg, aid = self.eng.place_bid(m.guild.id, m.author.id, raw, source)
             a = self.eng.get(aid) if aid else None
+            if ok:
+                # Keep the announcement state in the same serialization order
+                # as the bid writes, not in post-lock task scheduling order.
+                self._queue_bid_announce(aid, prev)
         if ok:
             self._wake(aid)
-            self._queue_bid_announce(aid, prev)
             return
         if self.late_text(m.guild.id) and msg.startswith("No player is up"):
             msg = self.late_text(m.guild.id)
