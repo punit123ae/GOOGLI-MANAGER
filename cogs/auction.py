@@ -1086,11 +1086,34 @@ class Auction(commands.Cog):
             return info[1]
         return None
 
+    async def _freeze_lot_clock(self, a, p):
+        """Set the live lot's visible countdown to zero at settlement time."""
+        mid = a["view_message"]
+        if not mid:
+            return
+        ch = await self.channel_of(a)
+        if not ch:
+            return
+        try:
+            msg = ch.get_partial_message(mid)
+            embed = self.lot_embed(a, p)
+            for index, field in enumerate(embed.fields):
+                if field.name.lower() in ("closes", "clock", "countdown"):
+                    embed.set_field_at(index, name=field.name, value="**0 seconds — bidding closed**", inline=field.inline)
+                    break
+            await msg.edit(embed=embed, view=None)
+        except discord.HTTPException:
+            log.exception("could not freeze auction lot countdown at zero")
+
     async def _close_locked(self, aid):
         a = self.eng.get(aid)
         if not a or not a["current_player"] or (a["deadline"] or 0) + CLOSE_GRACE > time.time():
             return
         p = self.eng.current(a)
+        # Freeze the original player card at zero before the sold/unsold result
+        # is posted. This prevents Discord's relative timestamp from appearing
+        # to retain a few seconds after settlement.
+        await self._freeze_lot_clock(a, p)
         if not a["current_team"]:
             self.eng.mark_unsold(aid)
             self.closed_info[a["guild_id"]] = (time.time(), f"Too late: the clock ran out and **{p['name']}** went unsold. The result is being posted.")
