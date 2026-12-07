@@ -1307,16 +1307,29 @@ class Auction(commands.Cog):
         if not a:
             return await ctx.send("Create an auction first.")
         made, notes = 0, []
+        pairs = []
         for line in text.strip().strip("`").splitlines():
             line = line.strip()
             if not line:
                 continue
-            name, _, cap = (x.strip() for x in line.partition("|"))
+            # "Team | @captain" per line, but several teams on one line also work: "RCB | @a CSK | @b MI"
+            found = re.findall(r"([^<>|\n]+?)\s*\|?\s*(<@!?\d+>|@\S+)", line)
+            if found:
+                pairs += [(n.strip(" |,;"), cap) for n, cap in found if n.strip(" |,;")]
+            else:
+                name, _, cap = (x.strip() for x in line.partition("|"))
+                pairs.append((name, cap))
+        for name, cap in pairs:
             ok, r = self.eng.add_team(a["id"], ctx.guild.id, name)
             if not ok:
-                notes.append(f"{name}: {r}")
-                continue
-            made += 1
+                existing, _err = self.eng.find_team(a["id"], name)
+                if not existing or not cap:
+                    notes.append(f"{name}: {r}")
+                    continue
+                r = existing["id"]  # the team exists already: just set its captain
+                notes.append(f"{name}: already existed, captain updated")
+            else:
+                made += 1
             if cap:
                 try:
                     member = await commands.MemberConverter().convert(ctx, cap)
@@ -1325,6 +1338,7 @@ class Auction(commands.Cog):
                 except commands.BadArgument:
                     notes.append(f"{name}: could not find member `{cap}`")
         await ctx.send(f"✅ Created {made} team(s)." + ("\n" + "\n".join(notes) if notes else ""))
+        self.boards(a["id"])
 
     @team_group.command(name="captain")
     async def team_captain(self, ctx, *, args: str):
