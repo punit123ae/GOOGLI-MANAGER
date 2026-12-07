@@ -39,7 +39,7 @@ HELP = (
     "**Queue**: `+queue` / `+q` 10 per page with buttons • `+add` • `+remove <player>` • `+first <player>` • `+shuffle` • `+now` player on the block\n"
     "**Unsold** players are stored, never auctioned again by themselves: `+startunsolds` brings them back and starts. **Trades**: captains use `+trade @captain` and pick players with menus; `+trades` history, `+settradelogs`, `+setmaxtrades`\n\n"
     "**Run**: `+auction start` starts a session in your saved server auction. The server auction stays available after a session ends. Every bid and each player result is a new message; one countdown message edits itself and live log boards update automatically. Use `+auction sessions` to view sessions.\n"
-    "`pause` `resume` `skip` `sold [team]` `unsold` `next <player>` `undo` `undobid` `reauction` `end`\n\n"
+    "`pause` `resume` `skip` `sold [team]` `unsold` `unsell <player>` `next <player>` `undo` `undobid` `tradetoggle on|off` `reauction` `end`\n\n"
     "**Bid** (captains): the buttons, `+b` (next step) / `+b 300` / `+b 2.5m`, or just type `300` in the channel.\n\n"
     "**Look**: `status` `teams` `squad [team]` `purse [team]` `players [status]` `history [player]` `top` `export`"
 )
