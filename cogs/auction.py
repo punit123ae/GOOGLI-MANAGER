@@ -769,11 +769,13 @@ class Auction(commands.Cog):
 
     # ================================================================================================ bid and countdown messages
     def milestones(self, a):
-        bt = a["bid_timer"] or 15
-        t1 = max(2, min(6, round(bt * 0.6)))
-        t2 = max(1, min(3, round(bt * 0.3)))
+        bt = max(1, a["bid_timer"] or 15)
+        # Give captains a real final-bid window. For a 10-second clock this
+        # announces once at ~7s and twice at ~5s, not at the last 3 seconds.
+        t1 = max(2, round(bt * 0.7))
+        t2 = max(1, round(bt * 0.5))
         if t2 >= t1:
-            t2 = t1 - 1
+            t2 = max(1, t1 - 1)
         return [(t1, "once"), (t2, "twice")]
 
     async def clear_notices(self, aid):
@@ -878,7 +880,7 @@ class Auction(commands.Cog):
         prev = self.eng.team_by_id(prev_team) if prev_team else None
         title = f"💰 {t['name']} bids {self.money(a, a['current_bid'])}"
         if bid_count > 1:
-            title += f" (+{bid_count - 1} more bid{'' if bid_count == 2 else 's'} in burst)"
+            title += f" ({bid_count} rapid bids grouped)"
         e = discord.Embed(color=GREEN, title=title,
                           description=f"**{p['name']}**" + (f" • outbid **{prev['name']}**" if prev else " • opening bid"))
         e.add_field(name="Next bid", value=self.money(a, self.eng.min_bid(a, p)))
