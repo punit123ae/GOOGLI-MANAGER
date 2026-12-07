@@ -1,24 +1,20 @@
-"""Keeps the bot alive when a proxy in front of Discord answers 429 "Too Many Requests".
+"""Lightweight API pacing without retry storms.
 
-discord.py handles Discord's own rate limits itself, but a proxy's 429 (for example "Your token is rate-limited by ...")
-is raised straight into the command. This wrapper waits and retries such requests a few times, and spaces requests out a
-little so a busy auction (many bids a second) stays under the proxy's limit.
+discord.py already handles Discord's native route/global rate limits. This guard only
+paces outbound requests; proxy-originated 429s are surfaced once rather than retried
+in a loop that can prolong the proxy's rate-limit window.
 """
 import asyncio
-import logging
 import time
 
 import discord
 from discord.ext import commands
 
-log = logging.getLogger(__name__)
-_MIN_GAP = 0.08          # seconds between two API requests of this bot
+_MIN_GAP = 0.16
 _state = {"next": 0.0, "lock": None, "patched": False}
 
 
-def _retrying(original, space_out):
-    """Wrap an async API request function: wait (and optionally space requests), retry when a proxy answers 429."""
-
+def _paced(original, space_out=True):
     async def request(*args, **kwargs):
         if space_out:
             if _state["lock"] is None:
@@ -29,20 +25,9 @@ def _retrying(original, space_out):
                 _state["next"] = max(now, _state["next"]) + _MIN_GAP
             if wait > 0:
                 await asyncio.sleep(wait)
-        for attempt in range(4):
-            try:
-                return await original(*args, **kwargs)
-            except discord.HTTPException as exc:
-                if exc.status != 429 or attempt == 3:
-                    raise
-                delay = 1.5 * (attempt + 1)
-                log.warning("429 from the API/proxy, retrying in %.1fs", delay)
-                await asyncio.sleep(delay)
-                for f in kwargs.get("files") or ():
-                    try:
-                        f.reset(seek=True)
-                    except Exception:
-                        pass
+        # Deliberately no custom retry loop. Native Discord rate limits are handled
+        # by discord.py; a proxy 429 is raised once and can be handled at the call site.
+        return await original(*args, **kwargs)
     return request
 
 
@@ -50,14 +35,12 @@ def _patch():
     if _state["patched"]:
         return
     _state["patched"] = True
-    # every normal API call (send, edit, delete, reactions, ...) of every cog and command
-    discord.http.HTTPClient.request = _retrying(discord.http.HTTPClient.request, True)
-    # interaction answers and follow-ups (buttons, selects, modals) go through the webhook adapter instead
+    discord.http.HTTPClient.request = _paced(discord.http.HTTPClient.request, True)
     try:
         from discord.webhook.async_ import AsyncWebhookAdapter
-        AsyncWebhookAdapter.request = _retrying(AsyncWebhookAdapter.request, False)
+        AsyncWebhookAdapter.request = _paced(AsyncWebhookAdapter.request, False)
     except (ImportError, AttributeError):
-        log.warning("could not wrap the webhook adapter; interaction replies are not covered")
+        pass
 
 
 _patch()
