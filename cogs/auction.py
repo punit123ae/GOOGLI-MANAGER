@@ -312,6 +312,7 @@ class Auction(commands.Cog):
         self.eng = Engine(self.db)
         self.loops, self.events, self.board_task = {}, {}, {}
         self.pending_trades = {}
+        self.closed_info = {}   # guild id -> (when, text): why a bid that arrives just after the result is too late
         self.warned, self.notices, self.board_sig = {}, {}, {}
 
     # ================================================================================================ plumbing
@@ -600,6 +601,7 @@ class Auction(commands.Cog):
         ch = await self.channel_of(a)
         if not p or not ch:
             return
+        self.closed_info.pop(a["guild_id"], None)
         try:
             if a["display"] == "embed":
                 msg = await ch.send(embed=self.lot_embed(a, p), view=self.lot_view(a, p))
@@ -1015,6 +1017,12 @@ class Auction(commands.Cog):
         async with self._lock(aid):
             await self._close_locked(aid)
 
+    def late_text(self, gid):
+        info = self.closed_info.get(gid)
+        if info and time.time() - info[0] < 15:
+            return info[1]
+        return None
+
     async def _close_locked(self, aid):
         a = self.eng.get(aid)
         if not a or not a["current_player"] or (a["deadline"] or 0) + CLOSE_GRACE > time.time():
@@ -1022,10 +1030,14 @@ class Auction(commands.Cog):
         p = self.eng.current(a)
         if not a["current_team"]:
             self.eng.mark_unsold(aid)
+            self.closed_info[a["guild_id"]] = (time.time(), f"Too late: the clock ran out and **{p['name']}** went unsold. The result is being posted.")
             await self.finish_lot_message(a, p, None)
             return
         winner, price = a["current_team"], a["current_bid"]
         sold = self.eng.sell(aid, winner, price)
+        if sold:
+            wt = self.eng.team_by_id(winner)
+            self.closed_info[a["guild_id"]] = (time.time(), f"Too late: **{p['name']}** was just sold to **{wt['name']}** for **{self.money(a, price)}**. The result is being posted.")
         if not sold:
             self.eng.mark_unsold(aid)
             await self.finish_lot_message(a, p, None, note="The winning team could not complete the purchase, so the player is unsold.")
@@ -1070,6 +1082,8 @@ class Auction(commands.Cog):
             a = self.eng.get(aid)
             msg = f"✅ You bid **{self.money(a, a['current_bid'])}**."
             self.bot.loop.create_task(self.announce_bid(aid, prev))
+        if not ok and interaction.guild_id and msg.startswith("No player is up") and self.late_text(interaction.guild_id):
+            msg = self.late_text(interaction.guild_id)
         try:
             await interaction.response.send_message(msg, ephemeral=True)
         except discord.HTTPException:
@@ -1099,6 +1113,13 @@ class Auction(commands.Cog):
         if m.author.bot or not m.guild or not looks_like_bid(m.content):
             return
         a = self.eng.live(m.guild.id)
+        if a and a["status"] == "live" and not a["current_player"] and a["view_channel"] == m.channel.id and a["allow_num"] and self.late_text(m.guild.id):
+            if self.eng.team_of(a["id"], m.author.id):   # a captain bid right after the result: say why it did not count
+                try:
+                    await m.reply(self.late_text(m.guild.id), mention_author=False, delete_after=8)
+                except discord.HTTPException:
+                    pass
+            return
         if not a or a["status"] != "live" or not a["current_player"] or a["view_channel"] != m.channel.id or not a["allow_num"]:
             return
         if not self.eng.team_of(a["id"], m.author.id):
@@ -1113,6 +1134,8 @@ class Auction(commands.Cog):
             self._wake(aid)
             await self.announce_bid(aid, prev)
             return
+        if self.late_text(m.guild.id) and msg.startswith("No player is up"):
+            msg = self.late_text(m.guild.id)
         try:
             await m.add_reaction("❌")
             await m.reply(msg, mention_author=False, delete_after=6)
