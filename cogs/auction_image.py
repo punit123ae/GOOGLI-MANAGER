@@ -167,7 +167,12 @@ def render_lot(data):
     _title(d, (954, 280), short(bid or data["base"]), 112, GOLD if bid else WHITE, "lm", "head")
     _text(d, (956, 352), f"{(bid or data['base']):,} {cur}", 18, DIM, "lm")
     if data.get("leader"):
-        _pill(d, 954, 384, "LEADING: " + str(data["leader"]).upper()[:26], 22, fill=_mix(EMERALD, _INK, 0.82), fg=EMERALD, outline=_mix(EMERALD, _INK, 0.35), pad=20, h=48)
+        lc = tuple(data.get("leader_color") or EMERALD)
+        px = 954
+        if data.get("leader_logo"):
+            _avatar(c, data["leader_logo"], 954 + 30, 408, 26, data["leader"], lc)
+            px = 954 + 72
+        _pill(d, px, 384, "LEADING: " + str(data["leader"]).upper()[:24], 22, fill=_mix(lc, _INK, 0.82), fg=lc, outline=_mix(lc, _INK, 0.35), pad=20, h=48)
     else:
         _text(d, (956, 408), "Waiting for the first bid", 22, MUTED, "lm")
     _text(d, (1520, 200), "NEXT BID", 16, MUTED, "rm")
@@ -196,7 +201,8 @@ def render_lot(data):
 def render_result(data):
     """data: auction, name, category, status('sold'|'unsold'), team, price, base, bids, rtm, retained, left, count, max, avatar"""
     sold = data["status"] == "sold"
-    accent = GOLD if data.get("rtm") else (UP if sold else DOWN)
+    team_color = tuple(data["team_color"]) if data.get("team_color") else None
+    accent = GOLD if data.get("rtm") else (team_color or UP) if sold else DOWN
     color = _player_color(data["name"])
     boxes = [(50, TOP, 790, BOTTOM), (810, TOP, 1550, BOTTOM)]
     c, d = _page(data["auction"], "Result", "SOLD" if sold else "UNSOLD", boxes, [color, accent], badge_color=accent)
@@ -213,8 +219,12 @@ def render_result(data):
         label = "RIGHT TO MATCH" if data.get("rtm") else ("RETAINED" if data.get("retained") else "SOLD")
         _title(d, (1180, 232), label, 76, accent, "mm", "head")
         _text(d, (1180, 312), "TO", 20, MUTED, "mm")
-        tsize = _fit(d, data["team"], 660, 58, 26, "head")
-        _title(d, (1180, 372), _clip(d, data["team"], 680, tsize, "head"), tsize, WHITE, "mm", "head")
+        wide = 660
+        if data.get("team_logo"):
+            _avatar(c, data["team_logo"], 862, 372, 38, data["team"], accent)
+            wide = 540
+        tsize = _fit(d, data["team"], wide, 58, 26, "head")
+        _title(d, (1190 if data.get("team_logo") else 1180, 372), _clip(d, data["team"], wide + 20, tsize, "head"), tsize, WHITE, "mm", "head")
         _title(d, (1180, 500), short(data["price"]), 100, GOLD, "mm", "head")
         _text(d, (1180, 570), f"{data['price']:,} {data.get('currency_display', 'HCG')}", 22, MUTED, "mm")
         mult = data["price"] / max(1, data["base"])
@@ -234,7 +244,7 @@ def render_result(data):
 def render_squad(data):
     """data: auction, team, captain(str), purse, spent, remaining, count, max, rtm, players[{name,category,price,retained}], categories{label:n}"""
     boxes = [(50, TOP, 1060, BOTTOM), (1080, TOP, 1550, BOTTOM)]
-    c, d = _page(data["team"], f"{data['auction']}  •  Captain: {data['captain']}", f"{data['count']}/{data['max']} PLAYERS", boxes, [BLUE, VIOLET])
+    c, d = _page(data["team"], f"{data['auction']}  •  Captain: {data['captain']}", f"{data['count']}/{data['max']} PLAYERS", boxes, [tuple(data["team_color"]) if data.get("team_color") else BLUE, VIOLET])
     players = data["players"]
     _text(d, (82, 184), "SQUAD", 20, BLUE, "lm")
     per_col = 11

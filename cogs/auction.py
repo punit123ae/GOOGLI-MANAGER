@@ -27,7 +27,10 @@ HELP = (
     "`+auction team create <name>` • `team bulk` (`Team | @captain` per line) • `team captain <team> <member>`\n"
     "`+add <@member or name>` puts players in the queue (`+add @a @b` or `+add Name1, Name2`)\n"
     "`+setsoldlogs #ch` • `+setunsoldlogs` • `+setpurselogs` • `+setsquadlogs` • `+setsummarylogs` • `+setqueuelogs` • `+setbidlogs` (each takes `#channel`, `off` or `reset`; sold/unsold post a new message per player, the rest edit one message)\n"
-    "`+auction display image|embed` • `+auction bidding` • `+auction how` • `+auction check`\n\n"
+    "`+setsoldlogs` family also has `+sethotlogs` (most contested players and biggest buys)\n"
+    "`+auction display image|embed` • `+auction theme 1|2|3` • `+auction bidding buttons|cmd|numbers|all` • `+auction how` • `+auction check`\n"
+    "`+auction rename <name>` • `+auction reset` (asks to confirm) • `+brandname <text>` changes the name printed on pictures\n"
+    "`+auction team color <team> #hex` • `+auction team logo <team>` (attach image) • `+auction photo <player>` (attach image)\n\n"
     "**Queue**: `+queue` see it • `+add` • `+remove <player>` • `+first <player>` • `+shuffle` • `+now` player on the block\n\n"
     "**Run**: `+auction start` starts a session in your saved server auction. The server auction stays available after a session ends. Every bid and each player result is a new message; one countdown message edits itself and live log boards update automatically. Use `+auction sessions` to view sessions.\n"
     "`pause` `resume` `skip` `sold [team]` `unsold` `next <player>` `undo` `undobid` `reauction` `end`\n\n"
@@ -58,6 +61,34 @@ class BidView(discord.ui.View):
     @discord.ui.button(label="Teams", style=discord.ButtonStyle.secondary, custom_id="auc:teams")
     async def teams(self, interaction: discord.Interaction, button):
         await self.cog.button_teams(interaction)
+
+
+class ConfirmReset(discord.ui.View):
+    """Two buttons; only the person who asked can answer."""
+
+    def __init__(self, owner_id):
+        super().__init__(timeout=30)
+        self.owner_id = owner_id
+        self.confirmed = False
+        self.answered = False
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message("Only the person who ran the command can answer.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Yes, reset everything", style=discord.ButtonStyle.danger)
+    async def yes(self, interaction, button):
+        self.confirmed = self.answered = True
+        await interaction.response.defer()
+        self.stop()
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def no(self, interaction, button):
+        self.answered = True
+        await interaction.response.defer()
+        self.stop()
 
 
 class CustomBid(discord.ui.Modal, title="Place a bid"):
@@ -199,8 +230,54 @@ class Auction(commands.Cog):
         return g.name if g else None
 
     async def render(self, fn, data):
-        from . import auction_image
-        return await asyncio.to_thread(getattr(auction_image, fn), data)
+        from . import auction_image, brand
+
+        def run():
+            brand.use(data.get("guild_id"), data.get("guild"))
+            return getattr(auction_image, fn)(data)
+        return await asyncio.to_thread(run)
+
+    @staticmethod
+    def team_rgb(t):
+        """A team's colour as an (r, g, b) tuple, or None."""
+        try:
+            raw = (t["color"] or "").lstrip("#")
+            return (int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)) if len(raw) == 6 else None
+        except (ValueError, TypeError, KeyError, IndexError):
+            return None
+
+    @staticmethod
+    async def read_image(ctx, arg=""):
+        """Image bytes from an attachment or a link, shrunk to a small PNG. Returns (bytes, error)."""
+        from PIL import Image
+        raw = None
+        if ctx.message.attachments:
+            att = ctx.message.attachments[0]
+            if att.size > 8_000_000:
+                return None, "That image is too large (8 MB max)."
+            raw = await att.read()
+        elif arg.startswith(("http://", "https://")):
+            import aiohttp
+            try:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+                    async with session.get(arg) as resp:
+                        if resp.status != 200:
+                            return None, "Could not download that link."
+                        raw = await resp.content.read(8_000_001)
+            except Exception:
+                return None, "Could not download that link."
+            if len(raw) > 8_000_000:
+                return None, "That image is too large (8 MB max)."
+        if not raw:
+            return None, "Attach an image or give a direct image link."
+        try:
+            img = Image.open(io.BytesIO(raw)).convert("RGBA")
+            img.thumbnail((512, 512))
+            out = io.BytesIO()
+            img.save(out, format="PNG")
+            return out.getvalue(), None
+        except Exception:
+            return None, "That file is not a picture I can read."
 
     @staticmethod
     def png(data, name):
@@ -224,19 +301,19 @@ class Auction(commands.Cog):
     async def lot_card(self, a, p):
         n, total = self.eng.lot_number(a["id"], p)
         leader = self.eng.team_by_id(a["current_team"]) if a["current_team"] else None
-        data = {"auction": a["name"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "name": p["name"], "category": "", "pos": p["pos"], "base": p["base"], "prev_team": p["prev_team"],
-                "lot": n, "total": total, "round": a["round"], "rounds": a["rounds"], "avatar": await self.avatar_bytes(a["guild_id"], p["user_id"]),
+        data = {"auction": a["name"], "guild_id": a["guild_id"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "name": p["name"], "category": "", "pos": p["pos"], "base": p["base"], "prev_team": p["prev_team"],
+                "lot": n, "total": total, "round": a["round"], "rounds": a["rounds"], "avatar": p["photo"] or await self.avatar_bytes(a["guild_id"], p["user_id"]),
                 "upcoming": [{"name": r["name"], "base": r["base"]} for r in self.eng.upcoming(a["id"], 5)], "teams": self.team_rows(a), "guild": self.guild_name(a["guild_id"]),
-                "bid": a["current_bid"] if a["current_team"] else 0, "leader": leader["name"] if leader else None, "next_bid": self.eng.min_bid(a, p),
+                "bid": a["current_bid"] if a["current_team"] else 0, "leader": leader["name"] if leader else None, "leader_color": self.team_rgb(leader) if leader else None, "leader_logo": leader["logo"] if leader else None, "next_bid": self.eng.min_bid(a, p),
                 "recent": [{"team": r["team"], "amount": r["amount"]} for r in self.eng.bids_for(a["id"], p["id"], 3)], "methods": self.methods_text(a)}
         return await self.render("render_lot", data)
 
     async def result_card(self, a, p, team=None, rtm=False):
-        data = {"auction": a["name"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "name": p["name"], "category": "", "base": p["base"], "bids": p["bids"], "rtm": rtm,
-                "status": "sold" if team else "unsold", "avatar": await self.avatar_bytes(a["guild_id"], p["user_id"]), "guild": self.guild_name(a["guild_id"])}
+        data = {"auction": a["name"], "guild_id": a["guild_id"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "name": p["name"], "category": "", "base": p["base"], "bids": p["bids"], "rtm": rtm,
+                "status": "sold" if team else "unsold", "avatar": p["photo"] or await self.avatar_bytes(a["guild_id"], p["user_id"]), "guild": self.guild_name(a["guild_id"])}
         if team:
             t = self.eng.team_by_id(team)
-            data.update(team=t["name"], price=p["price"], left=self.eng.remaining(t), count=self.eng.count(a["id"], t["id"]), max=a["max_squad"])
+            data.update(team_color=self.team_rgb(t), team_logo=t["logo"], team=t["name"], price=p["price"], left=self.eng.remaining(t), count=self.eng.count(a["id"], t["id"]), max=a["max_squad"])
         return await self.render("render_result", data)
 
     def summary_data(self, aid, final=False):
@@ -244,16 +321,16 @@ class Auction(commands.Cog):
         a = s["auction"]
         teams = [{"name": t["name"], "count": t["count"], "spent": t["spent"], "remaining": t["remaining"], "purse": t["purse"], "max": a["max_squad"]} for t in s["teams"]]
         top = [{"name": r["name"], "team": r["team"], "price": r["price"], "base": r["base"]} for r in s["top"]]
-        return {"auction": a["name"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "teams": teams, "top": top, "sold": s["sold"], "unsold": s["unsold"], "retained": s["retained"], "total": s["total"], "avg": s["avg"],
+        return {"auction": a["name"], "guild_id": a["guild_id"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "teams": teams, "top": top, "sold": s["sold"], "unsold": s["unsold"], "retained": s["retained"], "total": s["total"], "avg": s["avg"],
                 "war": s["war"], "multiple": s["multiple"], "left": s["left"], "final": final, "guild": self.guild_name(a["guild_id"])}
 
     def squad_data(self, a, t):
         squad = self.eng.squad(a["id"], t["id"])
         member = self.bot.get_guild(a["guild_id"]).get_member(t["captain"]) if t["captain"] and self.bot.get_guild(a["guild_id"]) else None
-        return {"auction": a["name"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "team": t["name"], "captain": member.name if member else "not set", "purse": t["purse"], "spent": t["spent"],
+        return {"auction": a["name"], "guild_id": a["guild_id"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "team": t["name"], "captain": member.name if member else "not set", "purse": t["purse"], "spent": t["spent"],
                 "remaining": self.eng.remaining(t), "count": len(squad), "max": a["max_squad"], "rtm": t["rtm"] or 0,
                 "players": [{"name": p["name"], "category": "", "price": p["price"], "retained": bool(p["retained"])} for p in squad],
-                "categories": {}, "guild": self.guild_name(a["guild_id"])}
+                "categories": {}, "team_color": self.team_rgb(t), "guild": self.guild_name(a["guild_id"])}
 
     def summary_embed(self, aid):
         a = self.eng.get(aid)
@@ -293,7 +370,8 @@ class Auction(commands.Cog):
     def lot_embed(self, a, p):
         eng = self.eng
         paused = a["status"] == "paused"
-        e = discord.Embed(title=f"{'⏸️' if paused else '🔨'} {p['name']}", color=0xAAAAAA if paused else GOLD)
+        lead_rgb = self.team_rgb(eng.team_by_id(a["current_team"])) if a["current_team"] else None
+        e = discord.Embed(title=f"{'⏸️' if paused else '🔨'} {p['name']}", color=0xAAAAAA if paused else (discord.Colour.from_rgb(*lead_rgb) if lead_rgb else GOLD))
         minimum = eng.min_bid(a, p)
         if a["current_team"]:
             t = eng.team_by_id(a["current_team"])
@@ -482,6 +560,21 @@ class Auction(commands.Cog):
             return [("", e)]
         if kind == "summary":
             return [("", self.summary_embed(aid))]
+        if kind == "hot":
+            hot = eng.hot_players(aid, 5)
+            e = discord.Embed(title="Hot lots", color=0xFF7A45)
+            cur = eng.current(a)
+            if cur and a["current_team"]:
+                e.description = f"On the block: **{cur['name']}** at **{self.money(a, a['current_bid'])}**"
+            lines = []
+            for i, r in enumerate(hot, 1):
+                end = f"sold to {r['team']} for {self.short_money(a, r['price'])}" if r["status"] == "sold" else r["status"]
+                lines.append(f"`{i}.` **{r['name']}** | {r['bids']} bids | {end}")
+            e.add_field(name="Most contested", value="\n".join(lines) or "No bids yet.", inline=False)
+            top = eng.top_prices(aid, 3)
+            if top:
+                e.add_field(name="Biggest buys", value="\n".join(f"**{r['name']}** to {r['team']} | {self.short_money(a, r['price'])}" for r in top), inline=False)
+            return [("", e)]
         if kind == "bids":
             cur = eng.current(a)
             if not cur:
@@ -804,6 +897,11 @@ class Auction(commands.Cog):
                 await ch.send(text, file=self.png(card, "summary.png"))
         except discord.HTTPException:
             pass
+        try:
+            data = self.eng.export_csv(aid).encode("utf-8")
+            await ch.send("Full results and bid log:", file=discord.File(io.BytesIO(data), filename=f"auction_{aid}_session.csv"))
+        except discord.HTTPException:
+            pass
 
     # ================================================================================================ bidding entry points
     async def button_bid(self, interaction, raw):
@@ -1074,17 +1172,151 @@ class Auction(commands.Cog):
         await ctx.send(f"✅ **{t['name']}** retained **{r['name']}** for {self.money(a, price)}." if ok else r)
         self.boards(a["id"])
 
-    @auction.command(name="check")
+    @auction.command(name="check", aliases=["ready", "checklist"])
     async def check(self, ctx):
+        """Pre-auction checklist: what blocks the start, what to look at, and small tips."""
         a = self.active(ctx)
         if not a:
             return await ctx.send("No active auction.")
-        problems = self.eng.readiness(a["id"])
+        problems, warnings, tips = self.eng.checklist(a["id"])
         teams = len(self.eng.teams(a["id"]))
-        pool = self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND status='available'", (a["id"],)).fetchone()[0]
-        text = f"Teams: **{teams}** • Players in the pool: **{pool}** • Squad size: **{a['max_squad']}**\n"
-        text += ("\n".join("⚠️ " + p for p in problems)) if problems else "✅ Ready. Type `+auction start` in the channel where the auction should run."
-        await ctx.send(text)
+        pool = len(self.eng.queue(a["id"]))
+        e = discord.Embed(title=f"{a['name']} | checklist", color=RED if problems else GREEN,
+                          description=f"Teams **{teams}** | queue **{pool}** | squad up to **{a['max_squad']}** | purse **{self.money(a, a['purse'])}** | base **{self.money(a, a['base'])}** | step **{self.money(a, a['increment'])}**")
+        e.add_field(name="Must fix" if problems else "Ready", value="\n".join("- " + x for x in problems) or "Nothing blocks the start. Type `+auction start` in the auction channel.", inline=False)
+        if warnings:
+            e.add_field(name="Look at", value="\n".join("- " + x for x in warnings), inline=False)
+        if tips:
+            e.add_field(name="Tips", value="\n".join("- " + x for x in tips)[:1000], inline=False)
+        await ctx.send(embed=e)
+
+    @auction.command(name="rename")
+    async def rename(self, ctx, *, name: str):
+        """Rename the server auction: `+auction rename My Super League`."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create the server auction first.")
+        name = " ".join(name.split())[:60]
+        if len(name) < 2:
+            return await ctx.send("Give the auction a name of at least 2 characters.")
+        self.eng.rename(a["id"], name)
+        self.boards(a["id"])
+        await self.refresh_lot_display(a["id"])
+        await ctx.send(f"Auction renamed to **{name}**.", allowed_mentions=discord.AllowedMentions.none())
+
+    @auction.command(name="reset", aliases=["wipe", "restart"])
+    async def reset(self, ctx):
+        """Delete all teams, players, bids and history and start again from the base setup (asks to confirm)."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create the server auction first.")
+        teams = len(self.eng.teams(a["id"]))
+        players = self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=?", (a["id"],)).fetchone()[0]
+        sales = len(self.eng.sales(a["id"]))
+        view = ConfirmReset(ctx.author.id)
+        msg = await ctx.send(f"**Reset {a['name']}?** This permanently deletes **{teams}** team(s), **{players}** player(s), **{sales}** sale(s), every bid and all session history"
+                             + (" and stops the auction that is running" if a["status"] in ("live", "paused") else "")
+                             + ". Settings (purse, base price, step, currency, theme, log channels) are kept. This cannot be undone.", view=view,
+                             allowed_mentions=discord.AllowedMentions.none())
+        await view.wait()
+        if not view.confirmed:
+            return await msg.edit(content="Reset cancelled. Nothing was changed." if view.answered else "Reset timed out. Nothing was changed.", view=None)
+        async with self._lock(a["id"]):
+            await self.clear_notices(a["id"])
+            self.eng.reset_all(a["id"])
+            for key in [k for k in self.board_sig if k[0] == a["id"]]:
+                self.board_sig.pop(key, None)
+            self._wake(a["id"])
+        await msg.edit(content=f"**{a['name']}** was reset: no teams, no players, no history. Start again with `+auction team create`, `+add` and `+auction start`.", view=None)
+
+    @auction.command(name="photo", aliases=["pic", "picture"])
+    async def photo(self, ctx, *, args: str = ""):
+        """Give a player a picture: attach an image or add a link. `+auction photo <player> [link]`, `+auction photo <player> remove`."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create the server auction first.")
+        url = ""
+        m = re.search(r"(https?://\S+)\s*$", args)
+        if m:
+            url, args = m.group(1), args[:m.start()].strip()
+        remove = args.lower().endswith(" remove") or args.lower() == "remove"
+        if remove:
+            args = args[:-6].strip()
+        if not args:
+            return await ctx.send("Usage: `+auction photo <player> [link]` with an attached image, or `+auction photo <player> remove`.")
+        p, e = self.eng.find_player(a["id"], args, ("available", "unsold", "sold", "bidding"))
+        if e:
+            return await ctx.send(e)
+        if remove:
+            self.eng.set_photo(p["id"], None)
+            return await ctx.send(f"Removed the picture of **{p['name']}**; their Discord avatar (or a letter) is used again.")
+        data, err = await self.read_image(ctx, url)
+        if err:
+            return await ctx.send(err)
+        self.eng.set_photo(p["id"], data)
+        await self.refresh_lot_display(a["id"])
+        await ctx.send(f"Picture saved for **{p['name']}**.", file=self.png(data, "photo.png"))
+
+    @team_group.command(name="color", aliases=["colour"])
+    async def team_color(self, ctx, *, args: str):
+        """`+auction team color <team> #ff8800` (or `reset`)."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create an auction first.")
+        parts = args.rsplit(maxsplit=1)
+        if len(parts) != 2:
+            return await ctx.send("Usage: `+auction team color <team name> <#hex | reset>`")
+        t, e = self.eng.find_team(a["id"], parts[0])
+        if e:
+            return await ctx.send(e)
+        if parts[1].lower() in ("reset", "off", "none"):
+            self.eng.set_team_style(t["id"], color="")
+            self.boards(a["id"])
+            return await ctx.send(f"**{t['name']}** uses the default colour again.")
+        try:
+            col = discord.Colour.from_str(parts[1] if parts[1].startswith(("#", "rgb")) else "#" + parts[1])
+        except (ValueError, TypeError):
+            return await ctx.send("Use a hex colour like `#ff8800`.")
+        self.eng.set_team_style(t["id"], color=f"#{col.value:06x}")
+        self.boards(a["id"])
+        await ctx.send(f"**{t['name']}** colour set to `#{col.value:06x}`. Cards and the live message use it.", allowed_mentions=discord.AllowedMentions.none())
+
+    @team_group.command(name="logo")
+    async def team_logo(self, ctx, *, args: str = ""):
+        """`+auction team logo <team> [link]` with an attached image, or `+auction team logo <team> remove`."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create an auction first.")
+        url = ""
+        m = re.search(r"(https?://\S+)\s*$", args)
+        if m:
+            url, args = m.group(1), args[:m.start()].strip()
+        remove = args.lower().endswith(" remove") or args.lower() == "remove"
+        if remove:
+            args = args[:-6].strip()
+        if not args:
+            return await ctx.send("Usage: `+auction team logo <team name> [link]` with an attached image, or `... remove`.")
+        t, e = self.eng.find_team(a["id"], args)
+        if e:
+            return await ctx.send(e)
+        if remove:
+            self.eng.set_team_style(t["id"], clear_logo=True)
+            return await ctx.send(f"Removed the logo of **{t['name']}**.")
+        data, err = await self.read_image(ctx, url)
+        if err:
+            return await ctx.send(err)
+        self.eng.set_team_style(t["id"], logo=data)
+        await ctx.send(f"Logo saved for **{t['name']}**.", file=self.png(data, "logo.png"))
 
     # ================================================================================================ running it
     @auction.command(name="start")
@@ -1359,6 +1591,11 @@ class Auction(commands.Cog):
     async def set_queue_logs(self, ctx, *, where: str = ""):
         """Queue log: one self-updating message with the queue order."""
         await self._set_log(ctx, "queue", where)
+
+    @commands.command(name="sethotlogs")
+    async def set_hot_logs(self, ctx, *, where: str = ""):
+        """Hot lots board: the most contested players and biggest buys (self-updating)."""
+        await self._set_log(ctx, "hot", where)
 
     @commands.command(name="setbidlogs")
     async def set_bid_logs(self, ctx, *, where: str = ""):

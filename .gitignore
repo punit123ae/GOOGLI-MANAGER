@@ -19,3 +19,4 @@ env/
 .vscode/
 .idea/
 .command_sync_hash
+brand_names.json

@@ -116,6 +116,7 @@ class GoogIManagerBot(commands.Bot):
             "cogs.fielderlines",
             "cogs.h2h",
             "cogs.betting",
+            "cogs.brand",
             "cogs.auction",
             "cogs.reservenumbering",
             "cogs.batcatches",

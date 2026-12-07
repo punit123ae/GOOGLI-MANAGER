@@ -169,8 +169,8 @@ NEW_COLUMNS = {
                  "unit": "INTEGER DEFAULT 1", "tiers": "TEXT DEFAULT ''", "rounds": "INTEGER DEFAULT 2", "round": "INTEGER DEFAULT 1",
                  "rtm_default": "INTEGER DEFAULT 0", "paused_left": "REAL", "reserve": "INTEGER DEFAULT 1", "ended_at": "REAL",
                  "display": "TEXT DEFAULT 'image'", "allow_btn": "INTEGER DEFAULT 1", "allow_cmd": "INTEGER DEFAULT 1", "allow_num": "INTEGER DEFAULT 1", "theme": "INTEGER DEFAULT 1"},
-    "auction_teams": {"rtm": "INTEGER DEFAULT 0"},
-    "auction_players": {"session_id": "INTEGER", "user_id": "INTEGER", "pos": "TEXT", "prev_team": "TEXT", "bids": "INTEGER DEFAULT 0", "retained": "INTEGER DEFAULT 0"},
+    "auction_teams": {"rtm": "INTEGER DEFAULT 0", "color": "TEXT", "logo": "BLOB"},
+    "auction_players": {"session_id": "INTEGER", "user_id": "INTEGER", "pos": "TEXT", "prev_team": "TEXT", "bids": "INTEGER DEFAULT 0", "retained": "INTEGER DEFAULT 0", "photo": "BLOB"},
 }
 
 
@@ -402,7 +402,7 @@ class Engine:
         self.db.commit()
 
     # ------------------------------------------------------------------------------------------ live log boards
-    LOG_KINDS = ("sold", "unsold", "purse", "squad", "queue", "bids", "summary")
+    LOG_KINDS = ("sold", "unsold", "purse", "squad", "queue", "bids", "summary", "hot")
 
     DEFAULT_ON = ("sold", "unsold", "purse", "squad", "summary")
 
@@ -534,17 +534,77 @@ class Engine:
 
     def readiness(self, aid):
         """What is still missing before the auction can start. Empty list = ready."""
-        problems = []
+        return self.checklist(aid)[0]
+
+    def checklist(self, aid):
+        """(problems that block the start, warnings worth a look, tips)."""
+        a = self.get(aid)
+        problems, warnings, tips = [], [], []
         teams = self.teams(aid)
-        players = self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND status='available'", (aid,)).fetchone()[0]
+        pool = self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND status IN ('available','unsold')", (aid,)).fetchone()[0]
         if len(teams) < 2:
             problems.append("Add at least two teams (`+auction team create <name>` or `+auction team bulk`).")
         for t in teams:
             if not t["captain"]:
                 problems.append(f"**{t['name']}** has no captain (`+auction team captain {t['name']} @member`).")
-        if players < 1:
-            problems.append("Add players (`+auction player import`, `+auction player role @role` or `+auction player add`).")
-        return problems
+        if pool < 1:
+            problems.append("The queue is empty. Add players with `+add @member`, `+add @role` or `+add Name`.")
+        if not (a["allow_btn"] or a["allow_cmd"] or a["allow_num"]):
+            problems.append("Every way of bidding is switched off (`+auction bidding buttons`, `cmd`, `numbers` or `all`).")
+        if a["base"] > a["purse"]:
+            problems.append("The base price is higher than a team's purse.")
+        need = (a["min_squad"] or 0) * a["base"]
+        if need > a["purse"]:
+            problems.append(f"A team's purse cannot even cover the minimum squad at base price ({need:,} needed).")
+        slots = len(teams) * a["max_squad"]
+        if teams and 0 < pool < len(teams) * (a["min_squad"] or 0):
+            warnings.append(f"Only {pool} player(s) in the queue for {len(teams)} teams that each need {a['min_squad']}.")
+        elif teams and pool and pool < slots:
+            warnings.append(f"{pool} player(s) for {slots} squad slots, so not every squad can be filled.")
+        logs = self.effective_logs(a)
+        if not a["view_channel"]:
+            tips.append("Run `+auction start` in the channel where the auction should happen; logs default to that channel.")
+        else:
+            tips.append("Logs: " + (", ".join(k for k in self.LOG_KINDS if k in logs) or "none") + " (change with the `+set...logs` commands).")
+        plain = sum(1 for t in teams if not t["color"])
+        if plain:
+            tips.append(f"{plain} team(s) have no colour/logo yet (`+auction team color <team> #hex`, `+auction team logo <team>`).")
+        nophoto = self.db.execute("SELECT COUNT(*) FROM auction_players WHERE auction_id=? AND status='available' AND user_id IS NULL AND photo IS NULL", (aid,)).fetchone()[0]
+        if nophoto:
+            tips.append(f"{nophoto} name-only player(s) show a letter; add a picture with `+auction photo <player>`.")
+        return problems, warnings, tips
+
+    def set_team_style(self, tid, color=None, logo=None, clear_logo=False):
+        if color is not None:
+            self.db.execute("UPDATE auction_teams SET color=? WHERE id=?", (color or None, tid))
+        if logo is not None or clear_logo:
+            self.db.execute("UPDATE auction_teams SET logo=? WHERE id=?", (logo, tid))
+        self.db.commit()
+
+    def set_photo(self, pid, data):
+        self.db.execute("UPDATE auction_players SET photo=? WHERE id=?", (data, pid))
+        self.db.commit()
+
+    def rename(self, aid, name):
+        self.db.execute("UPDATE auctions SET name=? WHERE id=?", (name, aid))
+        self.db.commit()
+
+    def reset_all(self, aid):
+        """Wipe teams, players, bids, history and sessions; keep the auction and its settings. Back to a fresh setup."""
+        for table in ("auction_bids", "auction_events", "auction_players", "auction_teams", "auction_logmsg", "auction_sessions"):
+            self.db.execute(f"DELETE FROM {table} WHERE auction_id=?", (aid,))
+        session = self.db.execute("INSERT INTO auction_sessions(auction_id,session_no,status) VALUES(?,1,'setup')", (aid,))
+        self.db.execute("UPDATE auctions SET status='setup',current_player=NULL,current_bid=0,current_team=NULL,deadline=NULL,paused_left=NULL,round=1,view_message=NULL,"
+                        "ended_at=NULL,current_session_id=? WHERE id=?", (session.lastrowid, aid))
+        self.db.commit()
+
+    def hot_players(self, aid, limit=5):
+        return self.db.execute("SELECT p.name,p.bids,p.price,p.base,p.status,t.name team FROM auction_players p LEFT JOIN auction_teams t ON t.id=p.team_id "
+                               "WHERE p.auction_id=? AND p.bids>0 ORDER BY p.bids DESC, p.price DESC LIMIT ?", (aid, limit)).fetchall()
+
+    def top_prices(self, aid, limit=3):
+        return self.db.execute("SELECT p.name,p.price,p.base,t.name team FROM auction_players p JOIN auction_teams t ON t.id=p.team_id "
+                               "WHERE p.auction_id=? AND p.status='sold' AND p.retained=0 ORDER BY p.price DESC LIMIT ?", (aid, limit)).fetchall()
 
     # ------------------------------------------------------------------------------------------ bidding rules
     def inc_for(self, a, current):
