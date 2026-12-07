@@ -2502,7 +2502,7 @@ class Auction(commands.Cog):
                             title=title, rows=max(len(values), 100), cols=max(len(values[0]), 1)
                         )
                         worksheets[title] = worksheet
-                    row_count = max(len(values), 1)
+                    row_count = max(len(values), 2)  # Keep at least one row below the frozen header
                     col_count = max(max((len(row) for row in values), default=1), 1)
                     worksheet.clear()
                     worksheet.resize(rows=row_count, cols=col_count)
