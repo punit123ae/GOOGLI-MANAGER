@@ -863,9 +863,10 @@ class Auction(commands.Cog):
             log.exception("coalesced auction bid announcement failed")
         finally:
             self.bid_announce_tasks.pop(aid, None)
-            # A bid may have arrived just as this task was finishing.
+            # A bid may have arrived just as this task was finishing. Schedule it
+            # without incrementing the coalesced bid count (no new bid occurred).
             if aid in self.bid_announce_state:
-                self._queue_bid_announce(aid, self.bid_announce_state[aid]["previous_team"])
+                self.bid_announce_tasks[aid] = self.bot.loop.create_task(self._flush_bid_announce(aid))
 
     async def announce_bid(self, aid, prev_team, bid_count=1):
         a = self.eng.get(aid)
