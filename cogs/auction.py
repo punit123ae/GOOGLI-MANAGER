@@ -854,7 +854,7 @@ class Auction(commands.Cog):
 
     async def _flush_bid_announce(self, aid):
         try:
-            await asyncio.sleep(0.15)  # Short debounce; group near-simultaneous bids without a long wait
+            await asyncio.sleep(0.05)  # Brief debounce; coalesce simultaneous bids with less announcement latency
             state = self.bid_announce_state.pop(aid, None)
             if state:
                 await self.announce_bid(aid, state["previous_team"], state["count"])
@@ -1124,9 +1124,21 @@ class Auction(commands.Cog):
 
     # ================================================================================================ bidding entry points
     async def button_bid(self, interaction, raw):
+        # Acknowledge the Discord interaction immediately. If several captains
+        # bid together, waiting for the auction lock must not consume Discord's
+        # short initial-response window and cause a 3-second interaction delay.
         if not interaction.guild_id:
             return await interaction.response.send_message("Use this in the server.", ephemeral=True)
-        async with self._lock(self.eng.latest(interaction.guild_id)["id"] if self.eng.latest(interaction.guild_id) else interaction.guild_id):
+        try:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        except discord.HTTPException:
+            # Continue processing the bid even if Discord already acknowledged
+            # or the interaction response could not be deferred.
+            pass
+
+        latest = self.eng.latest(interaction.guild_id)
+        lock_id = latest["id"] if latest else interaction.guild_id
+        async with self._lock(lock_id):
             before = self.eng.live(interaction.guild_id)
             prev = before["current_team"] if before else None
             ok, msg, aid = self.eng.place_bid(interaction.guild_id, interaction.user.id, raw, "btn")
@@ -1135,10 +1147,10 @@ class Auction(commands.Cog):
             self._wake(aid)
             msg = f"✅ You bid **{self.money(a, a['current_bid'])}**."
             self._queue_bid_announce(aid, prev)
-        if not ok and interaction.guild_id and msg.startswith("No player is up") and self.late_text(interaction.guild_id):
+        if not ok and msg.startswith("No player is up") and self.late_text(interaction.guild_id):
             msg = self.late_text(interaction.guild_id)
         try:
-            await interaction.response.send_message(msg, ephemeral=True)
+            await interaction.followup.send(msg, ephemeral=True)
         except discord.HTTPException:
             pass
 
