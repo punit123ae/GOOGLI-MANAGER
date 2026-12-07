@@ -23,7 +23,7 @@ GOLD, GREEN, RED, BLUE = 0xFFCE5A, 0x3EE0AC, 0xFF6470, 0x64B9FF
 HELP = (
     "**Set up**\n"
     "`+auction create <name> [purse] [base] [increment] [squad]`\n"
-    "`+auction set` shows every setting • `+auction set <name> <value>` changes one • `+auction currency Name | Symbol` sets currency\n"
+    "`+settings` explains every setting • `+setbaseprice` `+setincrement` `+setpurse` `+setautosell` `+setautonext` `+setfirstbid` `+setsquadsize` `+setminsquad` `+setrounds` `+setrtm` • `+auction currency Name | Symbol`\n"
     "`+auction team create <name>` • `team bulk` (`Team | @captain` per line) • `team captain <team> <member>`\n"
     "`+add <@member or name>` puts players in the queue (`+add @a @b` or `+add Name1, Name2`)\n"
     "`+setsoldlogs #ch` • `+setunsoldlogs` • `+setpurselogs` • `+setsquadlogs` • `+setsummarylogs` • `+setqueuelogs` • `+setbidlogs` (each takes `#channel`, `off` or `reset`; sold/unsold post a new message per player, the rest edit one message)\n"
@@ -1036,6 +1036,125 @@ class Auction(commands.Cog):
         await ctx.send(f"✅ `{key.lower()}` is now **{self.money(a, result) if key.lower() in MONEY_OPTIONS else result}**.")
         self._wake(a["id"])
         self.boards(a["id"])
+
+    # ================================================================================================ simple setting commands
+    PLAIN = {
+        "base": ("Base price", "the price every player starts at. The first bid must be at least this."),
+        "increment": ("Minimum increment", "how much each new bid must go up by. With base 100K and step 50K the bids go 100K, 150K, 200K..."),
+        "purse": ("Purse", "the money each team starts with. Can only be changed before the auction starts."),
+        "bidtimer": ("Auto sell timer", "seconds left on the clock after every bid. Nobody bids again before it runs out, the player is sold automatically to the highest bidder."),
+        "timer": ("First-bid timer", "seconds a player waits for the very first bid. If nobody bids in that time the player goes UNSOLD."),
+        "delay": ("Auto next delay", "seconds of pause after a player is sold or unsold before the next player comes up by itself."),
+        "squad": ("Squad size", "the most players one team can buy."),
+        "minsquad": ("Minimum squad", "the squad size every team must still be able to reach. Teams keep enough purse to buy the rest at base price. 0 = same as squad size."),
+        "rounds": ("Rounds", "how many times the queue is run. Unsold players come back in each extra round."),
+        "rtm": ("Right-to-Match cards", "cards each team gets to match the winning bid on one of its earlier players."),
+        "unit": ("Bare number unit", "what a plain number means when bidding. With 1000, typing 100 bids 100K."),
+        "reserve": ("Purse reserve", "1 = a team may not bid so high that it cannot fill its squad at base price. 0 = no such protection."),
+    }
+
+    async def _setting(self, ctx, key, value):
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create the server auction first (`+auction create <name>`).")
+        title, what = self.PLAIN[key]
+        col = OPTIONS[key][0]
+        now = self.money(a, a[col]) if key in MONEY_OPTIONS else a[col]
+        if not value.strip():
+            return await ctx.send(f"**{title}** is **{now}**: {what}")
+        if not await self.need_staff(ctx):
+            return
+        ok, result = self.eng.set_option(a["id"], key, value.strip())
+        if not ok:
+            return await ctx.send(result)
+        await ctx.send(f"**{title}** is now **{self.money(a, result) if key in MONEY_OPTIONS else result}**.")
+        self._wake(a["id"])
+        self.boards(a["id"])
+        await self.refresh_lot_display(a["id"])
+
+    @commands.command(name="setbaseprice", aliases=["setbase"])
+    async def set_base_price(self, ctx, *, value: str = ""):
+        """Base price for every player: `+setbaseprice 100000` (or `100k`, `1m`)."""
+        await self._setting(ctx, "base", value)
+
+    @commands.command(name="setincrement", aliases=["setminincrement", "setstep"])
+    async def set_increment(self, ctx, *, value: str = ""):
+        """Minimum bid increment for every bid: `+setincrement 50000`."""
+        await self._setting(ctx, "increment", value)
+
+    @commands.command(name="setpurse")
+    async def set_purse(self, ctx, *, value: str = ""):
+        """Starting purse of every team: `+setpurse 100m`."""
+        await self._setting(ctx, "purse", value)
+
+    @commands.command(name="setautosell", aliases=["setbidtimer"])
+    async def set_auto_sell(self, ctx, *, value: str = ""):
+        """Auto sell timer: seconds after the last bid before the player is sold. `+setautosell 15`."""
+        await self._setting(ctx, "bidtimer", value)
+
+    @commands.command(name="setfirstbid", aliases=["setopentimer"])
+    async def set_first_bid(self, ctx, *, value: str = ""):
+        """Seconds a player waits for the first bid before going unsold: `+setfirstbid 30`."""
+        await self._setting(ctx, "timer", value)
+
+    @commands.command(name="setautonext", aliases=["setnextdelay"])
+    async def set_auto_next(self, ctx, *, value: str = ""):
+        """Auto next: seconds of pause before the next player (`+setautonext 5`), or `off` to bring up each player by hand."""
+        a = self.active(ctx)
+        if value.strip().lower() in ("off", "manual", "no"):
+            if not a:
+                return await ctx.send("Create the server auction first.")
+            if not await self.need_staff(ctx):
+                return
+            self.eng.set_option(a["id"], "auto", "0")
+            return await ctx.send("**Auto next** is off. Staff bring up each player with `+auction next`. Turn it on again with `+setautonext <seconds>`.")
+        if value.strip().lower() in ("on", "yes"):
+            value = str(a["next_delay"] if a else 4)
+        if value.strip().isdigit() and a and await self.staff(ctx):
+            self.eng.set_option(a["id"], "auto", "1")
+        if not value.strip() and a:
+            state = "on" if a["auto_next"] else "off (staff use +auction next)"
+            return await ctx.send(f"**Auto next** is **{state}**, with a **{a['next_delay']}s** pause between players: after a player is sold or unsold the next one comes up by itself. "
+                                  "Change it with `+setautonext <seconds>` or `+setautonext off`.")
+        await self._setting(ctx, "delay", value)
+
+    @commands.command(name="setsquadsize", aliases=["setsquad"])
+    async def set_squad_size(self, ctx, *, value: str = ""):
+        """Most players one team can buy: `+setsquadsize 11`."""
+        await self._setting(ctx, "squad", value)
+
+    @commands.command(name="setminsquad")
+    async def set_min_squad(self, ctx, *, value: str = ""):
+        """Squad size every team must still be able to reach: `+setminsquad 8`."""
+        await self._setting(ctx, "minsquad", value)
+
+    @commands.command(name="setrounds")
+    async def set_rounds(self, ctx, *, value: str = ""):
+        """How many times the queue runs (unsold players come back): `+setrounds 2`."""
+        await self._setting(ctx, "rounds", value)
+
+    @commands.command(name="setrtm")
+    async def set_rtm(self, ctx, *, value: str = ""):
+        """Right-to-Match cards per team: `+setrtm 1`."""
+        await self._setting(ctx, "rtm", value)
+
+    @commands.command(name="settings", aliases=["auctionsettings"])
+    async def settings(self, ctx):
+        """Every auction setting with a plain explanation and the command that changes it."""
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("Create the server auction first.")
+        cmds = {"base": "+setbaseprice", "increment": "+setincrement", "purse": "+setpurse", "bidtimer": "+setautosell", "timer": "+setfirstbid", "delay": "+setautonext",
+                "squad": "+setsquadsize", "minsquad": "+setminsquad", "rounds": "+setrounds", "rtm": "+setrtm", "unit": "+auction set unit", "reserve": "+auction set reserve"}
+        lines = []
+        for k, (title, what) in self.PLAIN.items():
+            col = OPTIONS[k][0]
+            val = self.money(a, a[col]) if k in MONEY_OPTIONS else a[col]
+            lines.append(f"**{title}**: **{val}** | `{cmds[k]} <value>`\n{what}")
+        lines.append(f"**Auto next**: **{'on' if a['auto_next'] else 'off'}** | `+setautonext off` for manual")
+        text = "\n\n".join(lines)
+        for i in range(0, len(text), 3900):
+            await ctx.send(embed=discord.Embed(title=f"{a['name']} | settings" if i == 0 else None, description=text[i:i + 3900], color=GOLD))
 
     @auction.group(name="team", invoke_without_command=True)
     async def team_group(self, ctx):
