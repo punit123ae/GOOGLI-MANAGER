@@ -5,6 +5,7 @@ This file is the Discord layer: commands, the live lot message with buttons, and
 """
 import asyncio
 import io
+import os
 import logging
 import re
 import sqlite3
@@ -2360,8 +2361,8 @@ class Auction(commands.Cog):
         await ctx.send(embed=e)
 
     @auction.command(name="export")
-    async def export(self, ctx, action: str = "create"):
-        """Create or refresh the saved Excel auction workbook: +auction export [create|update]."""
+    async def export(self, ctx, action: str = "update"):
+        """Sync auction players, bids and trades to the configured Google Sheet."""
         if not await self.need_staff(ctx):
             return
         a = self.eng.latest(ctx.guild.id)
@@ -2369,72 +2370,162 @@ class Auction(commands.Cog):
             return await ctx.send("No auction.")
         action = action.lower().strip()
         if action not in ("create", "update", "refresh"):
-            return await ctx.send("Use `+auction export` to create the workbook or `+auction export update` to refresh it.")
-        export_dir = Path(__file__).resolve().parent.parent / "auction_exports"
-        export_dir.mkdir(parents=True, exist_ok=True)
-        path = export_dir / f"auction_{ctx.guild.id}_{a['id']}.xlsx"
-        if action in ("update", "refresh") and not path.exists():
-            return await ctx.send("No saved workbook exists yet. Run `+auction export` first.")
+            return await ctx.send("Use `+auction export` or `+auction export update` to sync the Google Sheet.")
+
+        base_dir = Path(__file__).resolve().parent.parent
+        credentials_path = Path(os.getenv("GOOGLE_SERVICE_ACCOUNT_FILE", str(base_dir / "google-service-account.json")))
+        spreadsheet_id = os.getenv("GOOGLE_SHEETS_ID", "1ETays4Lg-N0PsC87i_UEqlgO6ypIks3EzDfFi0C2WK0").strip()
+        if not credentials_path.is_file():
+            return await ctx.send(
+                "Google Sheets credentials file not found. Upload `google-service-account.json` "
+                "to the bot's root folder on Katabump."
+            )
+        if not spreadsheet_id:
+            return await ctx.send("Set `GOOGLE_SHEETS_ID` to your Google spreadsheet ID.")
 
         try:
-            from openpyxl import Workbook
-            from openpyxl.styles import Font, PatternFill, Alignment
-            from openpyxl.utils import get_column_letter
-            from openpyxl.worksheet.table import Table, TableStyleInfo
-
-            wb = Workbook()
-            ws = wb.active
-            ws.title = "Players"
-            ws.append(["No.", "Player", "Discord ID", "Base Price", "Selling Price", "Purchased By", "Current Team", "Status", "Bids", "Retained"])
+            # Build the sheet data from the auction database before making network requests.
+            players = [[
+                "No.", "Player", "Discord ID", "Base Price", "Selling Price",
+                "Purchased By", "Current Team", "Status", "Bids", "Retained"
+            ]]
             purchased = {}
-            for ev in self.db.execute("SELECT payload FROM auction_events WHERE auction_id=? AND kind='sold' ORDER BY id", (a["id"],)):
+            for ev in self.db.execute(
+                "SELECT payload FROM auction_events WHERE auction_id=? AND kind='sold' ORDER BY id",
+                (a["id"],)
+            ):
                 try:
-                    pid, tid, price, *_ = ev["payload"].split(":")
-                    purchased[int(pid)] = self.eng.team_by_id(int(tid))["name"]
-                except (ValueError, TypeError, KeyError):
+                    parts = ev["payload"].split(":")
+                    pid, tid = int(parts[0]), int(parts[1])
+                    team = self.eng.team_by_id(tid)
+                    if team:
+                        purchased[pid] = team["name"]
+                except (ValueError, TypeError, IndexError):
                     continue
-            player_rows = self.db.execute("SELECT p.*,t.name team FROM auction_players p LEFT JOIN auction_teams t ON t.id=p.team_id WHERE p.auction_id=? ORDER BY p.seq,p.id", (a["id"],)).fetchall()
+
+            player_rows = self.db.execute(
+                "SELECT p.*,t.name team FROM auction_players p "
+                "LEFT JOIN auction_teams t ON t.id=p.team_id "
+                "WHERE p.auction_id=? ORDER BY p.seq,p.id",
+                (a["id"],)
+            ).fetchall()
             for i, row in enumerate(player_rows, 1):
-                status = {"available": "In Queue / Not Auctioned", "bidding": "On the Block", "sold": "Sold", "unsold": "Unsold"}.get(row["status"], str(row["status"]).title())
-                ws.append([i, row["name"], row["user_id"] or "", row["base"] or 0, row["price"] or 0, purchased.get(row["id"], row["team"] or ""), row["team"] or "", status, row["bids"] or 0, "Yes" if row["retained"] else "No"])
-            bidws = wb.create_sheet("Bid Log")
-            bidws.append(["No.", "Time (UTC)", "Player", "Team", "Bid Amount", "Bidder Discord ID", "Voided"])
-            bids = self.db.execute("SELECT b.*,p.name pname,t.name tname FROM auction_bids b JOIN auction_players p ON p.id=b.player_id JOIN auction_teams t ON t.id=b.team_id WHERE b.auction_id=? ORDER BY b.id", (a["id"],)).fetchall()
+                status = {
+                    "available": "In Queue / Not Auctioned",
+                    "bidding": "On the Block",
+                    "sold": "Sold",
+                    "unsold": "Unsold",
+                }.get(row["status"], str(row["status"]).title())
+                players.append([
+                    i, row["name"], row["user_id"] or "", row["base"] or 0,
+                    row["price"] or 0, purchased.get(row["id"], row["team"] or ""),
+                    row["team"] or "", status, row["bids"] or 0,
+                    "Yes" if row["retained"] else "No"
+                ])
+
+            bid_log = [[
+                "No.", "Time (UTC)", "Player", "Team", "Bid Amount",
+                "Bidder Discord ID", "Voided"
+            ]]
+            bids = self.db.execute(
+                "SELECT b.*,p.name pname,t.name tname FROM auction_bids b "
+                "JOIN auction_players p ON p.id=b.player_id "
+                "JOIN auction_teams t ON t.id=b.team_id "
+                "WHERE b.auction_id=? ORDER BY b.id",
+                (a["id"],)
+            ).fetchall()
             for i, row in enumerate(bids, 1):
-                bidws.append([i, time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(row["at"])), row["pname"], row["tname"], row["amount"], row["user_id"] or "", "Yes" if row["voided"] else "No"])
-            tws = wb.create_sheet("Trade History")
-            tws.append(["No.", "Time (UTC)", "Team A", "Team B", "Players A → B", "Players B → A", "Cash"])
-            trades = self.db.execute("SELECT * FROM auction_events WHERE auction_id=? AND kind='trade' ORDER BY id", (a["id"],)).fetchall()
+                bid_log.append([
+                    i, time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(row["at"])),
+                    row["pname"], row["tname"], row["amount"],
+                    row["user_id"] or "", "Yes" if row["voided"] else "No"
+                ])
+
+            trade_log = [[
+                "No.", "Time (UTC)", "Team A", "Team B",
+                "Players A → B", "Players B → A", "Cash"
+            ]]
+            trades = self.db.execute(
+                "SELECT * FROM auction_events WHERE auction_id=? AND kind='trade' ORDER BY id",
+                (a["id"],)
+            ).fetchall()
             for i, ev in enumerate(trades, 1):
                 try:
                     ta, tb, give, get, cash = ev["payload"].split(":")
                     team_a, team_b = self.eng.team_by_id(int(ta)), self.eng.team_by_id(int(tb))
-                    names = lambda ids: ", ".join((self.eng.player_by_id(int(pid)) or {"name": "Unknown"})["name"] for pid in ids.split(",") if pid)
-                    tws.append([i, time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ev["at"])), team_a["name"] if team_a else "", team_b["name"] if team_b else "", names(give), names(get), int(cash)])
+                    def player_names(ids):
+                        names = []
+                        for pid in ids.split(","):
+                            if pid:
+                                player = self.eng.player_by_id(int(pid))
+                                names.append(player["name"] if player else "Unknown")
+                        return ", ".join(names)
+                    trade_log.append([
+                        i, time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ev["at"])),
+                        team_a["name"] if team_a else "", team_b["name"] if team_b else "",
+                        player_names(give), player_names(get), int(cash)
+                    ])
                 except (ValueError, TypeError):
                     continue
-            for sheet in wb.worksheets:
-                sheet.freeze_panes = "A2"
-                sheet.auto_filter.ref = sheet.dimensions
-                for cell in sheet[1]:
-                    cell.font = Font(bold=True, color="FFFFFF")
-                    cell.fill = PatternFill("solid", fgColor="1F4E78")
-                    cell.alignment = Alignment(horizontal="center", vertical="center")
-                for column in sheet.columns:
-                    max_len = max((len(str(cell.value or "")) for cell in column), default=10)
-                    sheet.column_dimensions[get_column_letter(column[0].column)].width = min(max(max_len + 2, 12), 38)
-                sheet.sheet_view.showGridLines = False
-            wb.save(path)
-            wb.close()
-        except Exception as exc:
-            log.exception("auction Excel export failed")
-            # Show the short exception to staff so missing packages / schema issues
-            # can be diagnosed without needing access to the host console.
-            detail = f"{type(exc).__name__}: {str(exc)[:350]}"
-            return await ctx.send(f"Could not create the Excel workbook.\nError: `{discord.utils.escape_markdown(detail)}`")
 
-        verb = "Updated" if action in ("update", "refresh") else "Created"
-        await ctx.send(f"{verb} the auction workbook with the latest players, bids and trades:", file=discord.File(str(path), filename=f"auction_{a['id']}.xlsx"))
+            def sync_google_sheet():
+                import gspread
+
+                scopes = [
+                    "https://www.googleapis.com/auth/spreadsheets",
+                    "https://www.googleapis.com/auth/drive",
+                ]
+                client = gspread.service_account(filename=str(credentials_path), scopes=scopes)
+                spreadsheet = client.open_by_key(spreadsheet_id)
+                tab_data = [
+                    ("Players", players),
+                    ("Bid Log", bid_log),
+                    ("Trade History", trade_log),
+                ]
+
+                worksheets = {ws.title: ws for ws in spreadsheet.worksheets()}
+                if "Players" not in worksheets:
+                    if len(worksheets) == 1 and next(iter(worksheets.values())).title == "Sheet1":
+                        first = next(iter(worksheets.values()))
+                        first.update_title("Players")
+                        worksheets["Players"] = first
+                        worksheets.pop("Sheet1", None)
+                    else:
+                        worksheets["Players"] = spreadsheet.add_worksheet(
+                            title="Players", rows=max(len(players), 100), cols=len(players[0])
+                        )
+
+                for title, values in tab_data:
+                    worksheet = worksheets.get(title)
+                    if worksheet is None:
+                        worksheet = spreadsheet.add_worksheet(
+                            title=title, rows=max(len(values), 100), cols=max(len(values[0]), 1)
+                        )
+                        worksheets[title] = worksheet
+                    row_count = max(len(values), 1)
+                    col_count = max(max((len(row) for row in values), default=1), 1)
+                    worksheet.clear()
+                    worksheet.resize(rows=row_count, cols=col_count)
+                    worksheet.update(values=values, range_name="A1", value_input_option="RAW")
+                    worksheet.freeze(rows=1)
+                    worksheet.format("1:1", {
+                        "textFormat": {"bold": True, "foregroundColor": {"red": 1, "green": 1, "blue": 1}},
+                        "backgroundColor": {"red": 0.12, "green": 0.31, "blue": 0.48},
+                        "horizontalAlignment": "CENTER",
+                    })
+                return spreadsheet.url
+
+            sheet_url = await asyncio.to_thread(sync_google_sheet)
+        except Exception as exc:
+            log.exception("Google Sheets auction sync failed")
+            detail = f"{type(exc).__name__}: {str(exc)[:300]}"
+            return await ctx.send(
+                "Could not update the Google Sheet. Check that Sheets and Drive APIs are enabled, "
+                "the sheet is shared with the service-account email as Editor, and the credentials "
+                f"file is valid. Error: `{discord.utils.escape_markdown(detail)}`"
+            )
+
+        await ctx.send(f"✅ Auction data synced to Google Sheets: {sheet_url}")
 
 
 async def setup(bot):
