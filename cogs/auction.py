@@ -1042,7 +1042,18 @@ class Auction(commands.Cog):
                     if a and a["status"] == "live":
                         if not a["auto_next"]:
                             await self.say(a, "Waiting for staff: `+auction next` for the next player.")
-                            return
+                            # Keep the timer loop alive while staff decide when
+                            # to nominate the next player. +auction next wakes it.
+                            ev = self._event(aid)
+                            ev.clear()
+                            latest = self.eng.get(aid)
+                            if latest and latest["current_player"]:
+                                continue
+                            try:
+                                await ev.wait()
+                            except asyncio.CancelledError:
+                                raise
+                            continue
                         await asyncio.sleep(a["next_delay"] or 0)
                     errors = 0
                 except asyncio.CancelledError:
@@ -1815,6 +1826,7 @@ class Auction(commands.Cog):
                 self.db.commit()
             if not await self._advance(a["id"]):
                 return await ctx.send("There are no eligible players left to bring up.")
+        self._wake(a["id"])
         self._ensure(a["id"])
         await ctx.send("🔨 Next player is on the block.")
 
