@@ -314,6 +314,8 @@ class Auction(commands.Cog):
         self.pending_trades = {}
         self.closed_info = {}   # guild id -> (when, text): why a bid that arrives just after the result is too late
         self.warned, self.notices, self.board_sig = {}, {}, {}
+        # Coalesce bursts of near-simultaneous bids into one public bid update.
+        self.bid_announce_tasks, self.bid_announce_state = {}, {}
 
     # ================================================================================================ plumbing
     async def cog_load(self):
@@ -837,7 +839,35 @@ class Auction(commands.Cog):
                 due = gap if due is None else min(due, gap)
         return due
 
-    async def announce_bid(self, aid, prev_team):
+    def _queue_bid_announce(self, aid, prev_team):
+        """Coalesce a burst of accepted bids into one public announcement and board refresh."""
+        state = self.bid_announce_state.get(aid)
+        if state is None:
+            self.bid_announce_state[aid] = {"previous_team": prev_team, "count": 1}
+        else:
+            state["count"] += 1
+        task = self.bid_announce_tasks.get(aid)
+        if task and not task.done():
+            return
+        self.bid_announce_tasks[aid] = self.bot.loop.create_task(self._flush_bid_announce(aid))
+
+    async def _flush_bid_announce(self, aid):
+        try:
+            await asyncio.sleep(0.75)
+            state = self.bid_announce_state.pop(aid, None)
+            if state:
+                await self.announce_bid(aid, state["previous_team"], state["count"])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("coalesced auction bid announcement failed")
+        finally:
+            self.bid_announce_tasks.pop(aid, None)
+            # A bid may have arrived just as this task was finishing.
+            if aid in self.bid_announce_state:
+                self._queue_bid_announce(aid, self.bid_announce_state[aid]["previous_team"])
+
+    async def announce_bid(self, aid, prev_team, bid_count=1):
         a = self.eng.get(aid)
         p = self.eng.current(a)
         if not p or not a["current_team"]:
@@ -845,7 +875,10 @@ class Auction(commands.Cog):
         await self.clear_notices(aid)
         t = self.eng.team_by_id(a["current_team"])
         prev = self.eng.team_by_id(prev_team) if prev_team else None
-        e = discord.Embed(color=GREEN, title=f"💰 {t['name']} bids {self.money(a, a['current_bid'])}",
+        title = f"💰 {t['name']} bids {self.money(a, a['current_bid'])}"
+        if bid_count > 1:
+            title += f" (+{bid_count - 1} more bid{'' if bid_count == 2 else 's'} in burst)"
+        e = discord.Embed(color=GREEN, title=title,
                           description=f"**{p['name']}**" + (f" • outbid **{prev['name']}**" if prev else " • opening bid"))
         e.add_field(name="Next bid", value=self.money(a, self.eng.min_bid(a, p)))
         if a["deadline"]:
@@ -951,6 +984,10 @@ class Auction(commands.Cog):
                             wait = min(left, max(0.2, nxt))
                         ev = self._event(aid)
                         ev.clear()
+                        # Do not lose a bid wake-up between reading the deadline and clearing the event.
+                        latest = self.eng.get(aid)
+                        if not latest or latest["deadline"] != a["deadline"]:
+                            continue
                         try:
                             await asyncio.wait_for(ev.wait(), wait)
                         except asyncio.TimeoutError:
@@ -960,8 +997,11 @@ class Auction(commands.Cog):
                         # clock is at zero: give late bids still on their way a moment to arrive
                         ev = self._event(aid)
                         ev.clear()
+                        latest = self.eng.get(aid)
+                        if not latest or latest["deadline"] != a["deadline"]:
+                            continue
                         try:
-                            await asyncio.wait_for(ev.wait(), left + CLOSE_GRACE)
+                            await asyncio.wait_for(ev.wait(), max(0.01, left + CLOSE_GRACE))
                         except asyncio.TimeoutError:
                             pass
                         continue
@@ -1074,14 +1114,17 @@ class Auction(commands.Cog):
 
     # ================================================================================================ bidding entry points
     async def button_bid(self, interaction, raw):
-        before = self.eng.live(interaction.guild_id) if interaction.guild_id else None
-        prev = before["current_team"] if before else None
-        ok, msg, aid = self.eng.place_bid(interaction.guild_id, interaction.user.id, raw, "btn") if interaction.guild_id else (False, "Use this in the server.", None)
+        if not interaction.guild_id:
+            return await interaction.response.send_message("Use this in the server.", ephemeral=True)
+        async with self._lock(self.eng.latest(interaction.guild_id)["id"] if self.eng.latest(interaction.guild_id) else interaction.guild_id):
+            before = self.eng.live(interaction.guild_id)
+            prev = before["current_team"] if before else None
+            ok, msg, aid = self.eng.place_bid(interaction.guild_id, interaction.user.id, raw, "btn")
+            a = self.eng.get(aid) if aid else None
         if ok:
             self._wake(aid)
-            a = self.eng.get(aid)
             msg = f"✅ You bid **{self.money(a, a['current_bid'])}**."
-            self.bot.loop.create_task(self.announce_bid(aid, prev))
+            self._queue_bid_announce(aid, prev)
         if not ok and interaction.guild_id and msg.startswith("No player is up") and self.late_text(interaction.guild_id):
             msg = self.late_text(interaction.guild_id)
         try:
@@ -1127,12 +1170,17 @@ class Auction(commands.Cog):
         await self._message_bid(m, m.content, "num")
 
     async def _message_bid(self, m, raw, source="cmd"):
-        before = self.eng.live(m.guild.id)
-        prev = before["current_team"] if before else None
-        ok, msg, aid = self.eng.place_bid(m.guild.id, m.author.id, raw, source)
+        latest = self.eng.latest(m.guild.id)
+        if not latest:
+            return
+        async with self._lock(latest["id"]):
+            before = self.eng.live(m.guild.id)
+            prev = before["current_team"] if before else None
+            ok, msg, aid = self.eng.place_bid(m.guild.id, m.author.id, raw, source)
+            a = self.eng.get(aid) if aid else None
         if ok:
             self._wake(aid)
-            await self.announce_bid(aid, prev)
+            self._queue_bid_announce(aid, prev)
             return
         if self.late_text(m.guild.id) and msg.startswith("No player is up"):
             msg = self.late_text(m.guild.id)
@@ -2264,10 +2312,19 @@ class Auction(commands.Cog):
             await ctx.send("\n".join(lines[i:i + 25]))
 
     @auction.command(name="queue")
-    async def queue(self, ctx):
+    async def queue(self, ctx, action: str = ""):
         a = self.eng.latest(ctx.guild.id) if ctx.guild else None
         if not a:
             return await ctx.send("No auction.")
+        if action.lower() in ("clear", "empty", "removeall"):
+            if not await self.need_staff(ctx):
+                return
+            rows = self.eng.queue(a["id"])
+            removed = 0
+            for row in rows:
+                removed += bool(self.eng.remove_player(a["id"], row["id"]))
+            self.boards(a["id"])
+            return await ctx.send(f"🧹 Cleared **{removed}** player(s) from the queue. Sold players and stored unsold players were not changed.")
         rows = self.eng.upcoming(a["id"], 10)
         await ctx.send("**Up next**\n" + ("\n".join(f"{i}. {r['name']}" for i, r in enumerate(rows, 1)) or "Queue is empty."))
 
@@ -2302,14 +2359,78 @@ class Auction(commands.Cog):
         await ctx.send(embed=e)
 
     @auction.command(name="export")
-    async def export(self, ctx):
+    async def export(self, ctx, action: str = "create"):
+        """Create or refresh the saved Excel auction workbook: +auction export [create|update]."""
         if not await self.need_staff(ctx):
             return
         a = self.eng.latest(ctx.guild.id)
         if not a:
             return await ctx.send("No auction.")
-        data = self.eng.export_csv(a["id"]).encode("utf-8")
-        await ctx.send("Full results and bid log:", file=discord.File(io.BytesIO(data), filename=f"auction_{a['id']}.csv"))
+        action = action.lower().strip()
+        if action not in ("create", "update", "refresh"):
+            return await ctx.send("Use `+auction export` to create the workbook or `+auction export update` to refresh it.")
+        export_dir = Path(__file__).resolve().parent.parent / "auction_exports"
+        export_dir.mkdir(parents=True, exist_ok=True)
+        path = export_dir / f"auction_{ctx.guild.id}_{a['id']}.xlsx"
+        if action in ("update", "refresh") and not path.exists():
+            return await ctx.send("No saved workbook exists yet. Run `+auction export` first.")
+
+        try:
+            from openpyxl import Workbook
+            from openpyxl.styles import Font, PatternFill, Alignment
+            from openpyxl.utils import get_column_letter
+            from openpyxl.worksheet.table import Table, TableStyleInfo
+
+            wb = Workbook()
+            ws = wb.active
+            ws.title = "Players"
+            ws.append(["No.", "Player", "Discord ID", "Base Price", "Selling Price", "Purchased By", "Current Team", "Status", "Bids", "Retained"])
+            purchased = {}
+            for ev in self.db.execute("SELECT payload FROM auction_events WHERE auction_id=? AND kind='sold' ORDER BY id", (a["id"],)):
+                try:
+                    pid, tid, price, *_ = ev["payload"].split(":")
+                    purchased[int(pid)] = self.eng.team_by_id(int(tid))["name"]
+                except (ValueError, TypeError, KeyError):
+                    continue
+            player_rows = self.db.execute("SELECT p.*,t.name team FROM auction_players p LEFT JOIN auction_teams t ON t.id=p.team_id WHERE p.auction_id=? ORDER BY p.seq,p.id", (a["id"],)).fetchall()
+            for i, row in enumerate(player_rows, 1):
+                status = {"available": "In Queue / Not Auctioned", "bidding": "On the Block", "sold": "Sold", "unsold": "Unsold"}.get(row["status"], str(row["status"]).title())
+                ws.append([i, row["name"], row["user_id"] or "", row["base"] or 0, row["price"] or 0, purchased.get(row["id"], row["team"] or ""), row["team"] or "", status, row["bids"] or 0, "Yes" if row["retained"] else "No"])
+            bidws = wb.create_sheet("Bid Log")
+            bidws.append(["No.", "Time (UTC)", "Player", "Team", "Bid Amount", "Bidder Discord ID", "Voided"])
+            bids = self.db.execute("SELECT b.*,p.name pname,t.name tname FROM auction_bids b JOIN auction_players p ON p.id=b.player_id JOIN auction_teams t ON t.id=b.team_id WHERE b.auction_id=? ORDER BY b.id", (a["id"],)).fetchall()
+            for i, row in enumerate(bids, 1):
+                bidws.append([i, time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(row["at"])), row["pname"], row["tname"], row["amount"], row["user_id"] or "", "Yes" if row["voided"] else "No"])
+            tws = wb.create_sheet("Trade History")
+            tws.append(["No.", "Time (UTC)", "Team A", "Team B", "Players A → B", "Players B → A", "Cash"])
+            trades = self.db.execute("SELECT * FROM auction_events WHERE auction_id=? AND kind='trade' ORDER BY id", (a["id"],)).fetchall()
+            for i, ev in enumerate(trades, 1):
+                try:
+                    ta, tb, give, get, cash = ev["payload"].split(":")
+                    team_a, team_b = self.eng.team_by_id(int(ta)), self.eng.team_by_id(int(tb))
+                    names = lambda ids: ", ".join((self.eng.player_by_id(int(pid)) or {"name": "Unknown"})["name"] for pid in ids.split(",") if pid)
+                    tws.append([i, time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ev["at"])), team_a["name"] if team_a else "", team_b["name"] if team_b else "", names(give), names(get), int(cash)])
+                except (ValueError, TypeError):
+                    continue
+            for sheet in wb.worksheets:
+                sheet.freeze_panes = "A2"
+                sheet.auto_filter.ref = sheet.dimensions
+                for cell in sheet[1]:
+                    cell.font = Font(bold=True, color="FFFFFF")
+                    cell.fill = PatternFill("solid", fgColor="1F4E78")
+                    cell.alignment = Alignment(horizontal="center", vertical="center")
+                for column in sheet.columns:
+                    max_len = max((len(str(cell.value or "")) for cell in column), default=10)
+                    sheet.column_dimensions[get_column_letter(column[0].column)].width = min(max(max_len + 2, 12), 38)
+                sheet.sheet_view.showGridLines = False
+            wb.save(path)
+            wb.close()
+        except Exception:
+            log.exception("auction Excel export failed")
+            return await ctx.send("Could not create the Excel workbook. Check the bot console for the export error.")
+
+        verb = "Updated" if action in ("update", "refresh") else "Created"
+        await ctx.send(f"{verb} the auction workbook with the latest players, bids and trades:", file=discord.File(str(path), filename=f"auction_{a['id']}.xlsx"))
 
 
 async def setup(bot):
