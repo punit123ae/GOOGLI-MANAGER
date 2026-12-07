@@ -210,11 +210,25 @@ class Auction(commands.Cog):
     def team_rows(self, a):
         return [{"name": t["name"], "remaining": self.eng.remaining(t), "purse": t["purse"], "count": self.eng.count(a["id"], t["id"]), "max": a["max_squad"]} for t in self.eng.teams(a["id"])]
 
+    @staticmethod
+    def methods_text(a):
+        parts = []
+        if a["allow_btn"]:
+            parts.append("Press the Bid button")
+        if a["allow_cmd"]:
+            parts.append("+b or +b <amount>")
+        if a["allow_num"]:
+            parts.append("type a number")
+        return "  |  ".join(parts) if parts else "Bidding is closed"
+
     async def lot_card(self, a, p):
         n, total = self.eng.lot_number(a["id"], p)
+        leader = self.eng.team_by_id(a["current_team"]) if a["current_team"] else None
         data = {"auction": a["name"], "currency_display": self.currency_label(a), "name": p["name"], "category": "", "pos": p["pos"], "base": p["base"], "prev_team": p["prev_team"],
                 "lot": n, "total": total, "round": a["round"], "rounds": a["rounds"], "avatar": await self.avatar_bytes(a["guild_id"], p["user_id"]),
-                "upcoming": [{"name": r["name"], "base": r["base"]} for r in self.eng.upcoming(a["id"], 5)], "teams": self.team_rows(a), "guild": self.guild_name(a["guild_id"])}
+                "upcoming": [{"name": r["name"], "base": r["base"]} for r in self.eng.upcoming(a["id"], 5)], "teams": self.team_rows(a), "guild": self.guild_name(a["guild_id"]),
+                "bid": a["current_bid"] if a["current_team"] else 0, "leader": leader["name"] if leader else None, "next_bid": self.eng.min_bid(a, p),
+                "recent": [{"team": r["team"], "amount": r["amount"]} for r in self.eng.bids_for(a["id"], p["id"], 3)], "methods": self.methods_text(a)}
         return await self.render("render_lot", data)
 
     async def result_card(self, a, p, team=None, rtm=False):
@@ -236,7 +250,7 @@ class Auction(commands.Cog):
     def squad_data(self, a, t):
         squad = self.eng.squad(a["id"], t["id"])
         member = self.bot.get_guild(a["guild_id"]).get_member(t["captain"]) if t["captain"] and self.bot.get_guild(a["guild_id"]) else None
-        return {"auction": a["name"], "currency_display": self.currency_label(a), "team": t["name"], "captain": member.display_name if member else "not set", "purse": t["purse"], "spent": t["spent"],
+        return {"auction": a["name"], "currency_display": self.currency_label(a), "team": t["name"], "captain": member.name if member else "not set", "purse": t["purse"], "spent": t["spent"],
                 "remaining": self.eng.remaining(t), "count": len(squad), "max": a["max_squad"], "rtm": t["rtm"] or 0,
                 "players": [{"name": p["name"], "category": "", "price": p["price"], "retained": bool(p["retained"])} for p in squad],
                 "categories": {}, "guild": self.guild_name(a["guild_id"])}
@@ -303,7 +317,7 @@ class Auction(commands.Cog):
                 e.add_field(name="Up next", value=" • ".join(f"{r['name']} ({self.short_money(a, r['base'])})" for r in nxt), inline=False)
         else:
             e.set_image(url="attachment://lot.png")
-        e.set_footer(text="Bid: " + (" • ".join(eng.methods_on(a)) or "closed") + " — +b / +b 300 / type 300")
+        e.set_footer(text="Bid: " + (" • ".join(eng.methods_on(a)) or "closed") + " — " + self.methods_text(a))
         return e
 
     def player_line(self, a, p):
@@ -317,6 +331,8 @@ class Auction(commands.Cog):
         return " • ".join(bits) + f"\nLot {n}/{total}" + (f" • round {a['round']}/{a['rounds']}" if a["rounds"] > 1 else "")
 
     def lot_view(self, a, p):
+        if not a["allow_btn"]:
+            return None  # a command / number auction shows no buttons at all
         view = BidView(self)
         view.bid.label = "Bid"
         view.bid.disabled = a["status"] != "live" or not a["allow_btn"]
@@ -564,6 +580,23 @@ class Auction(commands.Cog):
             e.add_field(name="Closes", value=f"<t:{int(a['deadline'])}:R>")
         await self.say(a, embed=e)
         self.boards(aid)
+        await self.refresh_lot_soon(aid)
+
+    async def refresh_lot_soon(self, aid):
+        """Redraw the live player card after a bid. Bids that arrive meanwhile share one more redraw."""
+        pending = self.__dict__.setdefault("_rf", {})
+        if aid in pending:
+            pending[aid] = True
+            return
+        pending[aid] = False
+        try:
+            while True:
+                await self.refresh_lot_display(aid)
+                if not pending[aid]:
+                    break
+                pending[aid] = False
+        finally:
+            pending.pop(aid, None)
 
     async def finish_lot_message(self, a_before, p, team=None, rtm=False, note=None):
         """Post a fresh per-player result; never reuse the live lot or bid messages."""
@@ -862,7 +895,7 @@ class Auction(commands.Cog):
         if existing:
             return await ctx.send(f"♻️ Using this server's saved auction **{a['name']}**. Teams, squads, purse and settings are preserved. Add players with `+add`, then use `+auction start` to begin a session.")
         await ctx.send(f"✅ Created the server auction **{name}**. Purse {self.money(a, purse)} • base {self.money(a, base)} • step {self.money(a, inc)} • squad {cap} • a bare number like `100` means {self.money(a, a['unit'])}.\n"
-                       "Next: `+auction team create`, `+auction player import`, then `+auction check` and `+auction start`. `+auction set` lists every setting.")
+                       "Next: `+auction team create`, `+add @role`, then `+auction check` and `+auction start`. `+auction set` lists every setting.")
 
     @auction.command(name="currency")
     async def currency(self, ctx, *, value: str = ""):
@@ -943,7 +976,7 @@ class Auction(commands.Cog):
                 try:
                     member = await commands.MemberConverter().convert(ctx, cap)
                     if not self.eng.set_captain(a["id"], r, member.id):
-                        notes.append(f"{name}: {member.display_name} already captains another team")
+                        notes.append(f"{name}: {member.name} already captains another team")
                 except commands.BadArgument:
                     notes.append(f"{name}: could not find member `{cap}`")
         await ctx.send(f"✅ Created {made} team(s)." + ("\n" + "\n".join(notes) if notes else ""))
@@ -1335,28 +1368,48 @@ class Auction(commands.Cog):
     # ================================================================================================ the queue (by hand)
     @commands.command(name="add", aliases=["enlist"])
     async def add_players(self, ctx, *, text: str = ""):
-        """Add players to the auction queue by hand: members (`+add @a @b`) or names (`+add Name One, Name Two`)."""
+        """Add players by hand: members (`+add @a @b`), whole roles (`+add @Role1 @Role2`) or names (`+add Name One, Name Two`)."""
         if not await self.need_staff(ctx):
             return
         a = self.active(ctx)
         if not a:
             return await ctx.send("Create an auction first (`+auction create <name>`).")
         added, notes = [], []
-        members = [m for m in getattr(ctx.message, "mentions", []) if not getattr(m, "bot", False)]
-        if members:
-            for m in members:
-                status, _ = self.eng.add_player(a["id"], m.display_name, user_id=m.id)
-                (added if status == "ok" else notes).append(m.display_name if status == "ok" else f"{m.display_name} is already in")
-        else:
-            for name in [x.strip() for x in text.split(",") if x.strip()]:
-                status, _ = self.eng.add_player(a["id"], name)
-                (added if status == "ok" else notes).append(name if status == "ok" else f"{name} is already in")
+        members, seen = [], set()
+
+        def take(m):
+            if not getattr(m, "bot", False) and m.id not in seen:
+                seen.add(m.id)
+                members.append(m)
+
+        for m in getattr(ctx.message, "mentions", []):
+            take(m)
+        roles = list(getattr(ctx.message, "role_mentions", []))
+        names = []
+        for token in [x.strip() for x in re.split(r"[,\n]", text) if x.strip()]:
+            if re.fullmatch(r"<[@#!&]*\d+>|@everyone|@here", token):
+                continue  # mentions are handled above
+            role = discord.utils.find(lambda r: r.name.lower() == token.lstrip("@").lower(), ctx.guild.roles) if ctx.guild else None
+            (roles.append(role) if role and not role.is_default() else names.append(token))
+        for role in roles:
+            if not role.members:
+                notes.append(f"role {role.name} has no cached members")
+            for m in role.members:
+                take(m)
+        for m in members:
+            status, _ = self.eng.add_player(a["id"], m.name, user_id=m.id)
+            (added if status == "ok" else notes).append(m.name if status == "ok" else f"{m.name} is already in")
+        for name in names:
+            status, _ = self.eng.add_player(a["id"], name)
+            (added if status == "ok" else notes).append(name if status == "ok" else f"{name} is already in")
         if not added and not notes:
-            return await ctx.send("Usage: `+add <@member or name>` — several at once with more mentions or commas.")
+            return await ctx.send("Usage: `+add <@member / @role / name>` — mix several: `+add @Role1 @Role2 @someone, Name One`.")
         msg = f"✅ Added to the queue: **{', '.join(added)}**. {len(self.eng.queue(a['id']))} player(s) waiting." if added else ""
         if notes:
             msg += ("\n" if msg else "") + "⚠️ " + "; ".join(notes)
-        await ctx.send(msg)
+        if len(msg) > 1900:
+            msg = msg[:1850] + "…"
+        await ctx.send(msg, allowed_mentions=discord.AllowedMentions.none())
         if a["status"] == "live":
             self._wake(a["id"])
         self.boards(a["id"])
@@ -1450,7 +1503,7 @@ class Auction(commands.Cog):
 
     @auction.command(name="bidding")
     async def bidding(self, ctx, method: str = "", state: str = ""):
-        """`+auction bidding` shows the ways to bid; `+auction bidding numbers off` switches one off (buttons / cmd / numbers)."""
+        """`+auction bidding buttons` (or `cmd`, `numbers`) makes that the only way to bid; `all` allows every way."""
         a = self.active(ctx)
         if not a:
             return await ctx.send("No active auction.")
@@ -1458,13 +1511,23 @@ class Auction(commands.Cog):
         if method:
             if not await self.need_staff(ctx):
                 return
-            key = names.get(method.lower())
-            on = {"on": True, "off": False}.get(state.lower())
-            if not key or on is None:
-                return await ctx.send("Usage: `+auction bidding <buttons|cmd|numbers> <on|off>`")
-            self.eng.set_method(a["id"], key, on)
+            word = method.lower()
+            if word == "all" and not state:
+                for k in ("btn", "cmd", "num"):
+                    self.eng.set_method(a["id"], k, True)
+            elif word in names and not state:
+                # picking one way to bid switches the others off, so only that theme works
+                for k in ("btn", "cmd", "num"):
+                    self.eng.set_method(a["id"], k, k == names[word])
+            else:
+                key = names.get(word)
+                on = {"on": True, "off": False}.get(state.lower())
+                if not key or on is None:
+                    return await ctx.send("Usage: `+auction bidding <buttons|cmd|numbers|all>` picks the only way to bid; `+auction bidding <buttons|cmd|numbers> <on|off>` toggles one.")
+                self.eng.set_method(a["id"], key, on)
             self.boards(a["id"])
             a = self.eng.get(a["id"])
+            await self.refresh_lot_display(a["id"])
         await ctx.send(embed=self.how_embed(a))
 
     @auction.command(name="how", aliases=["howto", "rules"])
