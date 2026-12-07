@@ -843,11 +843,14 @@ class Auction(commands.Cog):
         return due
 
     def _queue_bid_announce(self, aid, prev_team):
-        """Coalesce a burst of accepted bids into one public announcement and board refresh."""
+        """Coalesce accepted bids; keep the previous team from the LAST accepted bid."""
         state = self.bid_announce_state.get(aid)
         if state is None:
             self.bid_announce_state[aid] = {"previous_team": prev_team, "count": 1}
         else:
+            # The displayed bid is the newest accepted bid in this burst. Its
+            # outbid team must match that exact bid, not the first bid in burst.
+            state["previous_team"] = prev_team
             state["count"] += 1
         task = self.bid_announce_tasks.get(aid)
         if task and not task.done():
