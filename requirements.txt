@@ -3,3 +3,4 @@ python-dotenv
 tzdata
 Pillow
 openpyxl
+gspread
