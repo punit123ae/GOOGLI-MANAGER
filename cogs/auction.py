@@ -854,7 +854,7 @@ class Auction(commands.Cog):
 
     async def _flush_bid_announce(self, aid):
         try:
-            await asyncio.sleep(0.75)
+            await asyncio.sleep(0.15)  # Short debounce; group near-simultaneous bids without a long wait
             state = self.bid_announce_state.pop(aid, None)
             if state:
                 await self.announce_bid(aid, state["previous_team"], state["count"])
@@ -874,7 +874,6 @@ class Auction(commands.Cog):
         p = self.eng.current(a)
         if not p or not a["current_team"]:
             return
-        await self.clear_notices(aid)
         t = self.eng.team_by_id(a["current_team"])
         prev = self.eng.team_by_id(prev_team) if prev_team else None
         title = f"💰 {t['name']} bids {self.money(a, a['current_bid'])}"
@@ -885,9 +884,18 @@ class Auction(commands.Cog):
         e.add_field(name="Next bid", value=self.money(a, self.eng.min_bid(a, p)))
         if a["deadline"]:
             e.add_field(name="Closes", value=f"<t:{int(a['deadline'])}:R>")
+        # Send the accepted bid first. Clearing the old countdown notice can require
+        # another Discord API request, so do that after the public bid is visible.
         await self.say(a, embed=e)
+        self.bot.loop.create_task(self._bid_housekeeping(aid))
         self.boards(aid)
         self.bot.loop.create_task(self.refresh_lot_soon(aid))
+
+    async def _bid_housekeeping(self, aid):
+        try:
+            await self.clear_notices(aid)
+        except Exception:
+            log.exception("could not clear auction countdown notice after bid")
 
     async def refresh_lot_soon(self, aid):
         """Redraw the live player card after a bid. Bids that arrive meanwhile share one more redraw."""
