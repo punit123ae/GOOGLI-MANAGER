@@ -636,7 +636,7 @@ class Auction(commands.Cog):
         self.board_task[aid] = self.bot.loop.create_task(self._boards_soon(aid))
 
     async def _boards_soon(self, aid):
-        await asyncio.sleep(0.8)
+        await asyncio.sleep(2.5)
         try:
             await self._update_boards(aid)
         except Exception:
@@ -846,7 +846,7 @@ class Auction(commands.Cog):
             e.add_field(name="Closes", value=f"<t:{int(a['deadline'])}:R>")
         await self.say(a, embed=e)
         self.boards(aid)
-        await self.refresh_lot_soon(aid)
+        self.bot.loop.create_task(self.refresh_lot_soon(aid))
 
     async def refresh_lot_soon(self, aid):
         """Redraw the live player card after a bid. Bids that arrive meanwhile share one more redraw."""
@@ -857,10 +857,15 @@ class Auction(commands.Cog):
         pending[aid] = False
         try:
             while True:
-                await self.refresh_lot_display(aid)
+                await asyncio.sleep(1.5)   # bids that arrive in this moment share one redraw
+                pending[aid] = False
+                try:
+                    await self.refresh_lot_display(aid)
+                except Exception:
+                    log.exception("could not refresh the live player card")
                 if not pending[aid]:
                     break
-                pending[aid] = False
+                await asyncio.sleep(1.5)   # at most one card edit every ~3 seconds, however fast the bids come
         finally:
             pending.pop(aid, None)
 
