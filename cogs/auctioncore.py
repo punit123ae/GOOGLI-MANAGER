@@ -752,38 +752,87 @@ class Engine:
         return [label for col, label in self.METHODS.values() if a[col]]
 
     def place_bid(self, gid, uid, raw=None, source="cmd"):
-        """One bid from a captain. `source` is btn, cmd or num. Returns (ok, message, auction_id)."""
-        a = self.live(gid)
-        if not a or a["status"] != "live" or not a["current_player"]:
-            return False, "No player is up for bidding right now.", None
-        col, label = self.METHODS.get(source, self.METHODS["cmd"])
-        if not a[col]:
-            return False, f"Bidding with {label} is switched off in this auction. Use: {', '.join(self.methods_on(a)) or 'nothing (bidding is closed)'}.", a["id"]
-        # No deadline check on purpose: a bid counts for as long as the player is still on the block, i.e. until the
-        # result is settled. A bid that lands after the clock ran out simply restarts the timer.
-        t = self.team_of(a["id"], uid)
-        if not t:
-            return False, "Only team captains can bid.", a["id"]
-        p = self.current(a)
-        minimum = self.min_bid(a, p)
-        value, error = parse_bid(raw, a["unit"] or 1, minimum, self.remaining(t))
-        if error:
-            return False, error, a["id"]
-        if value < minimum:
-            return False, f"Bid must be at least {money(minimum, a["currency_symbol"] or a["currency_name"])}.", a["id"]
-        if a["current_team"] == t["id"]:
-            return False, "Your team already has the highest bid.", a["id"]
-        problem = self.bid_problem(a, t, p, value)
-        if problem:
-            return False, problem, a["id"]
-        remaining_time = (a["deadline"] or 0) - _now()
-        deadline = _now() + max(remaining_time, a["bid_timer"] or 15)
-        self.db.execute("UPDATE auctions SET current_bid=?,current_team=?,deadline=? WHERE id=?", (value, t["id"], deadline, a["id"]))
-        self.db.execute("INSERT INTO auction_bids(auction_id,player_id,team_id,amount,user_id,at) VALUES(?,?,?,?,?,?)", (a["id"], p["id"], t["id"], value, uid, _now()))
-        self.db.execute("UPDATE auction_players SET bids=bids+1 WHERE id=?", (p["id"],))
-        self.log(a["id"], "bid", f"{p['id']}:{t['id']}:{value}")
-        self.db.commit()
-        return True, f"**{t['name']}** bids **{money(value, a["currency_symbol"] or a["currency_name"])}** for **{p['name']}**.", a["id"]
+        """Atomically validate and record one captain bid."""
+        # SQLite's write lock serializes bids even if more than one bot process
+        # is connected to the same auction database. This prevents two captains
+        # from both validating against a stale highest-bidder/current-bid row.
+        self.db.execute("BEGIN IMMEDIATE")
+
+        def reject(message, aid=None):
+            self.db.rollback()
+            return False, message, aid
+
+        try:
+            # Re-read the auction only after acquiring the write lock.
+            a = self.live(gid)
+            if not a or a["status"] != "live" or not a["current_player"]:
+                return reject("No player is up for bidding right now.", None)
+
+            col, label = self.METHODS.get(source, self.METHODS["cmd"])
+            if not a[col]:
+                return reject(
+                    f"Bidding with {label} is switched off in this auction. "
+                    f"Use: {', '.join(self.methods_on(a)) or 'nothing (bidding is closed)'}.",
+                    a["id"],
+                )
+
+            t = self.team_of(a["id"], uid)
+            if not t:
+                return reject("Only team captains can bid.", a["id"])
+
+            # Reject the current leader before parsing or changing any bid data.
+            if a["current_team"] == t["id"]:
+                return reject("Your team already has the highest bid.", a["id"])
+
+            p = self.current(a)
+            minimum = self.min_bid(a, p)
+            value, error = parse_bid(raw, a["unit"] or 1, minimum, self.remaining(t))
+            if error:
+                return reject(error, a["id"])
+            if value < minimum:
+                return reject(
+                    f"Bid must be at least {money(minimum, a['currency_symbol'] or a['currency_name'])}.",
+                    a["id"],
+                )
+
+            problem = self.bid_problem(a, t, p, value)
+            if problem:
+                return reject(problem, a["id"])
+
+            remaining_time = (a["deadline"] or 0) - _now()
+            deadline = _now() + max(remaining_time, a["bid_timer"] or 15)
+
+            # Conditional update is a second guard: only update the same active
+            # player, and never let the current team bid against itself.
+            updated = self.db.execute(
+                "UPDATE auctions SET current_bid=?,current_team=?,deadline=? "
+                "WHERE id=? AND current_player=? "
+                "AND (current_team IS NULL OR current_team != ?)",
+                (value, t["id"], deadline, a["id"], p["id"], t["id"]),
+            )
+            if updated.rowcount != 1:
+                return reject("Your team already has the highest bid. Please try again.", a["id"])
+
+            now = _now()
+            self.db.execute(
+                "INSERT INTO auction_bids(auction_id,player_id,team_id,amount,user_id,at) "
+                "VALUES(?,?,?,?,?,?)",
+                (a["id"], p["id"], t["id"], value, uid, now),
+            )
+            self.db.execute(
+                "UPDATE auction_players SET bids=bids+1 WHERE id=?",
+                (p["id"],),
+            )
+            self.log(a["id"], "bid", f"{p['id']}:{t['id']}:{value}")
+            self.db.commit()
+            return True, (
+                f"**{t['name']}** bids "
+                f"**{money(value, a['currency_symbol'] or a['currency_name'])}** "
+                f"for **{p['name']}**."
+            ), a["id"]
+        except Exception:
+            self.db.rollback()
+            raise
 
     def bids_for(self, aid, pid, limit=5):
         return self.db.execute("SELECT b.*,t.name team FROM auction_bids b JOIN auction_teams t ON t.id=b.team_id WHERE b.auction_id=? AND b.player_id=? AND b.voided=0 ORDER BY b.id DESC LIMIT ?", (aid, pid, limit)).fetchall()
