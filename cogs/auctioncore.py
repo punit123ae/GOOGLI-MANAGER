@@ -168,7 +168,7 @@ NEW_COLUMNS = {
                  "view_message": "INTEGER", "next_delay": "INTEGER DEFAULT 4", "bid_timer": "INTEGER DEFAULT 15", "min_squad": "INTEGER DEFAULT 0",
                  "unit": "INTEGER DEFAULT 1", "tiers": "TEXT DEFAULT ''", "rounds": "INTEGER DEFAULT 2", "round": "INTEGER DEFAULT 1",
                  "rtm_default": "INTEGER DEFAULT 0", "paused_left": "REAL", "reserve": "INTEGER DEFAULT 1", "ended_at": "REAL",
-                 "display": "TEXT DEFAULT 'image'", "allow_btn": "INTEGER DEFAULT 1", "allow_cmd": "INTEGER DEFAULT 1", "allow_num": "INTEGER DEFAULT 1", "theme": "INTEGER DEFAULT 1"},
+                 "display": "TEXT DEFAULT 'image'", "allow_btn": "INTEGER DEFAULT 1", "allow_cmd": "INTEGER DEFAULT 1", "allow_num": "INTEGER DEFAULT 1", "theme": "INTEGER DEFAULT 1", "max_trades": "INTEGER DEFAULT 0"},
     "auction_teams": {"rtm": "INTEGER DEFAULT 0", "color": "TEXT", "logo": "BLOB"},
     "auction_players": {"session_id": "INTEGER", "user_id": "INTEGER", "pos": "TEXT", "prev_team": "TEXT", "bids": "INTEGER DEFAULT 0", "retained": "INTEGER DEFAULT 0", "photo": "BLOB"},
 }
@@ -202,6 +202,7 @@ OPTIONS = {
     "increment": ("increment", 1, 10**12, "default bid step"),
     "base": ("base", 1, 10**12, "default base price"),
     "purse": ("purse", 1, 10**15, "starting purse of every team"),
+    "maxtrades": ("max_trades", 0, 50, "most trades a team may make (0 = no limit); a request waiting for an answer counts"),
     "unit": ("unit", 1, 10**9, "what a bare number means: with 1000, typing 100 bids 100K"),
     "reserve": ("reserve", 0, 1, "1 = teams must keep enough purse to fill their squad at base price"),
     "auto": ("auto_next", 0, 1, "1 = fully automatic, 0 = staff run +auction next after every player"),
@@ -398,7 +399,7 @@ class Engine:
         self.db.commit()
 
     # ------------------------------------------------------------------------------------------ live log boards
-    LOG_KINDS = ("sold", "unsold", "purse", "squad", "queue", "bids", "summary", "hot")
+    LOG_KINDS = ("sold", "unsold", "purse", "squad", "queue", "bids", "summary", "hot", "trade")
 
     DEFAULT_ON = ("sold", "unsold", "purse", "squad", "summary")
 
@@ -639,6 +640,16 @@ class Engine:
         self.log(aid, "trade", f"{ta}:{tb}:{','.join(map(str, give))}:{','.join(map(str, get))}:{cash}")
         self.db.commit()
         return True, ""
+
+    def trades_done(self, aid, tid):
+        n = 0
+        for ev in self.db.execute("SELECT payload FROM auction_events WHERE auction_id=? AND kind='trade'", (aid,)).fetchall():
+            try:
+                ta, tb = ev["payload"].split(":")[:2]
+                n += tid in (int(ta), int(tb))
+            except ValueError:
+                pass
+        return n
 
     def trades(self, aid, limit=10):
         out = []

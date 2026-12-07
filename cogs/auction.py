@@ -31,8 +31,8 @@ HELP = (
     "`+auction display image|embed` • `+auction theme 1|2|3` • `+auction bidding buttons|cmd|numbers|all` • `+auction how` • `+auction check`\n"
     "`+auction rename <name>` • `+auction reset` (asks to confirm) • `+brandname <text>` changes the name printed on pictures\n"
     "`+auction team color <team> #hex` • `+auction team logo <team>` (attach image) • `+auction photo <player>` (attach image)\n\n"
-    "**Queue**: `+queue [page]` next 10 • `+add` • `+remove <player>` • `+first <player>` • `+shuffle` • `+now` player on the block\n"
-    "**Unsold** players are stored, never auctioned again by themselves: `+startunsolds` brings them back and starts. **Trades**: `+trade` between captains, `+trades` history\n\n"
+    "**Queue**: `+queue` / `+q` 10 per page with buttons • `+add` • `+remove <player>` • `+first <player>` • `+shuffle` • `+now` player on the block\n"
+    "**Unsold** players are stored, never auctioned again by themselves: `+startunsolds` brings them back and starts. **Trades**: captains use `+trade @captain` and pick players with menus; `+trades` history, `+settradelogs`, `+setmaxtrades`\n\n"
     "**Run**: `+auction start` starts a session in your saved server auction. The server auction stays available after a session ends. Every bid and each player result is a new message; one countdown message edits itself and live log boards update automatically. Use `+auction sessions` to view sessions.\n"
     "`pause` `resume` `skip` `sold [team]` `unsold` `next <player>` `undo` `undobid` `reauction` `end`\n\n"
     "**Bid** (captains): the buttons, `+b` (next step) / `+b 300` / `+b 2.5m`, or just type `300` in the channel.\n\n"
@@ -93,19 +93,25 @@ class ConfirmReset(discord.ui.View):
 
 
 class TradeView(discord.ui.View):
-    """Accept / decline buttons for a trade proposal. Only the other captain accepts; the proposer can cancel."""
+    """The request sent to the other captain: Accept / Decline for 5 minutes. The proposer may cancel."""
 
-    def __init__(self, cog, aid, ta, tb, give, get, cash, proposer_id):
+    def __init__(self, cog, aid, ta, tb, give, get, proposer_id):
         super().__init__(timeout=300)
         self.cog, self.aid, self.ta, self.tb = cog, aid, ta, tb
-        self.give, self.get, self.cash, self.proposer_id = give, get, cash, proposer_id
+        self.give, self.get, self.proposer_id = give, get, proposer_id
         self.message = None
-        self.done = False
+        self.token = object()
+        cog.pending_trades.setdefault(aid, []).append((self.token, ta["id"], tb["id"]))
+
+    def release(self):
+        self.cog.pending_trades[self.aid] = [x for x in self.cog.pending_trades.get(self.aid, []) if x[0] is not self.token]
+        self.stop()
 
     async def on_timeout(self):
-        if self.message and not self.done:
+        self.release()
+        if self.message:
             try:
-                await self.message.edit(content="Trade proposal expired.", view=None)
+                await self.message.edit(content="Trade request expired. It no longer counts toward the trade limit.", view=None)
             except discord.HTTPException:
                 pass
 
@@ -118,25 +124,168 @@ class TradeView(discord.ui.View):
             a = cog.eng.get(self.aid)
             if a["current_player"]:
                 return await interaction.response.send_message("A player is on the block. Accept again between players.", ephemeral=True)
-            ok, why = cog.eng.execute_trade(self.aid, self.ta["id"], self.tb["id"], self.give, self.get, self.cash)
+            ok, why = cog.eng.execute_trade(self.aid, self.ta["id"], self.tb["id"], self.give, self.get, 0)
         if not ok:
             return await interaction.response.send_message("The trade no longer works: " + why, ephemeral=True)
-        self.done = True
-        self.stop()
-        embed = cog.trade_embed(a, self.ta, self.tb, self.give, self.get, self.cash, "Trade completed")
+        self.release()
+        embed = cog.trade_embed(a, self.ta, self.tb, self.give, self.get, 0, "Trade completed")
         embed.colour = GREEN
         await interaction.response.edit_message(content=f"Trade accepted by **{self.tb['name']}**.", view=None)
-        await interaction.followup.send(embed=embed)
+        await cog.post_trade(a, embed, interaction.channel)
         cog.boards(self.aid)
 
     @discord.ui.button(label="Decline", style=discord.ButtonStyle.danger)
     async def decline(self, interaction, button):
         if interaction.user.id not in (self.tb["captain"], self.proposer_id):
             return await interaction.response.send_message("Only the two captains can answer this.", ephemeral=True)
-        self.done = True
-        self.stop()
+        self.release()
         who = self.tb["name"] if interaction.user.id == self.tb["captain"] else self.ta["name"]
-        await interaction.response.edit_message(content=f"Trade cancelled by **{who}**.", view=None)
+        await interaction.response.edit_message(content=f"Trade cancelled by **{who}**. It no longer counts toward the trade limit.", view=None)
+
+
+class TradeBuilder(discord.ui.View):
+    """The proposing captain picks players from both squads, reviews the trade and confirms twice before the request is sent."""
+
+    def __init__(self, cog, aid, ta, tb, owner_id):
+        super().__init__(timeout=300)
+        self.cog, self.aid, self.ta, self.tb, self.owner_id = cog, aid, ta, tb, owner_id
+        self.give, self.get, self.stage = [], [], "pick"
+        self.message = None
+        self.render()
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message("Only the captain who started this trade can use these.", ephemeral=True)
+            return False
+        return True
+
+    async def on_timeout(self):
+        if self.message:
+            try:
+                await self.message.edit(content="Trade builder closed (5 minutes passed).", embed=None, view=None)
+            except discord.HTTPException:
+                pass
+
+    def embed(self):
+        a = self.cog.eng.get(self.aid)
+        title = {"pick": "Build your trade", "review": "Review your trade", "final": "Last check"}[self.stage]
+        e = self.cog.trade_embed(a, self.ta, self.tb, self.give, self.get, 0, title)
+        e.set_footer(text={"pick": "Choose players on both sides, then press Review.",
+                           "review": "Press Confirm if this looks right.",
+                           "final": "Once the other captain accepts, a trade cannot be undone."}[self.stage])
+        return e
+
+    def _select(self, team, chosen, setter, placeholder):
+        squad = self.cog.eng.squad(self.aid, team["id"])[:25]
+        a = self.cog.eng.get(self.aid)
+        options = [discord.SelectOption(label=p["name"][:100], value=str(p["id"]), description=self.cog.short_money(a, p["price"] or 0), default=p["id"] in chosen) for p in squad]
+        select = discord.ui.Select(placeholder=placeholder, min_values=0, max_values=len(options), options=options)
+
+        async def changed(interaction):
+            setter([int(v) for v in select.values])
+            self.render()
+            await interaction.response.edit_message(embed=self.embed(), view=self)
+        select.callback = changed
+        return select
+
+    def render(self):
+        self.clear_items()
+        if self.stage == "pick":
+            if self.cog.eng.squad(self.aid, self.ta["id"]):
+                self.add_item(self._select(self.ta, self.give, lambda v: setattr(self, "give", v), f"Your players to give ({self.ta['name']})"))
+            if self.cog.eng.squad(self.aid, self.tb["id"]):
+                self.add_item(self._select(self.tb, self.get, lambda v: setattr(self, "get", v), f"Their players you get ({self.tb['name']})"))
+            review = discord.ui.Button(label="Review trade", style=discord.ButtonStyle.primary, disabled=not (self.give or self.get))
+            review.callback = self.on_review
+            self.add_item(review)
+        elif self.stage == "review":
+            back = discord.ui.Button(label="Change players", style=discord.ButtonStyle.secondary)
+            back.callback = self.on_back
+            ok = discord.ui.Button(label="Confirm", style=discord.ButtonStyle.success)
+            ok.callback = self.on_confirm
+            self.add_item(ok)
+            self.add_item(back)
+        else:
+            send = discord.ui.Button(label="Yes, send it (cannot be undone once accepted)", style=discord.ButtonStyle.danger)
+            send.callback = self.on_send
+            back = discord.ui.Button(label="Go back", style=discord.ButtonStyle.secondary)
+            back.callback = self.on_back
+            self.add_item(send)
+            self.add_item(back)
+        cancel = discord.ui.Button(label="Cancel", style=discord.ButtonStyle.secondary)
+        cancel.callback = self.on_cancel
+        self.add_item(cancel)
+
+    async def on_review(self, interaction):
+        ok, why = self.cog.eng.trade_check(self.aid, self.ta["id"], self.tb["id"], self.give, self.get, 0)
+        if not ok:
+            return await interaction.response.send_message(why, ephemeral=True)
+        self.stage = "review"
+        self.render()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    async def on_back(self, interaction):
+        self.stage = "pick"
+        self.render()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    async def on_confirm(self, interaction):
+        self.stage = "final"
+        self.render()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    async def on_cancel(self, interaction):
+        self.stop()
+        await interaction.response.edit_message(content="Trade cancelled.", embed=None, view=None)
+
+    async def on_send(self, interaction):
+        cog = self.cog
+        problem = cog.trade_limit_problem(self.aid, self.ta, self.tb)
+        ok, why = cog.eng.trade_check(self.aid, self.ta["id"], self.tb["id"], self.give, self.get, 0)
+        if problem or not ok:
+            return await interaction.response.send_message(problem or why, ephemeral=True)
+        self.stop()
+        a = cog.eng.get(self.aid)
+        view = TradeView(cog, self.aid, self.ta, self.tb, self.give, self.get, self.owner_id)
+        embed = cog.trade_embed(a, self.ta, self.tb, self.give, self.get, 0, "Trade proposal")
+        embed.set_footer(text="Waiting for the other captain. This request expires in 5 minutes.")
+        await interaction.response.edit_message(content=f"Request sent to **{self.tb['name']}**.", embed=None, view=None)
+        view.message = await interaction.channel.send(f"<@{self.tb['captain']}>, **{self.ta['name']}** proposes a trade.", embed=embed, view=view,
+                                                      allowed_mentions=discord.AllowedMentions(users=True))
+
+
+class QueueView(discord.ui.View):
+    """Previous / next buttons for the queue list."""
+
+    def __init__(self, cog, aid, page):
+        super().__init__(timeout=180)
+        self.cog, self.aid, self.page = cog, aid, page
+        self.message = None
+        self.sync()
+
+    def sync(self):
+        embed, pages = self.cog.queue_embed(self.cog.eng.get(self.aid), self.page)
+        self.page = max(1, min(self.page, pages))
+        self.prev.disabled = self.page <= 1
+        self.next.disabled = self.page >= pages
+        return embed
+
+    async def on_timeout(self):
+        if self.message:
+            try:
+                await self.message.edit(view=None)
+            except discord.HTTPException:
+                pass
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary)
+    async def prev(self, interaction, button):
+        self.page -= 1
+        await interaction.response.edit_message(embed=self.sync(), view=self)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.primary)
+    async def next(self, interaction, button):
+        self.page += 1
+        await interaction.response.edit_message(embed=self.sync(), view=self)
 
 
 class CustomBid(discord.ui.Modal, title="Place a bid"):
@@ -158,6 +307,7 @@ class Auction(commands.Cog):
         self.db.execute("PRAGMA foreign_keys=ON")
         self.eng = Engine(self.db)
         self.loops, self.events, self.board_task = {}, {}, {}
+        self.pending_trades = {}
         self.warned, self.notices, self.board_sig = {}, {}, {}
 
     # ================================================================================================ plumbing
@@ -505,7 +655,7 @@ class Auction(commands.Cog):
         a = self.eng.get(aid)
         chans = self.eng.effective_logs(a) if a else {}
         for kind, cid in chans.items():
-            if kind in ("sold", "unsold"):
+            if kind in ("sold", "unsold", "trade"):
                 continue  # these are new messages per player, see finish_lot_message
             for key, embed in self.board_embeds(a, kind):
                 await self._put_board(aid, kind, key, cid, embed)
@@ -1036,6 +1186,7 @@ class Auction(commands.Cog):
         "delay": ("Auto next delay", "seconds of pause after a player is sold or unsold before the next player comes up by itself."),
         "squad": ("Squad size", "the most players one team can buy."),
         "minsquad": ("Minimum squad", "the squad size every team must still be able to reach. Teams keep enough purse to buy the rest at base price. 0 = same as squad size."),
+        "maxtrades": ("Max trades per team", "the most trades one team can make (0 = no limit). A request still waiting for the other captain counts until it is accepted, declined or expires."),
         "unit": ("Bare number unit", "what a plain number means when bidding. With 1000, typing 100 bids 100K."),
         "reserve": ("Purse reserve", "1 = a team may not bid so high that it cannot fill its squad at base price. 0 = no such protection."),
     }
@@ -1122,7 +1273,7 @@ class Auction(commands.Cog):
         if not a:
             return await ctx.send("Create the server auction first.")
         cmds = {"base": "+setbaseprice", "increment": "+setincrement", "purse": "+setpurse", "bidtimer": "+setautosell", "timer": "+setfirstbid", "delay": "+setautonext",
-                "squad": "+setsquadsize", "minsquad": "+setminsquad", "unit": "+auction set unit", "reserve": "+auction set reserve"}
+                "squad": "+setsquadsize", "minsquad": "+setminsquad", "maxtrades": "+setmaxtrades", "unit": "+auction set unit", "reserve": "+auction set reserve"}
         lines = []
         for k, (title, what) in self.PLAIN.items():
             col = OPTIONS[k][0]
@@ -1517,7 +1668,7 @@ class Auction(commands.Cog):
         for key in [k for k in self.board_sig if k[0] == a["id"] and k[1] == kind]:
             self.board_sig.pop(key, None)
         self.boards(a["id"])
-        how = "a new message for every player" if kind in ("sold", "unsold") else "one message that edits itself"
+        how = "a new message for every player" if kind in ("sold", "unsold") else "a new message for every trade" if kind == "trade" else "one message that edits itself"
         await ctx.send(f"✅ {kind.title()} logs: " + ("off." if cid == 0 else "back to the auction channel." if cid is None else f"<#{cid}> ({how}).") + " Use `off` or `reset` to change it back.",
                        allowed_mentions=discord.AllowedMentions.none())
 
@@ -1563,89 +1714,69 @@ class Auction(commands.Cog):
 
 
     # ================================================================================================ trades
-    TRADE_WORDS = re.compile(r"\b(give|get|pay|ask|force)\b", re.I)
+    def pending_for(self, aid, tid):
+        return sum(1 for _, x, y in self.pending_trades.get(aid, []) if tid in (x, y))
 
-    def _trade_players(self, a, tid, text):
-        names = [x.strip() for x in re.split(r"[,&\n]", text) if x.strip()]
-        found, bad = [], []
-        for n in names:
-            rows = [r for r in self.eng.squad(a["id"], tid)]
-            key = n.lower()
-            hit = [r for r in rows if r["name"].lower() == key] or [r for r in rows if key in r["name"].lower()]
-            (found.append(hit[0]["id"]) if len(hit) == 1 else bad.append(n))
-        return found, bad
+    def trade_limit_problem(self, aid, ta, tb):
+        a = self.eng.get(aid)
+        limit = a["max_trades"] or 0
+        if not limit:
+            return None
+        for t in (ta, tb):
+            used = self.eng.trades_done(aid, t["id"]) + self.pending_for(aid, t["id"])
+            if used >= limit:
+                return f"**{t['name']}** has used its {limit} trade(s) (a request waiting for an answer counts)."
+        return None
+
+    async def post_trade(self, a, embed, channel):
+        """A finished trade is a new message here, plus a copy in the trade log channel when one is set."""
+        targets = [channel]
+        configured = self.eng.log_channels(a["id"]).get("trade")
+        if configured:
+            extra = await self.get_channel_id(configured)
+            if extra is not None and extra.id != getattr(channel, "id", None):
+                targets.append(extra)
+        for dest in targets:
+            try:
+                await dest.send(embed=embed)
+            except discord.HTTPException:
+                pass
 
     @commands.command(name="trade")
     @commands.guild_only()
-    async def trade(self, ctx, *, text: str = ""):
-        """Trade players (and cash) between two teams. The other captain must accept.
-        `+trade <other team> give <my players> get <their players> pay <cash>` (use `ask <cash>` to be paid).
-        Staff: `+trade <team A> -> <team B> give ... get ... force` trades at once."""
+    async def trade(self, ctx, opponent: discord.Member = None):
+        """Captains only: `+trade @other captain`, then pick players on both sides and confirm."""
         a = self.active(ctx)
         if not a:
             return await ctx.send("No auction has been created.")
-        if not text.strip():
-            return await ctx.send("**Trades**: `+trade <other team> give <your players> get <their players> [pay <cash> | ask <cash>]`\n"
-                                  "Example: `+trade Mumbai give Rohit, Sam get Virat pay 2m`. Separate several players with commas. The other captain presses Accept.\n"
-                                  "Staff can name both teams: `+trade Alpha -> Beta give Rohit get Virat force`. See old trades with `+trades`.")
+        teams = self.eng.teams(a["id"])
+        mine = next((t for t in teams if t["captain"] == ctx.author.id), None)
+        if not mine:
+            return await ctx.send("Only team captains can trade.")
+        if opponent is None:
+            return await ctx.send("Ping the captain you want to trade with: `+trade @captain`.")
+        theirs = next((t for t in teams if t["captain"] == opponent.id), None)
+        if not theirs or theirs["id"] == mine["id"]:
+            return await ctx.send("Ping the captain of a different team.")
         if a["current_player"]:
             return await ctx.send("Trades are paused while a player is on the block. Try again between players.")
-        parts = self.TRADE_WORDS.split(text)
-        head = parts[0].strip()
-        fields = {"give": "", "get": "", "pay": "", "ask": "", "force": ""}
-        for kw, val in zip(parts[1::2], parts[2::2]):
-            fields[kw.lower()] = (fields[kw.lower()] + " " + val).strip()
-        staff = await self.staff(ctx)
-        force = bool(self.TRADE_WORDS.search(text) and re.search(r"\bforce\b", text, re.I))
-        if force and not staff:
-            return await ctx.send("Only auction staff can force a trade.")
-        mine = next((t for t in self.eng.teams(a["id"]) if t["captain"] == ctx.author.id), None)
-        if "->" in head:
-            if not staff:
-                return await ctx.send("Only auction staff can trade on behalf of two teams.")
-            left, right = [x.strip() for x in head.split("->", 1)]
-            ta, e1 = self.eng.find_team(a["id"], left)
-            tb, e2 = self.eng.find_team(a["id"], right)
-            if e1 or e2:
-                return await ctx.send(e1 or e2)
-        else:
-            if not mine:
-                return await ctx.send("Only a team captain can propose a trade (staff use `+trade Team A -> Team B ...`).")
-            ta = mine
-            tb, e2 = self.eng.find_team(a["id"], head)
-            if e2:
-                return await ctx.send(e2)
-        give, bad1 = self._trade_players(a, ta["id"], fields["give"])
-        get, bad2 = self._trade_players(a, tb["id"], fields["get"])
-        if bad1 or bad2:
-            return await ctx.send("I could not match these players in the right squad: " + ", ".join(bad1 + bad2) + ". Use the name as shown in `+auction squad <team>`.")
-        cash = 0
-        if fields["pay"] and fields["ask"]:
-            return await ctx.send("Use either `pay` or `ask`, not both.")
-        if fields["pay"] or fields["ask"]:
-            value = amount(fields["pay"] or fields["ask"])
-            if value is None:
-                return await ctx.send("I could not read that cash amount. Try `2m` or `500k`.")
-            cash = value if fields["pay"] else -value
-        ok, why = self.eng.trade_check(a["id"], ta["id"], tb["id"], give, get, cash)
-        if not ok:
-            return await ctx.send(why)
-        embed = self.trade_embed(a, ta, tb, give, get, cash, "Trade proposal")
-        if force:
-            async with self._lock(a["id"]):
-                ok, why = self.eng.execute_trade(a["id"], ta["id"], tb["id"], give, get, cash)
-            if not ok:
-                return await ctx.send(why)
-            embed.title = "Trade completed (staff)"
-            embed.colour = GREEN
-            await ctx.send(embed=embed)
-            self.boards(a["id"])
-            return
-        if not tb["captain"]:
-            return await ctx.send(f"**{tb['name']}** has no captain to accept. Staff can use `force`.")
-        view = TradeView(self, a["id"], ta, tb, give, get, cash, ctx.author.id)
-        embed.set_footer(text=f"<@{tb['captain']}> can accept for 5 minutes" if False else "Waiting for the other captain (5 minutes)")
-        view.message = await ctx.send(f"<@{tb['captain']}>, **{ta['name']}** proposes a trade.", embed=embed, view=view, allowed_mentions=discord.AllowedMentions(users=True))
+        if not self.eng.squad(a["id"], mine["id"]) and not self.eng.squad(a["id"], theirs["id"]):
+            return await ctx.send("Neither team has any players to trade yet.")
+        problem = self.trade_limit_problem(a["id"], mine, theirs)
+        if problem:
+            return await ctx.send(problem)
+        view = TradeBuilder(self, a["id"], mine, theirs, ctx.author.id)
+        view.message = await ctx.send(f"**{mine['name']}** trade with **{theirs['name']}**", embed=view.embed(), view=view)
+
+    @commands.command(name="settradelogs")
+    async def set_trade_logs(self, ctx, *, where: str = ""):
+        """Trade log: a new message in this channel for every completed trade. `+settradelogs #channel | off | reset`"""
+        await self._set_log(ctx, "trade", where)
+
+    @commands.command(name="setmaxtrades")
+    async def set_max_trades(self, ctx, *, value: str = ""):
+        """Most trades one team may make (0 = no limit). A request waiting for an answer counts too."""
+        await self._setting(ctx, "maxtrades", value)
 
     def trade_embed(self, a, ta, tb, give, get, cash, title):
         names = lambda ids: ", ".join(f"**{self.eng.player_by_id(i)['name']}**" for i in ids) or "nothing"
@@ -1723,26 +1854,29 @@ class Auction(commands.Cog):
             self._wake(a["id"])
         self.boards(a["id"])
 
-    @commands.command(name="queue", aliases=["lineup"])
-    async def queue_cmd(self, ctx, page: int = 1):
-        """The queue in the order players will be auctioned."""
-        a = self.eng.latest(ctx.guild.id) if ctx.guild else None
-        if not a:
-            return await ctx.send("No auction has been created.")
+    def queue_embed(self, a, page=1):
         rows = self.eng.queue(a["id"])
         cur = self.eng.current(a)
         size = 10
         pages = max(1, -(-len(rows) // size))
         page = max(1, min(page, pages))
-        chunk = rows[(page - 1) * size: page * size]
         start = (page - 1) * size
-        text = "\n".join(f"`{start + i:>2}.` **{r['name']}**" for i, r in enumerate(chunk, 1)) or "The queue is empty. Add players with `+add`."
-        e = discord.Embed(title=f"📋 Auction queue — {len(rows)} waiting", description=text, color=BLUE)
+        text = "\n".join(f"`{start + i:>2}.` **{r['name']}**" for i, r in enumerate(rows[start:start + size], 1)) or "The queue is empty. Add players with `+add`."
+        e = discord.Embed(title=f"📋 Auction queue | {len(rows)} waiting", description=text, color=BLUE)
         if cur:
             e.add_field(name="On the block", value=f"**{cur['name']}**")
         un = self.eng.unsold_count(a["id"])
-        e.set_footer(text=f"Page {page}/{pages}" + (f" • {un} unsold stored (+startunsolds brings them back)" if un else ""))
-        await ctx.send(embed=e)
+        e.set_footer(text=f"Page {page}/{pages}" + (f" | {un} unsold stored (+startunsolds brings them back)" if un else ""))
+        return e, pages
+
+    @commands.command(name="queue", aliases=["lineup", "q"])
+    async def queue_cmd(self, ctx, page: int = 1):
+        """The queue in the order players will be auctioned, 10 per page with buttons."""
+        a = self.eng.latest(ctx.guild.id) if ctx.guild else None
+        if not a:
+            return await ctx.send("No auction has been created.")
+        view = QueueView(self, a["id"], page)
+        view.message = await ctx.send(embed=view.sync(), view=view)
 
     @commands.command(name="shuffle", aliases=["mix"])
     async def shuffle_cmd(self, ctx):
