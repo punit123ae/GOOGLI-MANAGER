@@ -842,15 +842,17 @@ class Auction(commands.Cog):
                 due = gap if due is None else min(due, gap)
         return due
 
-    def _queue_bid_announce(self, aid, prev_team):
-        """Coalesce accepted bids; keep the previous team from the LAST accepted bid."""
+    def _queue_bid_announce(self, aid, prev_team, snapshot=None):
+        """Coalesce accepted bids and retain the latest accepted bid snapshot."""
         state = self.bid_announce_state.get(aid)
         if state is None:
-            self.bid_announce_state[aid] = {"previous_team": prev_team, "count": 1}
+            self.bid_announce_state[aid] = {
+                "previous_team": prev_team, "count": 1, "snapshot": snapshot
+            }
         else:
-            # The displayed bid is the newest accepted bid in this burst. Its
-            # outbid team must match that exact bid, not the first bid in burst.
+            # Latest bid's previous leader, player, amount and clock stay aligned.
             state["previous_team"] = prev_team
+            state["snapshot"] = snapshot
             state["count"] += 1
         task = self.bid_announce_tasks.get(aid)
         if task and not task.done():
@@ -862,7 +864,7 @@ class Auction(commands.Cog):
             await asyncio.sleep(0.05)  # Brief debounce; coalesce simultaneous bids with less announcement latency
             state = self.bid_announce_state.pop(aid, None)
             if state:
-                await self.announce_bid(aid, state["previous_team"], state["count"])
+                await self.announce_bid(aid, state["previous_team"], state["count"], state.get("snapshot"))
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -874,19 +876,26 @@ class Auction(commands.Cog):
             if aid in self.bid_announce_state:
                 self.bid_announce_tasks[aid] = self.bot.loop.create_task(self._flush_bid_announce(aid))
 
-    async def announce_bid(self, aid, prev_team, bid_count=1):
-        a = self.eng.get(aid)
-        p = self.eng.current(a)
-        if not p or not a["current_team"]:
-            return
-        t = self.eng.team_by_id(a["current_team"])
+    async def announce_bid(self, aid, prev_team, bid_count=1, snapshot=None):
+        # Use the accepted bid captured under the bid lock. Re-reading after
+        # debounce could announce the next lot if this bid closes immediately.
+        if snapshot:
+            a, p, t = snapshot["auction"], snapshot["player"], snapshot["team"]
+            next_bid = snapshot["next_bid"]
+        else:
+            a = self.eng.get(aid)
+            p = self.eng.current(a)
+            if not p or not a["current_team"]:
+                return
+            t = self.eng.team_by_id(a["current_team"])
+            next_bid = self.eng.min_bid(a, p)
         prev = self.eng.team_by_id(prev_team) if prev_team else None
         title = f"💰 {t['name']} bids {self.money(a, a['current_bid'])}"
         if bid_count > 1:
             title += f" ({bid_count} rapid bids grouped)"
         e = discord.Embed(color=GREEN, title=title,
                           description=f"**{p['name']}**" + (f" • outbid **{prev['name']}**" if prev else " • opening bid"))
-        e.add_field(name="Next bid", value=self.money(a, self.eng.min_bid(a, p)))
+        e.add_field(name="Next bid", value=self.money(a, next_bid))
         if a["deadline"]:
             e.add_field(name="Closes", value=f"<t:{int(a['deadline'])}:R>")
         # Send the accepted bid first. Clearing the old countdown notice can require
@@ -1203,7 +1212,13 @@ class Auction(commands.Cog):
             # preserves true bid order if concurrent interactions finish their
             # response handling in a different order.
             if ok:
-                self._queue_bid_announce(aid, prev)
+                player = self.eng.current(a)
+                team = self.eng.team_by_id(a["current_team"])
+                snapshot = {
+                    "auction": dict(a), "player": dict(player), "team": dict(team),
+                    "next_bid": self.eng.min_bid(a, player),
+                }
+                self._queue_bid_announce(aid, prev, snapshot)
         if ok:
             self._wake(aid)
             msg = f"✅ You bid **{self.money(a, a['current_bid'])}**."
