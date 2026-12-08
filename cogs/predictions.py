@@ -648,7 +648,7 @@ class Predictions(commands.Cog):
             ai_picks[key] = {"a": ra[0] if ra and sa.get(ra[0], 0) > 0 else None,
                              "b": rb[0] if rb and sb.get(rb[0], 0) > 0 else None,
                              "m": both[0][0] if both and both[0][1] > 0 else None}
-        data = {"guild": guild.name, "number": int(match["number"]), "a": sides[0], "b": sides[1],
+        data = {"guild": __import__("cogs.brand",fromlist=["display_brand"]).display_brand(guild), "number": int(match["number"]), "a": sides[0], "b": sides[1],
                 "winner": None if winner is None else int(winner), "cats": cats, "ai_picks": ai_picks}
         result = self.load_result(guild.id, int(match["number"]))
         if result is not None:
@@ -672,7 +672,7 @@ class Predictions(commands.Cog):
         sides = await self._sides(guild, team_a, team_b)
         uids = {int(u) for top in result["tops"].values() for u in top} | {uid for uid, _p in board[:5]}
         people = await self._people(guild, uids, sides, team_a, team_b)
-        data = {"guild": guild.name, "number": int(match["number"]), "a": sides[0], "b": sides[1],
+        data = {"guild": __import__("cogs.brand",fromlist=["display_brand"]).display_brand(guild), "number": int(match["number"]), "a": sides[0], "b": sides[1],
                 "winner": result.get("winner"), "tops": {k: [int(u) for u in v] for k, v in result["tops"].items()},
                 "people": people, "players": len(board), "max": MAX_POINTS,
                 "board": [{"name": people.get(uid, {}).get("name", "?"), "avatar": people.get(uid, {}).get("avatar"),
@@ -1073,7 +1073,7 @@ class Predictions(commands.Cog):
                                   "avatar": await fetch_avatar(self.bot, member), "points": int(r["points"]),
                                   "matches": int(r["matches"])})
                 async with self._lock:
-                    png = await render_png(render_board_png, {"guild": ctx.guild.name, "subtitle": subtitle, "rows": shown})
+                    png = await render_png(render_board_png, {"guild": __import__("cogs.brand",fromlist=["display_brand"]).display_brand(ctx.guild), "subtitle": subtitle, "rows": shown})
             except Exception as exc:
                 print(f"[predict] leaderboard failed: {type(exc).__name__}: {exc}", flush=True)
                 return await ctx.reply("I couldn't draw the leaderboard. Check the bot logs.", mention_author=False)

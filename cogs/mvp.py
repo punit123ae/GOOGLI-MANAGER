@@ -146,12 +146,22 @@ class MVP(commands.Cog):
                 return member
         return None
 
-    async def _make_banner(self, name: str, values: dict[str, str], member: Optional[discord.Member], custom_avatar: Optional[bytes] = None) -> io.BytesIO:
+    async def _make_banner(self, name: str, values: dict[str, str], member: Optional[discord.Member], custom_avatar: Optional[bytes] = None, *, brand_name=None) -> io.BytesIO:
         if not BACKGROUND_PATH.exists():
             raise FileNotFoundError(f"Background image not found: {BACKGROUND_PATH}")
 
         image = Image.open(BACKGROUND_PATH).convert("RGBA")
         draw = ImageDraw.Draw(image, "RGBA")
+        from .brand import legacy_artwork
+        if not legacy_artwork(brand_name):
+            name_text=(brand_name or "Tournament").upper()
+            draw.rounded_rectangle((155,62,876,390),radius=22,fill=(30,125,182,255))
+            title_font=_fit_font(draw,name_text,680,140,92,16)
+            draw.text((512,170),name_text,font=title_font,fill=(255,255,255),anchor="mm",stroke_width=1)
+            draw.text((512,301),"MVP",font=_font(112),fill=(255,224,72),anchor="mm")
+            draw.rectangle((355,1400,670,1440),fill=(151,224,225,255))
+            footer_font=_fit_font(draw,name_text,300,35,29,10)
+            draw.text((512,1420),name_text,font=footer_font,fill=(0,80,145),anchor="mm")
 
         # Keep only the player name in the blue strip; no playing-for text is drawn here.
         _draw_centered(draw, NAME_BOX, name, (255, 255, 255), 70, 35, bottom_padding=2)
@@ -254,7 +264,8 @@ class MVP(commands.Cog):
         member = self._find_member(ctx.guild, name)
         display_name = member.name if member is not None else name
         try:
-            banner = await self._make_banner(display_name, values, member, custom_avatar)
+            from .brand import display_brand
+            banner = await self._make_banner(display_name, values, member, custom_avatar, brand_name=display_brand(ctx.guild))
         except FileNotFoundError as exc:
             await ctx.send(f"Couldn't find the MVP background. Put `mvp_background.png` beside `mvp.py` in the `cogs` folder.\n`{exc}`")
             return
@@ -263,7 +274,7 @@ class MVP(commands.Cog):
             return
 
         # Final response contains only the generated image attachment.
-        await ctx.send(file=discord.File(banner, filename="kashmir_titans_mvp.png"))
+        await ctx.send(file=discord.File(banner, filename="mvp.png"))
 
 
 async def setup(bot: commands.Bot) -> None:

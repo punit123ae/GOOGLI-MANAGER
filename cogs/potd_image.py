@@ -321,6 +321,7 @@ def _fit_pf(d, text, width, size, minimum=20, bold=True):
 
 
 def render_potd(data):
+    from .brand import legacy_artwork
     if not BG_PATH.exists():
         return render_potd_fallback(data)
     if "bg" not in _TPL:
@@ -329,6 +330,14 @@ def render_potd(data):
     if img.size != (W, H):
         img = img.resize((W, H), Image.LANCZOS)
     d = ImageDraw.Draw(img, "RGBA")
+    if not legacy_artwork(data.get("title")):
+        title=(data.get("title") or "Tournament").upper()
+        # Only the original heading and footer contain fixed lettering.
+        d.rounded_rectangle((0,0,W-1,451),radius=24,fill=(8,35,80,255))
+        d.text((W//2,185),title,font=_fit_pf(d,title,W-110,110,20),fill=WHITE,anchor="mm",stroke_width=2,stroke_fill=(28,62,108))
+        d.text((W//2,350),"PLAYER OF THE DAY",font=_fit_pf(d,"PLAYER OF THE DAY",W-100,54),fill=(136,224,255),anchor="mm")
+        d.rectangle((280,1300,850,1385),fill=(218,239,255,255))
+        d.text((W//2,1340),title,font=_fit_pf(d,title,550,34,12),fill=(20,44,92),anchor="mm")
 
     stage = (data.get("stage") or "").strip()
     if stage:

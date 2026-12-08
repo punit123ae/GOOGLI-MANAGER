@@ -761,7 +761,7 @@ class BallTrack(commands.Cog):
         """The picture files for `parts`, in order. A card with nothing to show (no AFK) is left out."""
         from . import ballstats, ballstats_image
         meta = {"match": match["number"], "result": info["result"], "teams": ballstats.team_names(result, info["rosters"]),
-                "guild": guild.name if guild else None}
+                "guild": __import__("cogs.brand",fromlist=["display_brand"]).display_brand(guild) if guild else None}
         files = []
         for part in parts:
             extra = None
@@ -853,7 +853,7 @@ class BallTrack(commands.Cog):
         if rec is None:
             hint = f" Did you mean: {', '.join(similar)}?" if similar else ""
             return await ctx.reply(f"No tracked player matches `{who or ctx.author.display_name}`.{hint}", mention_author=False)
-        meta = {"match": 0, "result": None, "teams": {}, "guild": ctx.guild.name}
+        meta = {"match": 0, "result": None, "teams": {}, "guild": __import__("cogs.brand",fromlist=["display_brand"]).display_brand(ctx.guild)}
         png = await asyncio.to_thread(ballstats_image.render_png, "player", rec, meta)
         await ctx.reply(file=discord.File(io.BytesIO(png), filename="player.png"), mention_author=False)
 
@@ -867,7 +867,7 @@ class BallTrack(commands.Cog):
         if not results:
             return await ctx.reply("No tracked match has proven balls yet.", mention_author=False)
         boards = ballstats.leaderboards(ballstats.career(results))
-        meta = {"match": 0, "result": None, "teams": {}, "guild": ctx.guild.name, "overall_matches": len(results)}
+        meta = {"match": 0, "result": None, "teams": {}, "guild": __import__("cogs.brand",fromlist=["display_brand"]).display_brand(ctx.guild), "overall_matches": len(results)}
         png = await asyncio.to_thread(ballstats_image.render_png, "top", boards, meta)
         await ctx.reply(file=discord.File(io.BytesIO(png), filename="leaderboards.png"), mention_author=False)
 

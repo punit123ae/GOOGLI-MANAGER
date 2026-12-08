@@ -2032,7 +2032,7 @@ def build_recent_embed(player_name, rows):
 def make_recent_matches_image(player_name, rows):
     """Render recent match records as an image so the command never sends stats text."""
     width, height = 1600, 900
-    image = _cached_design2_background().copy().convert("RGBA")
+    image = _design2_background_for().convert("RGBA")
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     od = ImageDraw.Draw(overlay)
     od.rounded_rectangle((55, 65, 1545, 835), radius=28,
@@ -2143,7 +2143,7 @@ class StatsPageButton(discord.ui.Button):
 class StatsView(discord.ui.View):
     def __init__(self, requester_id, member_id, overall_image, overview_embed, deep_embed,
                  cog=None, ctx=None, has_last_gate=False, graph_image=None,
-                 graph_rows=None, graph_member=None, graph_avatar=None):
+                 graph_rows=None, graph_member=None, graph_avatar=None, competition=None):
         # Keep the interactive menu alive for two minutes after the last interaction.
         super().__init__(timeout=120)
         self.graph_image = graph_image
@@ -2157,6 +2157,7 @@ class StatsView(discord.ui.View):
         self.deep_embed = deep_embed
         self.cog = cog
         self.ctx = ctx
+        self.competition = competition
         self.has_graph = graph_rows is not None or bool(graph_image)
         self.add_item(StatsSelect(has_graph=self.has_graph))
         if has_last_gate and cog is not None and ctx is not None:
@@ -2183,6 +2184,11 @@ class StatsView(discord.ui.View):
 
     async def show(self, interaction, selected):
         """Show one stats page; shared by the dropdown and the buttons."""
+        if self.cog and self.ctx and self.competition is not None and self.competition not in comps.catalog(self.cog.db,self.ctx.guild.id):
+            return await interaction.response.send_message("Competition archived. Open +stats again.",ephemeral=True)
+        if self.ctx:
+            from .brand import use
+            use(self.ctx.guild.id,self.ctx.guild.name)
         previous = getattr(self, "current_page", "image")
         self._mark_active(selected)
         self.current_page = selected
@@ -3865,7 +3871,7 @@ class Stats(commands.Cog):
         has_last_gate = len(comps.catalog(self.db,ctx.guild.id)) > 1
         view = StatsView(
             ctx.author.id, member.id, overall_image, embed, deep_embed,
-            cog=self, ctx=ctx, has_last_gate=has_last_gate,
+            cog=self, ctx=ctx, has_last_gate=has_last_gate, competition=competition,
             graph_rows=graph_rows if design == 6 else None,
             graph_member=member if design == 6 else None,
             graph_avatar=avatar if design == 6 else None,

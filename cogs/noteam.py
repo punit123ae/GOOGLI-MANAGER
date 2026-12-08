@@ -59,6 +59,23 @@ class NoTeam(commands.Cog):
     async def _is_bot_owner(self, ctx: commands.Context) -> bool:
         return await owner_or_whitelisted(ctx)
 
+    def _role_for(self,guild):
+        state=self.active_lists.get(str(guild.id),{})
+        return guild.get_role(int(state.get("participant_role_id") or PARTICIPANTS_ROLE_ID))
+
+    @commands.command(name="setnoteamrole")
+    @commands.guild_only()
+    async def set_noteam_role(self,ctx,role: discord.Role):
+        if not await self._is_bot_owner(ctx):
+            return await ctx.reply("You are not authorized to configure this.",mention_author=False)
+        if role.guild.id != ctx.guild.id or role.is_default():
+            return await ctx.reply("Choose a role in this server other than @everyone.",mention_author=False)
+        state=self.active_lists.setdefault(str(ctx.guild.id),{})
+        state["participant_role_id"]=role.id
+        await self._save_state()
+        self._schedule_refresh(ctx.guild.id)
+        await ctx.reply(f"Participants role set to **{role.name}**.",allowed_mentions=discord.AllowedMentions.none())
+
     async def _members_without_role(self, guild: discord.Guild) -> list[discord.Member]:
         # Fetch/chunk when possible so the list is not limited to a partial member cache.
         try:
@@ -71,11 +88,10 @@ class NoTeam(commands.Cog):
                 guild.id, exc,
             )
 
-        role = guild.get_role(PARTICIPANTS_ROLE_ID)
+        role = self._role_for(guild)
         if role is None:
             raise LookupError(
-                f"Could not find role ID {PARTICIPANTS_ROLE_ID} in server {guild.name}. "
-                "Check the role ID and ensure the bot can view the server's roles."
+                "Configure the participant role with +setnoteamrole."
             )
 
         members = list(guild.members)
@@ -98,7 +114,7 @@ class NoTeam(commands.Cog):
     @staticmethod
     def _make_chunks(members: list[discord.Member]) -> list[str]:
         if not members:
-            return ["Everyone currently has the **KTS1 PARTICIPANTS** role.\n\n*No members to list.*"]
+            return ["Everyone currently has the configured participants role.\n\n*No members to list.*"]
 
         chunks: list[str] = []
         current: list[str] = []
@@ -233,10 +249,10 @@ class NoTeam(commands.Cog):
         if not await self._is_bot_owner(ctx):
             await ctx.reply("Only the bot owner or a role whitelisted for this command can use it.", mention_author=False)
             return
-        role = ctx.guild.get_role(PARTICIPANTS_ROLE_ID)
+        role = self._role_for(ctx.guild)
         if role is None:
             await ctx.reply(
-                f"I couldn't find the configured participants role (`{PARTICIPANTS_ROLE_ID}`) in this server.",
+                "Set this server’s participants role with +setnoteamrole @role.",
                 mention_author=False,
             )
             return
@@ -321,7 +337,10 @@ class NoTeam(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member):
-        role_id = PARTICIPANTS_ROLE_ID
+        role = self._role_for(after.guild)
+        if role is None:
+            return
+        role_id = role.id
         before_has = any(role.id == role_id for role in before.roles)
         after_has = any(role.id == role_id for role in after.roles)
         if before_has != after_has:
