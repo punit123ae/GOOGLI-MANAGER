@@ -885,7 +885,11 @@ class Auction(commands.Cog):
 
     def _queue_bid_announce(self, aid, prev_team, snapshot):
         """Keep the latest accepted bid; all bids are already recorded by Engine."""
-        self.bid_announce_state[aid] = (prev_team, snapshot)
+        pending = self.bid_announce_state.get(aid)
+        count = 1
+        if pending and pending[1]["player"]["id"] == snapshot["player"]["id"]:
+            count += pending[2]
+        self.bid_announce_state[aid] = (prev_team, snapshot, count)
         task = self.bid_announce_tasks.get(aid)
         if not task or task.done():
             self.bid_announce_tasks[aid] = self.bot.loop.create_task(self._flush_bid_announce(aid))
@@ -899,9 +903,9 @@ class Auction(commands.Cog):
                 pending = self.bid_announce_state.pop(aid, None)
                 if pending is None:
                     break
-                prev_team, snapshot = pending
+                prev_team, snapshot, count = pending
                 try:
-                    await self.announce_bid(aid, prev_team, snapshot)
+                    await self.announce_bid(aid, prev_team, snapshot, count)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -963,11 +967,14 @@ class Auction(commands.Cog):
         except discord.HTTPException:
             log.warning("auction %s: could not retire old bid timer", aid, exc_info=True)
 
-    async def announce_bid(self, aid, prev_team, snapshot):
+    async def announce_bid(self, aid, prev_team, snapshot, count=1):
         a, p, t = snapshot["auction"], snapshot["player"], snapshot["team"]
         prev = self.eng.team_by_id(prev_team) if prev_team else None
-        e = discord.Embed(color=GREEN, title=f"💰 {t['name']} bids {self.money(a, a['current_bid'])}",
-                          description=f"**{p['name']}**" + (f" • outbid **{prev['name']}**" if prev else " • opening bid"))
+        description = f"**{p['name']}**" + (f" • outbid **{prev['name']}**" if prev else " • opening bid")
+        if count > 1:
+            skipped = count - 1
+            description += f"\n({skipped} earlier {'bid' if skipped == 1 else 'bids'} grouped)"
+        e = discord.Embed(color=GREEN, title=f"💰 {t['name']} bids {self.money(a, a['current_bid'])}", description=description)
         e.add_field(name="Next bid", value=self.money(a, snapshot["next_bid"]))
         key = self.bid_key(a)
         live = key is not None and self.bid_key(self.eng.get(aid)) == key
