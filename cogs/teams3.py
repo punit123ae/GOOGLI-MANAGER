@@ -111,6 +111,11 @@ class TestTeamInfoView(discord.ui.View):
 
 
 
+async def _controlled_team_render(func, *args):
+    from .h2h import render_png
+    return await render_png(func, *args)
+
+
 class TeamInfoMixedView(discord.ui.View):
     """Original roster embed followed by the image-based profile pages (drawn on demand)."""
     def __init__(self, ctx, roster_embed, renderer):
@@ -888,11 +893,12 @@ class TeamCommandsB:
                 "User-Agent": "Mozilla/5.0 (compatible; TeamProfileBot/1.0)",
                 "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
             }
+            from .network_safety import public_connector, public_get
             async with aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=18, connect=8),
-                headers=headers,
+                headers=headers, connector=public_connector(), trust_env=False,
             ) as session:
-                async with session.get(clean_url, allow_redirects=True) as response:
+                async with public_get(session, clean_url) as response:
                     print(
                         f"[teaminfo][logo] HTTP {response.status} "
                         f"host={urlparse(str(response.url)).netloc!r}",
@@ -921,6 +927,8 @@ class TeamCommandsB:
                         # Discord's media proxy can return formats/modes that pass
                         # verify() but fail later when the profile renderer converts them.
                         with Image.open(io.BytesIO(payload)) as image:
+                            if image.width * image.height > 16_000_000:
+                                return None
                             image.load()
                             normalized = image.convert("RGBA")
                             output = io.BytesIO()
@@ -1288,7 +1296,7 @@ class TeamCommandsB:
                 "guild": guild, "author": ctx.author
             })()
             data = await self._team_profile_data(profile_ctx, team, ordered_ids)
-            images = await asyncio.to_thread(render_team_pages, data)
+            images = await _controlled_team_render(render_team_pages, data)
             view = TestTeamInfoView(ctx, images)
             view.message = await loading.edit(
                 content=None, attachments=[discord.File(io.BytesIO(images[0]), filename="teaminfo.png")], view=view
@@ -1400,7 +1408,7 @@ class TeamCommandsB:
             else:
                 started = time.perf_counter()
                 data = await self._team_profile_data(ctx, team, ordered_ids)
-                renderer = await asyncio.to_thread(TeamPageRenderer, data)
+                renderer = await _controlled_team_render(TeamPageRenderer, data)
                 print(f"[teaminfo] data ready in {time.perf_counter()-started:.1f}s (pages draw on demand)", flush=True)
                 if len(_TEAMINFO_CACHE) >= 2:
                     _TEAMINFO_CACHE.pop(next(iter(_TEAMINFO_CACHE)))

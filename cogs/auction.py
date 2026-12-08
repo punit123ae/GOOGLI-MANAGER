@@ -61,7 +61,7 @@ class BidView(discord.ui.View):
 
     @discord.ui.button(label="Custom bid", style=discord.ButtonStyle.primary, custom_id="auc:custom")
     async def custom(self, interaction: discord.Interaction, button):
-        await interaction.response.send_modal(CustomBid(self.cog))
+        await interaction.response.send_modal(CustomBid(self.cog, interaction.message.id if interaction.message else None))
 
     @discord.ui.button(label="My purse", style=discord.ButtonStyle.secondary, custom_id="auc:purse")
     async def purse(self, interaction: discord.Interaction, button):
@@ -299,12 +299,14 @@ class QueueView(discord.ui.View):
 class CustomBid(discord.ui.Modal, title="Place a bid"):
     value = discord.ui.TextInput(label="Amount (100, 2.5m, 300k)", placeholder="Leave empty for the next step", required=False, max_length=20)
 
-    def __init__(self, cog):
+    def __init__(self, cog, message_id):
         super().__init__()
         self.cog = cog
+        self.message_id = message_id
 
     async def on_submit(self, interaction: discord.Interaction):
-        await self.cog.button_bid(interaction, str(self.value.value or "").strip() or None)
+        await self.cog.button_bid(interaction, str(self.value.value or "").strip() or None,
+                                  nomination_message_id=self.message_id)
 
 
 class Auction(commands.Cog):
@@ -415,7 +417,8 @@ class Auction(commands.Cog):
         def run():
             brand.use(data.get("guild_id"), data.get("guild"))
             return getattr(auction_image, fn)(data)
-        return await asyncio.to_thread(run)
+        from .h2h import render_png
+        return await render_png(run)
 
     @staticmethod
     def team_rgb(t):
@@ -438,12 +441,13 @@ class Auction(commands.Cog):
             raw = await att.read()
         elif arg.startswith(("http://", "https://")):
             import aiohttp
+            from .network_safety import public_connector, public_get, read_limited
             try:
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
-                    async with session.get(arg) as resp:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15), connector=public_connector(), trust_env=False) as session:
+                    async with public_get(session, arg) as resp:
                         if resp.status != 200:
                             return None, "Could not download that link."
-                        raw = await resp.content.read(8_000_001)
+                        raw = await read_limited(resp, 8_000_000)
             except Exception:
                 return None, "Could not download that link."
             if len(raw) > 8_000_000:
@@ -451,11 +455,17 @@ class Auction(commands.Cog):
         if not raw:
             return None, "Attach an image or give a direct image link."
         try:
-            img = Image.open(io.BytesIO(raw)).convert("RGBA")
-            img.thumbnail((512, 512))
-            out = io.BytesIO()
-            img.save(out, format="PNG")
-            return out.getvalue(), None
+            def normalize():
+                with Image.open(io.BytesIO(raw)) as source:
+                    if source.width * source.height > 16_000_000:
+                        raise ValueError("Image exceeds decoded pixel limit")
+                    img = source.convert("RGBA")
+                    img.thumbnail((512, 512))
+                    out = io.BytesIO()
+                    img.save(out, format="PNG")
+                    return out.getvalue()
+            from .h2h import render_png
+            return await render_png(normalize), None
         except Exception:
             return None, "That file is not a picture I can read."
 
@@ -632,7 +642,7 @@ class Auction(commands.Cog):
         p = self.eng.current(a)
         ch = await self.channel_of(a)
         if not p or not ch:
-            return
+            return False
         self.closed_info.pop(a["guild_id"], None)
         try:
             if a["display"] == "embed":
@@ -644,8 +654,10 @@ class Auction(commands.Cog):
             self.db.execute("UPDATE auctions SET view_message=?, deadline=CASE WHEN current_team IS NULL THEN ? ELSE deadline END WHERE id=? AND current_player=? AND status='live'",
                             (msg.id, time.time() + a["timer_seconds"], aid, p["id"]))
             self.db.commit()
-        except discord.HTTPException:
+            return True
+        except Exception:
             log.exception("could not post lot")
+            return False
 
     async def refresh_lot_display(self, aid):
         """Refresh the current player's card after display settings such as currency change."""
@@ -1103,6 +1115,16 @@ class Auction(commands.Cog):
                             if not latest["current_player"] and not await self._advance(aid):
                                 return
                         continue
+                    if not a["view_message"]:
+                        async with self._lock(aid):
+                            latest = self.eng.get(aid)
+                            if (latest and latest["status"] == "live" and latest["current_player"]
+                                    and not latest["view_message"]):
+                                # Recovery after a crash between start_lot and posting.
+                                # Keep any already-accepted bids intact; pause rather than settle.
+                                self.eng.pause(aid)
+                                log.warning("auction %s: unannounced nomination paused for staff recovery", aid)
+                        return
                     left = self.close_deadline(a) - time.time()
                     if left > 0:
                         nxt = await self.warn_due(aid, a, left)
@@ -1170,7 +1192,16 @@ class Auction(commands.Cog):
                 self.posting.add(aid)
                 try:
                     await self.clear_notices(aid)
-                    await self.post_lot(aid)
+                    posted = await self.post_lot(aid)
+                    if not posted:
+                        latest = self.eng.get(aid)
+                        if latest and latest["status"] == "live" and latest["current_player"] == p["id"]:
+                            # No bids should have been accepted during posting.
+                            self.eng.skip_lot(aid)
+                            self.eng.pause(aid)
+                        await self.say(a, "⚠️ Nomination could not be posted. Auction paused; the player remains in the queue. Check channel permissions and resume.")
+                        self.boards(aid)
+                        return False
                 finally:
                     self.posting.discard(aid)
                 self.boards(aid)
@@ -1255,7 +1286,7 @@ class Auction(commands.Cog):
             pass
 
     # ================================================================================================ bidding entry points
-    async def button_bid(self, interaction, raw):
+    async def button_bid(self, interaction, raw, *, nomination_message_id=None):
         # Acknowledge the Discord interaction immediately. If several captains
         # bid together, waiting for the auction lock must not consume Discord's
         # short initial-response window and cause a 3-second interaction delay.
@@ -1273,7 +1304,11 @@ class Auction(commands.Cog):
         async with self._lock(lock_id):
             before = self.eng.live(interaction.guild_id)
             prev = before["current_team"] if before else None
-            if before and before["current_player"] and time.time() >= self.close_deadline(before):
+            source_id = nomination_message_id or getattr(getattr(interaction, "message", None), "id", None)
+            if (not before or not before["current_player"] or not source_id
+                    or before["view_message"] != source_id or before["id"] in self.posting):
+                ok, msg, aid = False, "That nomination is no longer active.", None
+            elif time.time() >= self.close_deadline(before):
                 ok, msg, aid = False, "The bidding window has closed.", before["id"]
             else:
                 ok, msg, aid = self.eng.place_bid(interaction.guild_id, interaction.user.id, raw, "btn")
@@ -1369,13 +1404,15 @@ class Auction(commands.Cog):
             self._queue_bid_announce(accepted_aid, prev, snapshot)
         self._wake(accepted_aid)
         self.boards(accepted_aid)
+        return True
 
     @commands.command(name="b", aliases=["bid"])
     async def b(self, ctx, *, amount_text: str = ""):
         """Captains: bid the next step (`+b`) or an amount (`+b 300`, `+b 2.5m`)."""
         if not ctx.guild:
             return
-        await self._message_bid(ctx.message, amount_text or "", "cmd")
+        accepted = await self._message_bid(ctx.message, amount_text or "", "cmd")
+        ctx._skip_activity_log = not accepted
 
     # ================================================================================================ setup commands
     @commands.group(name="auction", invoke_without_command=True)
@@ -1929,6 +1966,9 @@ class Auction(commands.Cog):
                 )
                 self.db.commit()
             if not await self._advance(a["id"]):
+                current = self.eng.get(a["id"])
+                if current and current["status"] == "paused":
+                    return await ctx.send("Nomination failed. Auction paused; check the console and resume.")
                 return await ctx.send("There are no eligible players left to bring up.")
         self._wake(a["id"])
         self._ensure(a["id"])

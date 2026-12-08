@@ -1,4 +1,5 @@
 import contextvars
+import time
 import re
 import os
 import sqlite3
@@ -252,7 +253,9 @@ class Utility(commands.Cog):
             added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         """)
+        self.db.execute("CREATE INDEX IF NOT EXISTS idx_admin_activity_occurred_at ON admin_activity_log(occurred_at)")
         self.db.commit()
+        self._prune_activity_log()
         self._base_owner_ids = set(getattr(self.bot, "owner_ids", None) or ())
         self._sync_extra_owner_ids()
         # Repair historical approved teams whose captain is missing from the roster.
@@ -315,17 +318,29 @@ class Utility(commands.Cog):
         if getattr(self.bot.tree, "interaction_check", None) == self.global_interaction_check:
             self.bot.tree.interaction_check = self._previous_tree_check
 
+    def _prune_activity_log(self):
+        now = time.monotonic()
+        if now - getattr(self, "_activity_pruned_at", -86400.0) < 86400:
+            return
+        self.db.execute("UPDATE admin_activity_log SET command_text='' WHERE command_text<>''")
+        self.db.execute("DELETE FROM admin_activity_log WHERE occurred_at < datetime('now','-90 days')")
+        self.db.commit()
+        self._activity_pruned_at = now
+
     @commands.Cog.listener()
     async def on_command_completion(self, ctx):
         """Record prefix-command activity for the owner audit log."""
+        if getattr(ctx, "_skip_activity_log", False):
+            return
         try:
             self.db.execute(
                 "INSERT INTO admin_activity_log(guild_id, channel_id, user_id, command_name, command_text, succeeded) VALUES(?,?,?,?,?,1)",
                 (ctx.guild.id if ctx.guild else None, ctx.channel.id if ctx.channel else None,
                  ctx.author.id, str(ctx.command.qualified_name if ctx.command else "unknown"),
-                 str(ctx.message.content or "")[:500]),
+                 ""),
             )
             self.db.commit()
+            self._prune_activity_log()
         except sqlite3.Error:
             pass
 
@@ -339,9 +354,10 @@ class Utility(commands.Cog):
                 "INSERT INTO admin_activity_log(guild_id, channel_id, user_id, command_name, command_text, succeeded) VALUES(?,?,?,?,?,0)",
                 (ctx.guild.id if ctx.guild else None, ctx.channel.id if ctx.channel else None,
                  ctx.author.id, str(ctx.command.qualified_name if ctx.command else "unknown"),
-                 str(ctx.message.content or "")[:500]),
+                 ""),
             )
             self.db.commit()
+            self._prune_activity_log()
         except sqlite3.Error:
             pass
 
@@ -425,8 +441,7 @@ class Utility(commands.Cog):
         lines = []
         for row in rows:
             status = "OK" if row[5] else "ERROR"
-            command_text = discord.utils.escape_markdown((row[4] or "")[:100]).replace("`", "ˋ")
-            lines.append(f"`{row[0]}` **{status}** user `{row[2]}` · `+{row[3]}` · `{command_text}`")
+            lines.append(f"`{row[0]}` **{status}** user `{row[2]}` · `+{row[3]}`")
         await ctx.reply("**Recent bot activity**\n" + "\n".join(lines), mention_author=False,
                         allowed_mentions=discord.AllowedMentions.none())
 

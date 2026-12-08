@@ -264,6 +264,8 @@ def _cpu_note(ctx):
 
 @bot.event
 async def on_command_completion(ctx):
+    if getattr(ctx, "_skip_activity_log", False):
+        return
     _cpu_note(ctx)
     _log_command(
         "PREFIX", ctx.command.qualified_name, ctx.author, ctx.guild, "SUCCESS"

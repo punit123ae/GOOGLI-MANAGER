@@ -272,14 +272,15 @@ class ResultsCog(commands.Cog):
                 "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
                 "Referer": "https://discord.com/",
             }
-            async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+            from .network_safety import public_connector, public_get, read_limited
+            async with aiohttp.ClientSession(timeout=timeout, headers=headers, connector=public_connector(), trust_env=False) as session:
                 for candidate_url, candidate_filename in image_candidates:
                     try:
-                        async with session.get(candidate_url, allow_redirects=True) as response:
+                        async with public_get(session, candidate_url) as response:
                             if response.status != 200:
                                 download_errors.append(f"HTTP {response.status}")
                                 continue
-                            body = await response.read()
+                            body = await read_limited(response, 15 * 1024 * 1024)
                             content_type = response.headers.get("Content-Type", "").lower()
                             # Check actual image signatures as some image hosts return
                             # generic or incorrect Content-Type headers.
