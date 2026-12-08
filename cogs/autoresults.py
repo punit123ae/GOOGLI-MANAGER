@@ -207,13 +207,18 @@ class AutoResults(commands.Cog):
 
     @staticmethod
     async def _download(session, url):
-        from .network_safety import public_get, read_limited
+        from .network_safety import public_get, read_limited, validate_image_bytes
         try:
             async with public_get(session, url) as resp:
                 if resp.status != 200:
                     return None
                 body = await read_limited(resp, 15 * 1024 * 1024)
-                return body or None
+                if not body:
+                    return None
+                try:
+                    return await asyncio.to_thread(validate_image_bytes, body)
+                except Exception:
+                    return None
         except (aiohttp.ClientError, TimeoutError):
             return None
 

@@ -87,3 +87,14 @@ async def read_limited(response, max_bytes):
             raise aiohttp.ClientError('Image is too large')
         body.extend(chunk)
     return bytes(body)
+
+
+def validate_image_bytes(body, max_pixels=16_000_000):
+    """Inspect encoded image dimensions and integrity before handing it to OCR."""
+    import io
+    from PIL import Image
+    with Image.open(io.BytesIO(body)) as image:
+        if image.width < 1 or image.height < 1 or image.width * image.height > max_pixels:
+            raise ValueError('Image dimensions exceed the permitted limit')
+        image.verify()
+    return body

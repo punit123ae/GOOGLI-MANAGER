@@ -275,7 +275,8 @@ class ResultsCog(commands.Cog):
                 "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
                 "Referer": "https://discord.com/",
             }
-            from .network_safety import public_connector, public_get, read_limited
+            from .network_safety import public_connector, public_get, read_limited, validate_image_bytes
+            import asyncio
             async with aiohttp.ClientSession(timeout=timeout, headers=headers, connector=public_connector(), trust_env=False) as session:
                 for candidate_url, candidate_filename in image_candidates:
                     try:
@@ -296,7 +297,11 @@ class ResultsCog(commands.Cog):
                                 or (len(body) > 12 and body[4:8] == b"ftyp")
                             )
                             if body and len(body) <= 15 * 1024 * 1024 and is_image:
-                                image_bytes = body
+                                try:
+                                    image_bytes = await asyncio.to_thread(validate_image_bytes, body)
+                                except Exception:
+                                    download_errors.append("Invalid or oversized decoded image")
+                                    continue
                                 image_filename = candidate_filename
                                 image_url = candidate_url
                                 break
