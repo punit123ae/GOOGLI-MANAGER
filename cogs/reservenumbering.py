@@ -64,7 +64,7 @@ from .utility import owner_or_whitelisted
 
 VERSION = "v6 - +schedule format, reserve days = limit, rest lines"
 TEAM_DB = "team_registration.db"
-TITLE = "KASHMIR TITANS"          # same heading +schedule uses
+TITLE = "TOURNAMENT"          # neutral fallback for standalone formatter
 MESSAGE_LIMIT = 1900
 
 
@@ -323,14 +323,14 @@ def _chunks(blocks, limit=MESSAGE_LIMIT):
     return out
 
 
-def build_group_post(stage_name, day, group_name, group_matches, rest_teams, role_text, channel_text):
+def build_group_post(stage_name, day, group_name, group_matches, rest_teams, role_text, channel_text, *, brand_name=TITLE):
     """Exactly the +schedule layout, for one reserve day of one group.
 
     group_matches: [{number, host, opp}] already in match-number order
     rest_teams: [team names] not playing that day
     role_text(name) / channel_text(host name): how a team / stadium is shown
     Returns a list of message strings (normally one)."""
-    head = [f"# {TITLE} — {stage_name.upper()}", f"## RESERVE DAY {day}", f"## __GROUP {group_name}__"]
+    head = [f"# {brand_name.upper()} — {stage_name.upper()}", f"## RESERVE DAY {day}", f"## __GROUP {group_name}__"]
     blocks = ["\n".join(head)]
     for m in group_matches:
         blocks.append(f"\n**Match {m['number']}**\n- {role_text(m['host'])} <:VS128:1559620966709993472> {role_text(m['opp'])} "
@@ -500,7 +500,7 @@ class ReserveNumbering(commands.Cog):
                 for group_name, group_matches, rest in build_day_groups(todays, groups, group_teams):
                     used_roles.clear()
                     texts = build_group_post(names[key], day, group_name, group_matches, rest,
-                                             role_text, channel_text)
+                                             role_text, channel_text, brand_name=__import__("cogs.brand", fromlist=["display_brand"]).display_brand(ctx.guild))
                     mentions = (discord.AllowedMentions(everyone=False, users=False, roles=list(used_roles),
                                                         replied_user=False)
                                 if ping else discord.AllowedMentions.none())

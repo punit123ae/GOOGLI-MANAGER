@@ -612,7 +612,7 @@ class TeamCore:
                     "SELECT channel_id FROM approved_team_post_settings WHERE guild_id=?",
                     (int(interaction.guild_id),),
                 ).fetchone()
-                already_posted = self.db.execute(
+                already_posted = settings and self.db.execute(
                     "SELECT 1 FROM approved_team_posted WHERE guild_id=? AND channel_id=? AND team_id=?",
                     (int(interaction.guild_id), int(settings["channel_id"]), int(team_id)),
                 ).fetchone()
@@ -636,7 +636,7 @@ class TeamCore:
                         captain_id = int(row["captain_id"])
                         logo_url = str(row["logo_url"] or "").strip()
                         team_embed = discord.Embed(
-                            title=__import__("cogs.brand", fromlist=["brand_for_id"]).brand_for_id(self.bot, guild_id),
+                            title=__import__("cogs.brand", fromlist=["display_brand"]).display_brand(channel.guild),
                             description=(f"{number}. **__Team name:__** **`{safe_name}`**\n"
                                          f"**__Team captain:__** <@{captain_id}>"),
                             color=discord.Color.from_rgb(55, 150, 255),

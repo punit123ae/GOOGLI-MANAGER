@@ -246,13 +246,10 @@ class BatterCatches(commands.Cog):
             return await ctx.reply("You are not allowed to use this command.", mention_author=False)
         if competition.lower() in ("apply", "confirm", "preview"):
             mode, competition = competition, "MAIN"
-        normalized_competition = competition.strip().upper().replace("_", " ")
-        if normalized_competition in ("MAIN", "MAIN TOURNAMENT"):
-            normalized_competition = "MAIN TOURNAMENT"
-        elif normalized_competition in ("LAST GATE", "THE LAST GATE"):
-            normalized_competition = "THE LAST GATE"
-        else:
-            return await ctx.reply("Competition must be MAIN or LAST GATE.", mention_author=False)
+        from . import competitions as comps
+        normalized_competition = comps.resolve(self.bot.db,ctx.guild.id,competition) or comps.resolve(self.bot.db,ctx.guild.id,competition.replace("_"," "))
+        if normalized_competition is None:
+            return await ctx.reply("Unknown or archived competition. See +competition list.",mention_author=False)
         apply = mode.lower() in ("apply", "confirm")
         hours = max(1, min(int(hours), 24 * 120))
         guild, db = ctx.guild, self.bot.db
@@ -365,13 +362,10 @@ class BatterCatches(commands.Cog):
         """Set the competition scope for batter-side catch events in a tracked channel."""
         if not is_bot_owner_id(self.bot, ctx.author.id):
             return await ctx.reply("You are not allowed to use this command.", mention_author=False)
-        normalized = competition.strip().upper().replace("_", " ")
-        if normalized in ("MAIN", "MAIN TOURNAMENT"):
-            normalized = "MAIN TOURNAMENT"
-        elif normalized in ("LAST GATE", "THE LAST GATE"):
-            normalized = "THE LAST GATE"
-        else:
-            return await ctx.reply("Usage: `+setcatchcompetition #channel MAIN` or `+setcatchcompetition #channel LAST_GATE`.", mention_author=False)
+        from . import competitions as comps
+        normalized = comps.resolve(self.bot.db,ctx.guild.id,competition) or comps.resolve(self.bot.db,ctx.guild.id,competition.replace("_"," "))
+        if normalized is None:
+            return await ctx.reply("Unknown or archived competition. See +competition list.",mention_author=False)
         self.bot.db.execute(
             "INSERT INTO batter_catch_channel_competition(guild_id,channel_id,competition) VALUES(?,?,?) "
             "ON CONFLICT(guild_id,channel_id) DO UPDATE SET competition=excluded.competition",

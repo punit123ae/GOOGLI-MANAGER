@@ -2365,8 +2365,9 @@ class CompetitionImportSelect(discord.ui.Select):
             await interaction.response.send_message("Only the person who ran +as can choose this.", ephemeral=True)
             return
         view.choice = self.values[0]
+        chosen_label = next(option.label for option in self.options if option.value == view.choice)
         await interaction.response.edit_message(
-            content=f"Competition selected: **{view.choice}**. Continuing stats import…", view=None
+            content=f"Competition selected: **{chosen_label}**. Continuing stats import…", view=None
         )
         view.stop()
 
@@ -3268,8 +3269,7 @@ class Stats(commands.Cog):
         view = ResetServerStatsView(self, ctx.guild.id, ctx.author.id)
         await ctx.reply(
             "⚠️ **Confirm server stats reset**\n"
-            "This permanently deletes imported match statistics for BOTH **KASHMIR TITANS S1** "
-            "and **THE LAST GATE** in this server. It does not preserve either competition's stats. "
+            "This permanently deletes imported match statistics for **all competitions** in this server. "
             "Other servers and saved design settings are not affected.\n\n"
             "Press **Confirm reset** to continue, or **Cancel** to keep the stats.",
             view=view,
@@ -3365,12 +3365,12 @@ class Stats(commands.Cog):
                 uid, name = member.id, member.name
         rows = self.get_player_rows(ctx.guild.id, uid, competition)
         if not rows:
-            return await ctx.reply(f"No imported stats for this player in {competition}.", mention_author=False)
+            return await ctx.reply(f"No imported stats for this player in {comps.label(self.db,ctx.guild.id,competition)}.", mention_author=False)
         bat, bowl, total = fantasy_per_match_points(rows)
         _, _, old_total = fantasy_raw_points(rows)
         caught, dropped, fielding = self.get_fielding_stats(ctx.guild.id, uid, competition)
         embed = discord.Embed(title="Fantasy points — per-match formula",
-                              description=f"**{discord.utils.escape_markdown(name)}** | {competition}\n{len(rows)} imported matches",
+                              description=f"**{discord.utils.escape_markdown(name)}** | {comps.label(self.db,ctx.guild.id,competition)}\n{len(rows)} imported matches",
                               colour=discord.Colour.blue())
         embed.add_field(name="Batting", value=f"{bat:.2f}")
         embed.add_field(name="Bowling", value=f"{bowl:.2f}")
@@ -3452,7 +3452,7 @@ class Stats(commands.Cog):
                 rows = last_gate_rows
         if not rows:
             message = (
-                f"No imported stats found for {member.mention} in **{competition}** yet. "
+                f"No imported stats found for {member.mention} in **{comps.label(self.db,ctx.guild.id,competition)}** yet. "
                 "Import a match with +as first."
             )
             pending_switches = getattr(self, "_stats_switch_interactions", {})
