@@ -89,11 +89,13 @@ def connect_group_db():
     # Create Stage 1 per guild that already has legacy group records or format settings.
     guild_rows = conn.execute("SELECT guild_id FROM group_styles UNION SELECT guild_id FROM team_groups UNION SELECT guild_id FROM generated_fixtures UNION SELECT guild_id FROM schedule_formats").fetchall()
     for row in guild_rows:
-        conn.execute("INSERT OR IGNORE INTO tournament_stages VALUES (?, ?, ?, ?)",
-                     (row["guild_id"], "stage 1", "Stage 1", datetime.now(timezone.utc).isoformat()))
+        if not conn.execute("SELECT 1 FROM tournament_stages WHERE guild_id=?", (row["guild_id"],)).fetchone():
+            conn.execute("INSERT OR IGNORE INTO tournament_stages VALUES (?, ?, ?, ?)",
+                         (row["guild_id"], "stage 1", "Stage 1", datetime.now(timezone.utc).isoformat()))
     for row in conn.execute("SELECT guild_id, matches_per_pair, updated_by, updated_at FROM schedule_formats").fetchall():
-        conn.execute("INSERT OR IGNORE INTO stage_formats (guild_id, stage_key, matches_per_pair, updated_by, updated_at) VALUES (?, 'stage 1', ?, ?, ?)",
-                     (row["guild_id"], row["matches_per_pair"], row["updated_by"], row["updated_at"]))
+        if conn.execute("SELECT 1 FROM tournament_stages WHERE guild_id=? AND stage_key='stage 1'", (row["guild_id"],)).fetchone():
+            conn.execute("INSERT OR IGNORE INTO stage_formats (guild_id, stage_key, matches_per_pair, updated_by, updated_at) VALUES (?, 'stage 1', ?, ?, ?)",
+                         (row["guild_id"], row["matches_per_pair"], row["updated_by"], row["updated_at"]))
     conn.commit()
     return conn
 
@@ -350,58 +352,11 @@ class Groups(commands.Cog):
                     await status.edit(content=f"Stage **{new_name}** already exists.")
                     return
 
-                old_key = old_stage["stage_key"]
-                conn.execute("BEGIN IMMEDIATE")
-                for table, column in (
-                    ("group_styles", "group_key"),
-                    ("team_groups", "team_name_key"),
-                    ("team_groups", "group_key"),
-                    ("generated_fixtures", "group_key"),
-                ):
-                    rows = conn.execute(
-                        f"SELECT rowid AS row_id, {column} AS value FROM {table} WHERE guild_id=? AND {column} LIKE ?",
-                        (ctx.guild.id, old_key + "::%"),
-                    ).fetchall()
-                    for row in rows:
-                        suffix = row["value"].split("::", 1)[1]
-                        conn.execute(
-                            f"UPDATE {table} SET {column}=? WHERE rowid=?",
-                            (new_key + "::" + suffix, row["row_id"]),
-                        )
-
-                conn.execute(
-                    "UPDATE tournament_stages SET stage_key=?, stage_name=? WHERE guild_id=? AND stage_key=?",
-                    (new_key, new_name, ctx.guild.id, old_key),
-                )
-                conn.execute(
-                    "UPDATE stage_formats SET stage_key=? WHERE guild_id=? AND stage_key=?",
-                    (new_key, ctx.guild.id, old_key),
-                )
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
+                from .stage_rename import rename_stage
+                rename_stage(conn, ctx.guild.id, old_stage["stage_key"], old_stage["stage_name"],
+                             new_key, new_name, "points_table.db", reserve_db_path(ctx.guild.id))
             finally:
                 conn.close()
-
-            # Reserve data is secondary: do not fail the stage rename if its schema differs.
-            reserve_db = reserve_db_path(ctx.guild.id)
-            if os.path.exists(reserve_db):
-                reserve_conn = sqlite3.connect(reserve_db)
-                try:
-                    reserve_conn.execute(
-                        "UPDATE reservations SET stage_name=? WHERE stage_name=? COLLATE NOCASE",
-                        (new_name, old_name),
-                    )
-                    reserve_conn.execute(
-                        "UPDATE reserve_stage_schedule_state SET stage_name=? WHERE stage_name=? COLLATE NOCASE",
-                        (new_name, old_name),
-                    )
-                    reserve_conn.commit()
-                except sqlite3.Error as exc:
-                    print(f"[groups] Stage renamed, but reserve-stage names were not updated: {exc}")
-                finally:
-                    reserve_conn.close()
 
             await status.edit(content=f"✅ Renamed **{old_name}** to **{new_name}**. Its groups, teams, format and fixtures were retained.")
         except Exception as exc:
