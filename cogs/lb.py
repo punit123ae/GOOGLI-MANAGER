@@ -800,10 +800,9 @@ class LeaderboardView(discord.ui.View):
         )
         guild_icon = await self.cog.guild_icon_bytes(guild)
         page_text = f"PAGE {self.page + 1}/{pages}"
-        loop = asyncio.get_running_loop()
-        png = await loop.run_in_executor(
-            None, lambda: render_card(f"{self.competition} • {self.category}", self.metric_label, top, rows, you, page_text,
-                                      guild_icon, watch_name, self.modern_background, guild.name))
+        from .h2h import render_png
+        png = await render_png(render_card, f"{self.competition} • {self.category}", self.metric_label,
+                               top, rows, you, page_text, guild_icon, watch_name, self.modern_background, guild.name)
         for child in self.children:
             if isinstance(child, PageButton):
                 child.disabled = (self.page == 0) if child.kind in ("first", "prev") else (self.page >= pages - 1)

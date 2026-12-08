@@ -148,7 +148,10 @@ class CustomEmbeds(commands.Cog):
         if not row:
             return await ctx.send("I couldn't find that embed. Use `+embedlist` to see saved embeds.")
         target = channel or ctx.channel
-        await target.send(embed=self.build_embed(json.loads(row[0])))
+        embed = self.build_embed(json.loads(row[0]))
+        if len(embed) > 6000:
+            return await ctx.send("This saved embed exceeds Discord's 6,000-character limit. Recreate it with shorter text.")
+        await target.send(embed=embed)
         if target.id != ctx.channel.id:
             await ctx.reply(f"Posted **{name}** in {target.mention}.", mention_author=False)
 

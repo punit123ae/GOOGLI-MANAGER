@@ -1,4 +1,6 @@
+import asyncio
 import contextvars
+import logging
 import time
 import re
 import os
@@ -255,7 +257,8 @@ class Utility(commands.Cog):
         """)
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_admin_activity_occurred_at ON admin_activity_log(occurred_at)")
         self.db.commit()
-        self._prune_activity_log()
+        self._activity_db_path = self.db.execute("PRAGMA database_list").fetchone()[2]
+        self._activity_task = None
         self._base_owner_ids = set(getattr(self.bot, "owner_ids", None) or ())
         self._sync_extra_owner_ids()
         # Repair historical approved teams whose captain is missing from the roster.
@@ -312,20 +315,35 @@ class Utility(commands.Cog):
             if conn is not None:
                 conn.close()
 
+    async def cog_load(self):
+        if self._activity_db_path:
+            self._activity_task = asyncio.create_task(self._activity_retention_loop())
+
     def cog_unload(self):
+        if self._activity_task:
+            self._activity_task.cancel()
         self.bot.remove_check(self.global_command_check)
         # Restore the previous check if this cog is unloaded.
         if getattr(self.bot.tree, "interaction_check", None) == self.global_interaction_check:
             self.bot.tree.interaction_check = self._previous_tree_check
 
-    def _prune_activity_log(self):
-        now = time.monotonic()
-        if now - getattr(self, "_activity_pruned_at", -86400.0) < 86400:
-            return
-        self.db.execute("UPDATE admin_activity_log SET command_text='' WHERE command_text<>''")
-        self.db.execute("DELETE FROM admin_activity_log WHERE occurred_at < datetime('now','-90 days')")
-        self.db.commit()
-        self._activity_pruned_at = now
+    @staticmethod
+    def _prune_activity_file(path):
+        # Own connection in the worker; never share the event-loop SQLite connection.
+        from contextlib import closing
+        with closing(sqlite3.connect(path, timeout=5)) as db, db:
+            db.execute("UPDATE admin_activity_log SET command_text='' WHERE command_text<>''")
+            db.execute("DELETE FROM admin_activity_log WHERE occurred_at < datetime('now','-90 days')")
+
+    async def _activity_retention_loop(self):
+        while True:
+            delay = 86400
+            try:
+                await asyncio.to_thread(self._prune_activity_file, self._activity_db_path)
+            except sqlite3.Error:
+                logging.getLogger(__name__).warning("Activity log cleanup failed; retrying in 300 seconds")
+                delay = 300
+            await asyncio.sleep(delay)
 
     @commands.Cog.listener()
     async def on_command_completion(self, ctx):
@@ -340,7 +358,6 @@ class Utility(commands.Cog):
                  ""),
             )
             self.db.commit()
-            self._prune_activity_log()
         except sqlite3.Error:
             pass
 
@@ -357,7 +374,6 @@ class Utility(commands.Cog):
                  ""),
             )
             self.db.commit()
-            self._prune_activity_log()
         except sqlite3.Error:
             pass
 
@@ -734,6 +750,22 @@ class Utility(commands.Cog):
             "SELECT 1 FROM bot_bans WHERE user_id=?", (int(user_id),)
         ).fetchone() is not None
 
+    async def ordinary_command_allowed(self, guild_id, channel_id, member, command_name, *, allow_recovery=False):
+        """Shared gate for regular commands, slash commands and custom image triggers."""
+        if self.is_bot_owner(member.id):
+            return True
+        if self.is_bot_banned(member.id):
+            return False
+        if not guild_id:
+            return True
+        name = _normalise_command_name(command_name)
+        if self.is_channel_disabled(guild_id, channel_id):
+            return bool(allow_recovery and name in RECOVERY_COMMANDS and
+                        await self._can_manage_utility(guild_id, member))
+        if self.is_locked(guild_id):
+            return has_command_whitelist(self.bot, guild_id, member, name)
+        return True
+
     async def global_command_check(self, ctx):
         # Bot bans apply across every server and in DMs, not just one guild.
         if self.is_bot_owner(ctx.author.id):
@@ -759,13 +791,7 @@ class Utility(commands.Cog):
         if not ctx.guild:
             return True
         name = _normalise_command_name(getattr(ctx.command, "name", ""))
-        if self.is_channel_disabled(ctx.guild.id, ctx.channel.id):
-            if name in RECOVERY_COMMANDS and await self._can_manage_utility(ctx.guild.id, ctx.author):
-                return True
-            return False
-        if self.is_locked(ctx.guild.id):
-            return has_command_whitelist(self.bot, ctx.guild.id, ctx.author, name)
-        return True
+        return await self.ordinary_command_allowed(ctx.guild.id, ctx.channel.id, ctx.author, name, allow_recovery=True)
 
     async def global_interaction_check(self, interaction):
         # Preserve any interaction check that existed before this cog loaded.
@@ -792,11 +818,7 @@ class Utility(commands.Cog):
             return True
         command = getattr(interaction, "command", None)
         name = _normalise_command_name(getattr(command, "name", ""))
-        if self.is_channel_disabled(interaction.guild_id, interaction.channel_id):
-            return False
-        if self.is_locked(interaction.guild_id):
-            return has_command_whitelist(self.bot, interaction.guild_id, interaction.user, name)
-        return True
+        return await self.ordinary_command_allowed(interaction.guild_id, interaction.channel_id, interaction.user, name)
 
     async def _can_manage_utility(self, guild_id, member):
         # Bot owners, and people given "all commands" in this server, may change this server's lock and

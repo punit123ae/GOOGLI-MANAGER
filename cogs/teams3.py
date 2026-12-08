@@ -67,6 +67,7 @@ class TestTeamInfoView(discord.ui.View):
         super().__init__(timeout=120)
         self.owner_id = ctx.author.id
         self.pages = pages
+        self._page_lock = asyncio.Lock()
         self.index = 0
         self.message = None
         self._sync()
@@ -82,15 +83,19 @@ class TestTeamInfoView(discord.ui.View):
             return False
         return True
 
-    async def _show(self, interaction, index):
-        self.index = max(0, min(index, len(self.pages) - 1))
-        self._sync()
-        file = discord.File(io.BytesIO(self.pages[self.index]), filename="teaminfo.png")
-        await interaction.response.edit_message(attachments=[file], view=self)
+    async def _show(self, interaction, index, *, relative=False):
+        await interaction.response.defer()
+        async with self._page_lock:
+            if not self.pages:
+                return
+            self.index = max(0, min(self.index + index if relative else index, len(self.pages) - 1))
+            self._sync()
+            file = discord.File(io.BytesIO(self.pages[self.index]), filename="teaminfo.png")
+            await interaction.edit_original_response(attachments=[file], view=self)
 
     @discord.ui.button(label="◀", style=discord.ButtonStyle.secondary)
     async def previous(self, interaction, button):
-        await self._show(interaction, self.index - 1)
+        await self._show(interaction, -1, relative=True)
 
     @discord.ui.button(label="1/1", style=discord.ButtonStyle.primary, disabled=True)
     async def counter(self, interaction, button):
@@ -98,16 +103,17 @@ class TestTeamInfoView(discord.ui.View):
 
     @discord.ui.button(label="▶", style=discord.ButtonStyle.secondary)
     async def next(self, interaction, button):
-        await self._show(interaction, self.index + 1)
+        await self._show(interaction, 1, relative=True)
 
     async def on_timeout(self):
-        self.clear_items()
-        self.pages = []
-        if self.message:
-            try:
-                await self.message.edit(view=None)
-            except discord.HTTPException:
-                pass
+        async with self._page_lock:
+            self.clear_items()
+            self.pages = []
+            if self.message:
+                try:
+                    await self.message.edit(view=None)
+                except discord.HTTPException:
+                    pass
 
 
 
@@ -150,12 +156,12 @@ class TeamInfoMixedView(discord.ui.View):
             return False
         return True
 
-    async def _show(self, interaction, index):
+    async def _show(self, interaction, index, *, relative=False):
         await interaction.response.defer()
         async with self._page_lock:
             if self._page_expired:
                 return
-            page = max(0, min(index, self.page_count - 1))
+            page = max(0, min(self.index + index if relative else index, self.page_count - 1))
             if page == 0:
                 self.index = page
                 self._sync()
@@ -175,7 +181,7 @@ class TeamInfoMixedView(discord.ui.View):
 
     @discord.ui.button(label="Previous", emoji="◀️", style=discord.ButtonStyle.secondary, row=0)
     async def previous(self, interaction, button):
-        await self._show(interaction, self.index - 1)
+        await self._show(interaction, -1, relative=True)
 
     @discord.ui.button(label="1/1", style=discord.ButtonStyle.primary, disabled=True, row=0)
     async def counter(self, interaction, button):
@@ -183,7 +189,7 @@ class TeamInfoMixedView(discord.ui.View):
 
     @discord.ui.button(label="Next", emoji="▶️", style=discord.ButtonStyle.secondary, row=0)
     async def next(self, interaction, button):
-        await self._show(interaction, self.index + 1)
+        await self._show(interaction, 1, relative=True)
 
     @discord.ui.button(label="Roster", emoji="📋", style=discord.ButtonStyle.success, row=1)
     async def roster_btn(self, interaction, button):

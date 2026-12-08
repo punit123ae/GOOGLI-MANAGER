@@ -143,12 +143,12 @@ class ImagePager(discord.ui.View):
             return False
         return True
 
-    async def _show(self, interaction, index):
+    async def _show(self, interaction, index, *, relative=False):
         await interaction.response.defer()
         async with self._page_lock:
             if not self.pages:
                 return
-            page = max(0, min(index, len(self.pages) - 1))
+            page = max(0, min(self.index + index if relative else index, len(self.pages) - 1))
             if self.pages[page] is None:
                 try:
                     self.pages[page] = await render_png(self.render_page, page)
@@ -162,10 +162,10 @@ class ImagePager(discord.ui.View):
             await interaction.edit_original_response(attachments=[file], view=self)
 
     async def _previous(self, interaction):
-        await self._show(interaction, self.index - 1)
+        await self._show(interaction, -1, relative=True)
 
     async def _next(self, interaction):
-        await self._show(interaction, self.index + 1)
+        await self._show(interaction, 1, relative=True)
 
     async def _noop(self, interaction):
         await interaction.response.defer()

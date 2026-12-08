@@ -18,7 +18,7 @@ from pathlib import Path
 import discord
 from discord.ext import commands
 
-from .utility import owner_or_whitelisted, has_command_whitelist
+from .utility import owner_or_whitelisted
 
 BOT_OWNER_ID = 1014568928682459198
 DB_PATH = Path("custom_image_commands.db")
@@ -217,11 +217,11 @@ class CustomImageCommands(commands.Cog):
         utility = self.bot.get_cog("Utility")
         if utility is None:
             return
-        if not utility.is_bot_owner(message.author.id):
-            if utility.is_bot_banned(message.author.id) or utility.is_channel_disabled(message.guild.id, message.channel.id):
-                return
-            if utility.is_locked(message.guild.id) and not has_command_whitelist(self.bot, message.guild.id, message.author, trigger):
-                return
+        if not await utility.ordinary_command_allowed(message.guild.id, message.channel.id, message.author, trigger):
+            return
+        # A legacy exact-name collision must not impersonate a native command.
+        if self.bot.get_command(trigger) is not None:
+            return
         if not self._trigger_ready(message.author.id, message.guild.id):
             return
         embed = discord.Embed(colour=discord.Colour(int(row["embed_colour"])))
