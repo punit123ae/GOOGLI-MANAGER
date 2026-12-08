@@ -29,3 +29,12 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.q.cancel('y');self.assertEqual(self.q.due(),[])
     async def test_scope_isolation(self):
         self.q.enqueue('x',{},1);q=DeliveryQueue(self.db,'prediction');q.enqueue('x',{},2);self.assertEqual(q.get('x')['channel_id'],2)
+    async def test_revisions_and_return_to_old_result(self):
+        a=self.q.enqueue_revision(10,{'winner':0},1)
+        self.assertEqual(a,self.q.enqueue_revision(10,{'winner':0},1))
+        b=self.q.enqueue_revision(10,{'winner':1},1)
+        self.assertEqual(self.q.get(a)['state'],'cancelled')
+        c=self.q.enqueue_revision(10,{'winner':0},1)
+        self.assertNotEqual(a,c);self.assertNotEqual(b,c)
+        self.assertEqual(self.q.get(b)['state'],'cancelled')
+        self.assertEqual([r['job'] for r in self.q.due()],[c])

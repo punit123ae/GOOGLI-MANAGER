@@ -63,3 +63,15 @@ class DeliveryQueue:
         if count > 500:
             raise RuntimeError('Report delivery cannot be confirmed in bounded history')
         return None
+
+    def enqueue_revision(self, match_id, payload, channel_id):
+        """Keep the newest result revision; identical retries reuse its durable job."""
+        prefix = f'{int(match_id)}:'
+        rows = self.db.execute('SELECT job,payload,state,channel_id FROM report_delivery WHERE scope=? AND job LIKE ? ORDER BY rowid DESC', (self.scope,prefix+'%')).fetchall()
+        encoded = json.dumps(payload, sort_keys=True)
+        if rows and rows[0]['payload'] == encoded and rows[0]['channel_id'] == channel_id and rows[0]['state'] != 'cancelled':
+            return rows[0]['job']
+        self.db.execute("UPDATE report_delivery SET state='cancelled' WHERE scope=? AND job LIKE ? AND state='pending'",(self.scope,prefix+'%'))
+        job = prefix+str(len(rows)+1)
+        self.enqueue(job,payload,channel_id)
+        return job

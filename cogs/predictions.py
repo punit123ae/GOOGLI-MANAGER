@@ -23,6 +23,7 @@ import discord
 from discord.ext import commands
 
 from .h2h import fetch_avatar, on_cooldown, render_png
+from .report_delivery import DeliveryQueue
 from .predict_image import render_board_png, render_prediction_png, render_result_png
 from .utility import is_bot_owner_id, is_real_bot_owner, owner_or_whitelisted
 
@@ -366,6 +367,8 @@ class Predictions(commands.Cog):
         db.execute("CREATE TABLE IF NOT EXISTS predict_results (guild_id INTEGER NOT NULL, number INTEGER NOT NULL, result TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (guild_id, number))")
         db.execute("CREATE TABLE IF NOT EXISTS predict_scores (guild_id INTEGER NOT NULL, number INTEGER NOT NULL, user_id INTEGER NOT NULL, points INTEGER NOT NULL, details TEXT NOT NULL, PRIMARY KEY (guild_id, number, user_id))")
         db.commit()
+        self._delivery = DeliveryQueue(db, 'prediction')
+        self._delivery_task = None
 
     @property
     def compare(self):
@@ -973,35 +976,75 @@ class Predictions(commands.Cog):
             db.execute("INSERT INTO predict_scores (guild_id,number,user_id,points,details) VALUES (?,?,?,?,?)",
                        (ctx.guild.id, number, int(saved["user_id"]), points, json.dumps(details)))
             board.append((int(saved["user_id"]), points))
-        db.commit()
         board.sort(key=lambda item: (-item[1], item[0]))
-        wait = on_cooldown(ctx.author.id)
-        winner_name = "no winner (tie / no result)" if result.get("winner") is None else \
-            f"**{(team_a, team_b)[int(result['winner'])]['name']}**"
-        summary = (f"✅ Result saved for match **#{number}**. Winner: {winner_name}. Predictions are closed and "
-                   f"**{len(board)}** {'player was' if len(board) == 1 else 'players were'} scored.")
-        if wait:
-            return await ctx.reply(summary + " (The result card will not be drawn yet: wait a few seconds and run it again.)",
-                                   mention_author=False)
-        # Official result cards always go to the configured prediction channel, never a match thread.
-        channel = self.output_channel(ctx.guild, ctx.channel)
-        async with ctx.typing():
-            try:
-                png = await self.result_card(ctx.guild, row, team_a, team_b, result, board)
-            except Exception as exc:
-                import traceback
-                traceback.print_exc()
-                print(f"[predict] result card failed: {type(exc).__name__}: {exc}", flush=True)
-                return await ctx.reply(summary + " I couldn't draw the result card, check the bot logs.",
-                                       mention_author=False)
+        configured = db.execute("SELECT channel_id FROM predict_settings WHERE guild_id=?", (ctx.guild.id,)).fetchone()
+        fallback = ctx.channel.parent if isinstance(ctx.channel, discord.Thread) else ctx.channel
+        channel_id = int(configured[0]) if configured and configured[0] else fallback.id
+        job = self._delivery.enqueue_revision(row["id"], {"match_id": int(row["id"]), "guild_id": ctx.guild.id,
+                                              "result": result, "board": board}, channel_id)
+        db.commit()
+        winner_name = "no winner (tie / no result)" if result.get("winner") is None else f"**{(team_a, team_b)[int(result['winner'])]['name']}**"
+        state = self._delivery.get(job)["state"]
+        await ctx.reply(f"✅ Result saved for match **#{number}**. Winner: {winner_name}. Predictions are closed and "
+                        f"**{len(board)}** scored. Result card {'already delivered' if state == 'sent' else 'queued for delivery'}.",
+                        mention_author=False)
+
+    async def cog_load(self):
+        self._delivery_task = asyncio.create_task(self._delivery_loop())
+
+    def cog_unload(self):
+        if self._delivery_task:
+            self._delivery_task.cancel()
+
+    async def _delivery_loop(self):
+        await self.bot.wait_until_ready()
+        while not self.bot.is_closed():
+            for job in self._delivery.due():
+                try:
+                    await self._deliver_result(job)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    print(f"[predict] result delivery retry {job['job']}: {type(exc).__name__}", flush=True)
+                    self._delivery.retry(job["job"])
+            await asyncio.sleep(5)
+
+    async def _deliver_result(self, job):
+        key = job["job"]
+        payload = json.loads(job["payload"])
+        db = self.bot.db
+        row = db.execute("SELECT * FROM predict_matches WHERE id=? AND guild_id=?", (payload["match_id"], payload["guild_id"])).fetchone()
+        if row is None or self._delivery.get(key)["state"] != "pending":
+            self._delivery.cancel(key)
+            return
+        guild = self.bot.get_guild(payload["guild_id"])
+        if guild is None or self.compare is None:
+            raise RuntimeError("Result delivery destination or team cog unavailable")
+        channel = guild.get_channel(int(job["channel_id"]))
         if channel is None:
-            return await ctx.reply(summary + " The prediction channel is missing or I can't post there, so no card was sent.",
-                                   mention_author=False)
-        await channel.send(content=f"🏁 **Match #{number} result is in!** Check your points with `+predict view {number}`.",
-                           file=discord.File(io.BytesIO(png), filename="result.png"),
-                           allowed_mentions=discord.AllowedMentions.none())
-        if channel.id != ctx.channel.id:
-            await ctx.reply(summary + f" Card posted in {channel.mention}.", mention_author=False)
+            channel = await self.bot.fetch_channel(int(job["channel_id"]))
+        if getattr(getattr(channel, "guild", None), "id", None) != guild.id or isinstance(channel, discord.Thread):
+            raise RuntimeError("Invalid prediction result destination")
+        existing = await self._delivery.reconcile(job, channel, self.bot.user.id)
+        if existing is None:
+            team_a, team_b = self._team_by_id(row["team_a_id"]), self._team_by_id(row["team_b_id"])
+            if team_a is None or team_b is None:
+                raise RuntimeError("Result card team unavailable")
+            png = await self.result_card(guild, row, team_a, team_b, payload["result"],
+                                         [tuple(item) for item in payload["board"]])
+            if self._delivery.get(key)["state"] != "pending" or not db.execute("SELECT 1 FROM predict_matches WHERE id=?", (payload["match_id"],)).fetchone():
+                self._delivery.cancel(key)
+                return
+            self._delivery.begin(key)
+            file = discord.File(io.BytesIO(png), filename="result.png")
+            try:
+                message = await channel.send(content=f"🏁 **Match #{row['number']} result is in!** Check your points with `+predict view {row['number']}`.\n-# " + self._delivery.marker(key),
+                                             file=file, allowed_mentions=discord.AllowedMentions.none())
+                existing = message.id
+            finally:
+                file.close()
+        self._delivery.sent(key, existing)
+        db.commit()
 
     @commands.command(name="predictlb", aliases=["predictleaderboard", "predictpoints"])
     @commands.guild_only()
