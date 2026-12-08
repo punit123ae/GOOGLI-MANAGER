@@ -1234,6 +1234,8 @@ class Auction(commands.Cog):
         a = self.eng.get(aid)
         if not a or a["status"] != "live" or not a["current_player"] or self.close_deadline(a) > time.time():
             return
+        if not a["view_message"] or aid in self.posting:
+            return
         p = self.eng.current(a)
         # Freeze the original player card at zero before the sold/unsold result
         # is posted. This prevents Discord's relative timestamp from appearing
@@ -1364,7 +1366,7 @@ class Auction(commands.Cog):
 
     def text_bid_eligible(self, a, uid, source):
         """Cheap read-only rejection before opening a write transaction."""
-        if not a or a["status"] != "live" or not a["current_player"] or a["id"] in self.posting:
+        if not a or a["status"] != "live" or not a["current_player"] or not a["view_message"] or a["id"] in self.posting:
             return False
         if not a["allow_num" if source == "num" else "allow_cmd"]:
             return False
@@ -1937,9 +1939,30 @@ class Auction(commands.Cog):
         a = self.active(ctx)
         if not a or a["status"] != "paused":
             return await ctx.send("Auction is not paused.")
-        self.eng.resume(a["id"])
-        self._ensure(a["id"])
-        self.boards(a["id"])
+        aid = a["id"]
+        async with self._lock(aid):
+            a = self.eng.get(aid)
+            if not a or a["status"] != "paused":
+                return await ctx.send("Auction is not paused.")
+            recover = bool(a["current_player"] and not a["view_message"])
+            self.posting.add(aid)
+            try:
+                self.eng.resume(aid)
+                if recover:
+                    # Re-post the preserved lot before reopening its bidding window.
+                    if not await self.post_lot(aid):
+                        self.eng.pause(aid)
+                        self.db.execute("UPDATE auctions SET paused_left=? WHERE id=?", (a["paused_left"], aid))
+                        self.db.commit()
+                        return await ctx.send("Nomination still could not be posted. Auction remains paused; bids and player are preserved.")
+                    if a["current_team"]:
+                        self.db.execute("UPDATE auctions SET deadline=? WHERE id=?",
+                                        (time.time() + max(1, a["paused_left"] or a["timer_seconds"]), aid))
+                        self.db.commit()
+            finally:
+                self.posting.discard(aid)
+        self._ensure(aid)
+        self.boards(aid)
         await ctx.send("▶️ Auction resumed.")
 
     @auction.command(name="next", aliases=["nominate"])

@@ -1,0 +1,3 @@
+# Fantasy scoring decision still required
+
+The current fantasy_raw_points function deliberately chooses the bowling run penalty using the combined balls and wickets across all input rows. Individual-match reports and the form graph call that same function with just one row. Therefore a sum of individual scores need not equal the aggregate score. Example: 6 balls/0 wickets/20 conceded followed by 6 balls/1 wicket/10 conceded produces 1.8 aggregate points, versus -8.2 when each match is scored separately. Neither formula is changed by this remediation. Choose whether the tournament's official totals should sum independently scored matches or use the existing aggregate penalty before changing rankings or historical results. The regression test documents the discrepancy.
