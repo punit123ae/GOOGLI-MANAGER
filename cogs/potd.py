@@ -152,7 +152,7 @@ class PlayerOfTheDay(commands.Cog):
             if fielding is None:
                 n = info.get("catches", 0) if info else 0
                 fielding = f"{n} catch{'es' if n != 1 else ''}" if n else "DNF"
-            title = opts.get("title") or ctx.guild.name
+            title = opts.get("title") or __import__("cogs.brand",fromlist=["display_brand"]).display_brand(ctx.guild)
             words = [w for w in re.findall(r"[A-Za-z0-9]+", title)]
             data = {
                 "title": title, "initials": "".join(w[0] for w in words[:3]).upper() or title[:2],

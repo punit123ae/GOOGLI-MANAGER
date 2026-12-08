@@ -341,7 +341,7 @@ def group_label(group_name):
     return f"GROUP {name.upper()}"
 
 
-def make_table_image(group_name, rows):
+def make_table_image(group_name, rows, brand_name=None):
     if not TEMPLATE.exists():
         raise FileNotFoundError(
             f"Points-table background is missing: {TEMPLATE.name}"
@@ -349,6 +349,21 @@ def make_table_image(group_name, rows):
 
     image = Image.open(TEMPLATE).convert("RGB")
     draw = ImageDraw.Draw(image)
+    from .brand import legacy_artwork
+    if not legacy_artwork(brand_name):
+        # Neutral header panel hides the original logo while retaining table rows.
+        draw.rectangle((560,0,824,244),fill=(4,20,33))
+        draw.line((560,220,824,220),fill=CYAN,width=2)
+        for x in (584,688,792):
+            draw.line((x,220,x,244),fill=CYAN,width=2)
+        # The bottom of the logo overlaps the P/W column labels.
+        for x in (637,740):
+            draw.rectangle((x-24,230,x+24,272),fill=(4,20,33))
+        draw_centered(draw,637,250,"P",load_font(27,ang=True),fill=CYAN)
+        draw_centered(draw,740,250,"W",load_font(27,ang=True),fill=CYAN)
+        name=(brand_name or "Tournament").upper()
+        f=fit_font(draw,name,max_width=238,start_size=34)
+        draw_centered(draw,692,105,name,f,fill=WHITE)
 
     # Group name under the table.
     draw_centered(
@@ -389,9 +404,11 @@ def make_table_image(group_name, rows):
     return output
 
 
-def cache_file(guild_id, group_key):
-    safe_key = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(group_key))
-    return CACHE_DIR / f"points_{guild_id}_{safe_key}.png"
+def cache_file(guild_id, group_key, brand_name=None):
+    import hashlib
+    # Exact stage identity and resolved brand participate in the key.
+    digest=hashlib.sha256((str(group_key)+"\0"+str(brand_name or "")).encode()).hexdigest()[:24]
+    return CACHE_DIR / f"points_{guild_id}_{digest}.png"
 
 
 class PointsPagesView(discord.ui.View):
@@ -672,12 +689,14 @@ class PointsTable(commands.Cog):
     def _render_and_save_guild(self, guild_id):
         """Draw every group's table and save the PNGs. Runs in a worker thread."""
         ensure_cache_dir()
+        from .brand import brand_for_id
+        brand_name=brand_for_id(self.bot,guild_id)
         for group in self._configured_groups(guild_id):
             group_name, rows = self._group_data(guild_id, group["group_key"])
             if not rows:
                 continue
-            image = make_table_image(group_name, rows[:MAX_ROWS])
-            cache_file(guild_id, group["group_key"]).write_bytes(image.getvalue())
+            image = make_table_image(group_name, rows[:MAX_ROWS],brand_name)
+            cache_file(guild_id, group["group_key"],brand_name).write_bytes(image.getvalue())
 
     async def _sync_points_images(self, guild_id):
         """Re-draw and save the points-table images (only called when results change)."""
@@ -1696,7 +1715,7 @@ class PointsTable(commands.Cog):
             if stage is None:
                 old_files = list(CACHE_DIR.glob(f"points_{ctx.guild.id}_*.png"))
             else:
-                old_files = [cache_file(ctx.guild.id, g["group_key"])
+                old_files = [cache_file(ctx.guild.id, g["group_key"],__import__("cogs.brand",fromlist=["display_brand"]).display_brand(ctx.guild))
                              for g in self._configured_groups(ctx.guild.id, stage[0])]
             for old in old_files:
                 try:
@@ -1830,7 +1849,7 @@ class PointsTable(commands.Cog):
             groups_changed = Path(GROUP_DB).stat().st_mtime
             redrawn = False
             for group in configured:
-                path = cache_file(ctx.guild.id, group["group_key"])
+                path = cache_file(ctx.guild.id, group["group_key"],__import__("cogs.brand",fromlist=["display_brand"]).display_brand(ctx.guild))
                 if not redrawn and (not path.exists() or path.stat().st_mtime < groups_changed):
                     await self._sync_points_images(ctx.guild.id)
                     redrawn = True

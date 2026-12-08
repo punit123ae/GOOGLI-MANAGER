@@ -317,8 +317,8 @@ class SyncConfirmView(discord.ui.View):
         competition = str(competition_row[0]) if competition_row else "MAIN TOURNAMENT"
         text = (
             (f"✅ Recorded this match's fielding sync for **{competition}**. "
-             "Last Gate totals remain separate from main fielding totals.")
-            if ok and competition == "THE LAST GATE" else
+             "Competition totals remain separate from main fielding totals.")
+            if ok and competition != "MAIN TOURNAMENT" else
             (f"✅ Added this match's catches to the main fielding totals ({len(self.rows)} player(s))."
              if ok else "This match was already added earlier. Nothing changed.")
         )
@@ -443,7 +443,7 @@ class CatchTracker(commands.Cog):
                     "SELECT competition FROM batter_catch_channel_competition WHERE guild_id=? AND channel_id=?",
                     (int(guild_id), int(channel_id)),
                 ).fetchone()
-                if scope and str(scope[0]) == "THE LAST GATE":
+                if scope and str(scope[0]) != "MAIN TOURNAMENT":
                     return
             except sqlite3.Error:
                 pass
@@ -511,8 +511,10 @@ class CatchTracker(commands.Cog):
                     "SELECT competition FROM stats_imports WHERE source_message_id=? AND guild_id=?",
                     (int(match_id), int(guild_id)),
                 ).fetchone()
-                competition = str(competition_row[0]) if competition_row else "MAIN TOURNAMENT"
-                if competition != "THE LAST GATE":
+                if not competition_row:
+                    raise ValueError("Match is not an imported match in this server")
+                competition = str(competition_row[0])
+                if competition == "MAIN TOURNAMENT":
                     db.executemany(
                         """
                         INSERT INTO fielding_stats (guild_id, user_id, catches_caught, catches_dropped)

@@ -58,6 +58,16 @@ def display_brand(guild):
     return brand_of(getattr(guild, "id", None)) or getattr(guild, "name", None) or "Googli Manager"
 
 
+def legacy_artwork(name):
+    # This is a presentation choice only; never use a display name to infer data ownership.
+    return " ".join(str(name or "").casefold().split()) == "kashmir titans"
+
+
+def current_brand():
+    cur = _guild.get()
+    return (brand_of(cur[0]) or cur[1]) if cur else None
+
+
 def brand_for_id(bot, guild_id):
     return brand_of(guild_id) or display_brand(bot.get_guild(guild_id))
 
@@ -91,7 +101,7 @@ def apply(text):
         return text
     gname = (cur[1] or "").casefold()
     stripped = text.strip().casefold()
-    if gname and stripped and (stripped == gname or (len(stripped) >= 6 and gname.startswith(stripped))):
+    if gname and stripped and stripped == gname:
         return brand.upper() if text.strip().isupper() else brand
     if _BOT.search(text):
         return _BOT.sub(lambda m: brand.upper() if m.group(0).isupper() else brand, text)
@@ -158,7 +168,7 @@ class Brand(commands.Cog):
             return await ctx.send(f"Brand reset to **{display_brand(ctx.guild)}**.", allowed_mentions=discord.AllowedMentions.none())
         name = " ".join(text.split())[:40]
         set_brand(ctx.guild.id, name)
-        await ctx.send(f"Pictures from this server now say **{name}** instead of the bot name and server name (+auction, +lb, +stats and every other card). `+brandname reset` undoes it.",
+        await ctx.send(f"Brand for this server is now **{name}**. `+brandname reset` undoes it.",
                        allowed_mentions=discord.AllowedMentions.none())
 
 

@@ -425,11 +425,19 @@ def render_card(category: str, stat_label: str, top: dict | None, rows: list[dic
 
     # server icon in the top-left ring (the right corner stays clear)
     cx, cy, r = LOGO
+    from .brand import legacy_artwork
     if not _avatar(img, guild_icon, cx, cy, r):
-        # A missing guild icon must not use another server's logo.
-        d.ellipse((cx-r, cy-r, cx+r, cy+r), fill=(20, 37, 65), outline=CYAN, width=2)
-        initials = "".join(part[0] for part in (server_name or "League").split()[:2]).upper()
-        _put(d, initials, 36, cx, cy, ICE, r*2-12, "m")
+        badge = _badge() if legacy_artwork(server_name) else None
+        if badge is not None:
+            img.paste(badge, (cx-badge.width//2,cy-badge.height//2),badge)
+        else:
+            d.ellipse((cx-r, cy-r, cx+r, cy+r), fill=(20, 37, 65), outline=CYAN, width=2)
+            initials = "".join(part[0] for part in (server_name or "League").split()[:2]).upper()
+            _put(d, initials, 36, cx, cy, ICE, r*2-12, "m")
+    if not modern_background and not legacy_artwork(server_name):
+        # Replace only the baked heading, not the rest of the classic card.
+        d.rounded_rectangle((218,52,789,145),radius=10,fill=(5,20,39))
+        _put(d,(server_name or "LEADERBOARD").upper(),55,504,98,ICE,550,"m")
 
     if modern_background:      # the glow background has no baked-in text, so the labels are drawn here
         _put(d, (server_name or "LEADERBOARD").upper(), 52, 560, 112, ICE, 640, "m")

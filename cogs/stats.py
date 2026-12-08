@@ -263,7 +263,7 @@ def make_stats_image(member, rows, guild_icon=None, avatar=None):
     draw.line((55, 118, 1545, 118), fill=(39, 53, 70), width=2)
     draw.text(
         (58, 32),
-        member.guild.name.upper()[:35],
+        __import__("cogs.brand",fromlist=["display_brand"]).display_brand(member.guild).upper()[:40],
         font=load_font(25, True),
         fill=white,
     )
@@ -640,6 +640,19 @@ def _cached_design2_background():
         )
 
 
+def _design2_background_for(guild=None):
+    from .brand import display_brand, current_brand, legacy_artwork
+    image = _cached_design2_background().copy()
+    name = display_brand(guild) if guild is not None else current_brand()
+    if not legacy_artwork(name):
+        # The two logo squares are baked into the original 1672×941 background.
+        # Cover only those squares on the request-local copy.
+        d=ImageDraw.Draw(image)
+        for x in (480,1037):
+            d.rectangle((x-3,17,x+79,99),fill=(5,20,42))
+    return image
+
+
 def design2_impact_scores(rows, t=None):
     """Balanced 0-99 impact ratings based on per-innings output and efficiency.
 
@@ -693,7 +706,7 @@ def make_stats_image_design2(member, rows, avatar=None, guild_icon=None, fieldin
     """Render Design 2: batting left, player profile centre, bowling right."""
     width, height = 1600, 900
     # Cached pre-resized background avoids disk I/O and resampling per request.
-    image = _cached_design2_background().copy().convert("RGBA")
+    image = _design2_background_for(getattr(member,"guild",None)).convert("RGBA")
 
     # Semi-transparent panels add depth while keeping the blue background visible.
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
@@ -728,7 +741,7 @@ def make_stats_image_design2(member, rows, avatar=None, guild_icon=None, fieldin
     _, _, fantasy_points = fantasy_raw_points(rows, t)
     fantasy_points += float(fielding_points)
     guild = getattr(member, "guild", None)
-    guild_name = getattr(guild, "name", "DISCORD SERVER").upper()
+    guild_name = __import__("cogs.brand",fromlist=["display_brand"]).display_brand(guild).upper()
     team_name = get_player_team_name(member).upper()
 
     # Server name only; Design 2 intentionally has no server logo.
@@ -1761,11 +1774,11 @@ def make_stats_image_design3(
     stroke = (34, 49, 66)
     F = load_stats_display_font
 
-    image = _cached_design2_background().copy().convert("RGB")
+    image = _design2_background_for(getattr(member,"guild",None)).convert("RGB")
     if image.size != (width, height):
         image = image.resize((width, height), Image.Resampling.LANCZOS)
     draw = ImageDraw.Draw(image)
-    guild = getattr(getattr(member, "guild", None), "name", "GOOGLI MANAGER").upper()
+    guild = __import__("cogs.brand",fromlist=["display_brand"]).display_brand(getattr(member,"guild",None)).upper()
     username = getattr(member, "name", "PLAYER")
     team_name = get_player_team_name(member).upper() or "NO TEAM CONNECTED"
 
