@@ -122,6 +122,7 @@ class GoogIManagerBot(commands.Bot):
             "cogs.brand",
             "cogs.auction",
             "cogs.reservenumbering",
+            "cogs.batfds",
             "cogs.batcatches",
             "cogs.moderation",
             "cogs.compareteams",
@@ -264,6 +265,8 @@ def _cpu_note(ctx):
 
 @bot.event
 async def on_command_completion(ctx):
+    if getattr(ctx, "_skip_activity_log", False):
+        return
     _cpu_note(ctx)
     _log_command(
         "PREFIX", ctx.command.qualified_name, ctx.author, ctx.guild, "SUCCESS"
@@ -272,11 +275,27 @@ async def on_command_completion(ctx):
 
 @bot.event
 async def on_command_error(ctx, error):
-    # Log command errors too, including failed checks and invalid arguments.
+    if isinstance(error, commands.CommandNotFound):
+        return
     _log_command(
         "PREFIX", ctx.command.qualified_name if ctx.command else "unknown",
-        ctx.author, ctx.guild, f"ERROR: {type(error).__name__}: {error}"
+        ctx.author, ctx.guild, f"ERROR: {type(error).__name__}"
     )
+    if (ctx.command and ctx.command.has_error_handler()) or (ctx.cog and ctx.cog.has_error_handler()):
+        return
+    if isinstance(error, commands.CheckFailure):
+        return
+    if isinstance(error, commands.UserInputError):
+        message = "Invalid or missing command arguments. Check +help for usage."
+    elif isinstance(error, commands.CommandOnCooldown):
+        message = f"This command is on cooldown. Try again in {error.retry_after:.1f}s."
+    else:
+        message = "The command failed. Please report it to bot staff."
+        traceback.print_exception(type(error), error, error.__traceback__)
+    try:
+        await ctx.reply(message, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException:
+        pass
 
 
 @bot.event
@@ -293,15 +312,43 @@ async def on_interaction(interaction):
         )
 
 
+_presence_lock = asyncio.Lock()
+_presence_last = 0.0
+_presence_total = None
+_presence_task = None
+_presence_dirty = False
+
+async def _refresh_presence(force=False):
+    global _presence_last, _presence_total
+    async with _presence_lock:
+        total_users = sum(guild.member_count or len(guild.members) for guild in bot.guilds)
+        if not force and total_users == _presence_total:
+            return
+        await bot.change_presence(
+            activity=discord.Activity(type=discord.ActivityType.watching, name=f"Analysing stats of {total_users} users")
+        )
+        _presence_total = total_users
+        _presence_last = time.monotonic()
+        print(f"Presence updated: Analysing stats of {total_users} users", flush=True)
+
+async def _presence_later():
+    global _presence_task, _presence_dirty
+    try:
+        while _presence_dirty:
+            await asyncio.sleep(max(0, 30 - (time.monotonic() - _presence_last)))
+            _presence_dirty = False
+            await _refresh_presence()
+    except discord.HTTPException as exc:
+        print(f"Presence refresh failed: {type(exc).__name__}", flush=True)
+    finally:
+        _presence_task = None
+
 @bot.event
 async def update_member_count_presence():
-    # Sum member counts across all servers the bot is in.
-    # This is a server-member total, so a person in multiple servers is counted once per server.
-    total_users = sum(guild.member_count or len(guild.members) for guild in bot.guilds)
-    await bot.change_presence(
-        activity=discord.Activity(type=discord.ActivityType.watching, name=f"Analysing stats of {total_users} users")
-    )
-    print(f"Presence updated: Analysing stats of {total_users} users", flush=True)
+    global _presence_task, _presence_dirty
+    _presence_dirty = True
+    if _presence_task is None or _presence_task.done():
+        _presence_task = asyncio.create_task(_presence_later())
 
 
 @bot.event
@@ -327,7 +374,10 @@ async def on_guild_remove(guild):
 @bot.event
 async def on_ready():
     print(f"Logged in as {bot.user} (ID: {bot.user.id})")
-    await update_member_count_presence()
+    try:
+        await _refresh_presence(force=True)
+    except discord.HTTPException as exc:
+        print(f"Presence refresh failed: {type(exc).__name__}", flush=True)
     if not getattr(bot, "_gc_tuned", False):
         # Everything loaded so far lives for the whole run: park it so garbage collections skip it
         # (less CPU), and collect the young generation less often.

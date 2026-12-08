@@ -111,6 +111,11 @@ class TestTeamInfoView(discord.ui.View):
 
 
 
+async def _render_shared(fn, *args, **kwargs):
+    from .h2h import render_png
+    return await render_png(fn, *args, **kwargs)
+
+
 class TeamInfoMixedView(discord.ui.View):
     """Original roster embed followed by the image-based profile pages (drawn on demand)."""
     def __init__(self, ctx, roster_embed, renderer):
@@ -1288,7 +1293,7 @@ class TeamCommandsB:
                 "guild": guild, "author": ctx.author
             })()
             data = await self._team_profile_data(profile_ctx, team, ordered_ids)
-            images = await asyncio.to_thread(render_team_pages, data)
+            images = await _render_shared(render_team_pages, data)
             view = TestTeamInfoView(ctx, images)
             view.message = await loading.edit(
                 content=None, attachments=[discord.File(io.BytesIO(images[0]), filename="teaminfo.png")], view=view
@@ -1400,7 +1405,7 @@ class TeamCommandsB:
             else:
                 started = time.perf_counter()
                 data = await self._team_profile_data(ctx, team, ordered_ids)
-                renderer = await asyncio.to_thread(TeamPageRenderer, data)
+                renderer = await _render_shared(TeamPageRenderer, data)
                 print(f"[teaminfo] data ready in {time.perf_counter()-started:.1f}s (pages draw on demand)", flush=True)
                 if len(_TEAMINFO_CACHE) >= 2:
                     _TEAMINFO_CACHE.pop(next(iter(_TEAMINFO_CACHE)))

@@ -33,7 +33,7 @@ class MemoryTrim(commands.Cog):
         before = _rss_mb()
         if before is not None and before < 120:      # small already: a full collection would only cost CPU
             return
-        trim_memory()
+        await asyncio.to_thread(trim_memory)
         after = _rss_mb()
         if before is not None and after is not None and before - after >= 10:
             print(f"[memory] {before:.0f} MB -> {after:.0f} MB after trim", flush=True)

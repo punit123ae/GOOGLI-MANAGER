@@ -318,12 +318,14 @@ class Utility(commands.Cog):
     @commands.Cog.listener()
     async def on_command_completion(self, ctx):
         """Record prefix-command activity for the owner audit log."""
+        if getattr(ctx, "_skip_activity_log", False):
+            return
         try:
             self.db.execute(
                 "INSERT INTO admin_activity_log(guild_id, channel_id, user_id, command_name, command_text, succeeded) VALUES(?,?,?,?,?,1)",
                 (ctx.guild.id if ctx.guild else None, ctx.channel.id if ctx.channel else None,
                  ctx.author.id, str(ctx.command.qualified_name if ctx.command else "unknown"),
-                 str(ctx.message.content or "")[:500]),
+                 ""),
             )
             self.db.commit()
         except sqlite3.Error:
@@ -339,7 +341,7 @@ class Utility(commands.Cog):
                 "INSERT INTO admin_activity_log(guild_id, channel_id, user_id, command_name, command_text, succeeded) VALUES(?,?,?,?,?,0)",
                 (ctx.guild.id if ctx.guild else None, ctx.channel.id if ctx.channel else None,
                  ctx.author.id, str(ctx.command.qualified_name if ctx.command else "unknown"),
-                 str(ctx.message.content or "")[:500]),
+                 ""),
             )
             self.db.commit()
         except sqlite3.Error:
@@ -425,8 +427,7 @@ class Utility(commands.Cog):
         lines = []
         for row in rows:
             status = "OK" if row[5] else "ERROR"
-            command_text = discord.utils.escape_markdown((row[4] or "")[:100]).replace("`", "ˋ")
-            lines.append(f"`{row[0]}` **{status}** user `{row[2]}` · `+{row[3]}` · `{command_text}`")
+            lines.append(f"`{row[0]}` **{status}** user `{row[2]}` · `+{row[3]}`")
         await ctx.reply("**Recent bot activity**\n" + "\n".join(lines), mention_author=False,
                         allowed_mentions=discord.AllowedMentions.none())
 

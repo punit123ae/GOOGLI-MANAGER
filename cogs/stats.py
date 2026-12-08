@@ -2192,7 +2192,8 @@ class StatsView(discord.ui.View):
             if self.graph_image is None:
                 await interaction.response.defer()
                 try:
-                    graph_buffer = await asyncio.to_thread(
+                    from .h2h import render_png
+                    graph_buffer = await render_png(
                         make_form_graph_image, self.graph_member,
                         self.graph_rows, avatar=self.graph_avatar,
                     )
@@ -3479,7 +3480,8 @@ class Stats(commands.Cog):
                     # Keep graph data ready, but defer its expensive Pillow rendering
                     # until the user actually selects Form Graph.
                     graph_rows = self.get_form_graph_rows(ctx.guild.id, member, rows, competition)
-                    image = await asyncio.to_thread(
+                    from .h2h import render_png
+                    image = await render_png(
                         make_stats_image_experience, member, rows, design,
                         avatar=avatar, fielding_points=fielding_points,
                         catches_caught=catches_caught,
@@ -3487,7 +3489,8 @@ class Stats(commands.Cog):
                         recent_matches=recent_match_cards, ranks=ranks,
                     )
                 else:
-                    image = await asyncio.to_thread(
+                    from .h2h import render_png
+                    image = await render_png(
                         make_stats_image_experience, member, rows, design,
                         avatar=avatar, fielding_points=fielding_points,
                         catches_caught=catches_caught,
@@ -3508,7 +3511,8 @@ class Stats(commands.Cog):
                         "runs_conceded": recent_row["runs_conceded"],
                         "balls_bowled": recent_row["balls_bowled"],
                     })
-                image = await asyncio.to_thread(
+                from .h2h import render_png
+                image = await render_png(
                     make_stats_image_design3,
                     member,
                     rows,
@@ -3518,7 +3522,8 @@ class Stats(commands.Cog):
                 )
             elif design == 2:
                 # Pillow rendering is CPU-bound; keep it off Discord's event loop.
-                image = await asyncio.to_thread(
+                from .h2h import render_png
+                image = await render_png(
                     make_stats_image_design2,
                     member,
                     rows,
@@ -3532,7 +3537,8 @@ class Stats(commands.Cog):
                 )
             else:
                 # Design 1 continues to use the original renderer.
-                image = await asyncio.to_thread(
+                from .h2h import render_png
+                image = await render_png(
                     make_stats_image,
                     member,
                     rows,

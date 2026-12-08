@@ -57,24 +57,38 @@ def trim_memory():
         pass
 
 
-async def render_png(func, *args):
+async def render_png(func, *args, **kwargs):
     """Run a Pillow renderer in a worker thread, one at a time."""
     global _RENDER_LOCK
     if _RENDER_LOCK is None:
         _RENDER_LOCK = asyncio.Semaphore(1)
     async with _RENDER_LOCK:
+        work = asyncio.create_task(asyncio.to_thread(func, *args, **kwargs))
         try:
-            return await asyncio.to_thread(func, *args)
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            try:
+                await work
+            except Exception:
+                pass
+            raise
         finally:
-            trim_memory()
+            await asyncio.to_thread(trim_memory)
 
 
 def on_cooldown(user_id):
     """Seconds left before this user may draw another image (0 when free); starts the timer if free."""
-    wait = COOLDOWN_SECONDS - (time.monotonic() - _last_use.get(user_id, -1e9))
+    now = time.monotonic()
+    wait = COOLDOWN_SECONDS - (now - _last_use.get(user_id, -1e9))
     if wait > 0:
         return wait
-    _last_use[user_id] = time.monotonic()
+    if len(_last_use) >= 2048:
+        for uid, used_at in list(_last_use.items()):
+            if now - used_at >= COOLDOWN_SECONDS:
+                _last_use.pop(uid, None)
+        if len(_last_use) >= 2048:
+            return COOLDOWN_SECONDS
+    _last_use[user_id] = now
     return 0
 
 
