@@ -21,6 +21,7 @@ import types
 from itertools import combinations
 
 import discord
+from .brand import display_brand
 from discord.ext import commands
 
 from . import qualify_engine as engine
@@ -573,7 +574,7 @@ class Qualify(commands.Cog):
                 "status": status(stats["through"], stats["outright"], stats["tied"]),
             })
         mine = next(x for x in table if x["name"] == team["name"])
-        data = {"guild": guild.name, "group": f"Group {group_name}" if group_name else "Group", "spots": spots,
+        data = {"guild": display_brand(guild), "group": f"Group {group_name}" if group_name else "Group", "spots": spots,
                 "table": table, "highlight": team["name"], "team": None, "bonus": None, "names": names, "left_total": len(fixtures),
                 "pair": analysis["pair"], "all_scenes": analysis["all_scenes"]}
         if want_team:

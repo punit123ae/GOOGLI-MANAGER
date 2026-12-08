@@ -20,6 +20,7 @@ import sqlite3
 import time
 
 import discord
+from .brand import display_brand
 from discord.ext import commands
 
 from . import fastblur  # noqa: F401  (makes large blurs cheaper for every card)
@@ -799,7 +800,7 @@ class PlayerH2H(commands.Cog):
             "b": {"name": b.name, "avatar": b_avatar, "team": b_team, "color": b_color,
                   "mini": [("MATCHES", str(len(rb))), ("FANTASY", f"{fantasy[1]:.0f}")]},
             "groups": groups, "matches": matches, "match_total": len(matches),
-            "a_more": a_more, "b_more": b_more, "guild": guild.name,
+            "a_more": a_more, "b_more": b_more, "guild": display_brand(guild),
         }
         return data
 
@@ -871,7 +872,7 @@ class PlayerH2H(commands.Cog):
             "b": {"name": "All players", "avatar": None, "team": "LEAGUE AVERAGE", "color": overall,
                   "mini": [("PLAYERS", str(len(others))), ("FANTASY", f"{totals[1]:.0f}")]},
             "groups": groups, "matches": [], "match_total": 0, "a_more": 0, "b_more": 0,
-            "guild": guild.name, "caption": "Vs all players",
+            "guild": display_brand(guild), "caption": "Vs all players",
         }
         return (await render_png(render_h2h_pages, data, True))[0]
 

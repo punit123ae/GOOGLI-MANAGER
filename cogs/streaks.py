@@ -10,6 +10,7 @@ import sys
 import types
 
 import discord
+from .brand import display_brand
 from discord.ext import commands
 
 from .awards import _glow_text, _halo, _icon, _tile_glass
@@ -211,7 +212,7 @@ class Streaks(commands.Cog):
                         "team": str(membership["name"]) if membership else None}
 
         players = await asyncio.gather(*(person(n, uid) for n, uid in runs))
-        return {"guild": guild.name, "teams": teams, "players": list(players)}
+        return {"guild": display_brand(guild), "teams": teams, "players": list(players)}
 
     @commands.command(name="streaks", aliases=["streak", "runs"])
     @commands.guild_only()

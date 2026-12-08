@@ -14,6 +14,7 @@ import re
 import types
 
 import discord
+from .brand import display_brand
 from discord.ext import commands
 
 from .compareteams import predict
@@ -54,7 +55,7 @@ class MatchPreview(commands.Cog):
         data = {
             "a": {k: a[k] for k in ("name", "logo", "color", "standing", "roster")},
             "b": {k: b[k] for k in ("name", "logo", "color", "standing", "roster")},
-            "prediction": prediction, "guild": guild.name,
+            "prediction": prediction, "guild": display_brand(guild),
         }
         return await render_png(render_match_preview, data)
 

@@ -7,6 +7,7 @@ import io
 import re
 
 import discord
+from .brand import display_brand
 from discord.ext import commands
 
 from . import xi_engine
@@ -124,7 +125,7 @@ class Insights(commands.Cog):
             rated = self.rated_all(ctx.guild.id)
             a = await self.person(ctx.guild, ids[0], rated)
             b = await self.person(ctx.guild, ids[1], rated)
-            png = await render_png(render_compare_players, {"a": a, "b": b, "guild": ctx.guild.name})
+            png = await render_png(render_compare_players, {"a": a, "b": b, "guild": display_brand(ctx.guild)})
             await self._send(ctx, loading, png, "compare_players.png")
         except Exception as exc:
             print(f"[compareplayers] failed: {type(exc).__name__}: {exc}", flush=True)
@@ -189,7 +190,7 @@ class Insights(commands.Cog):
                 opp = next((n for n in per.values() if n and n != mine), None)
                 shown.append({"team": mine or who["team"], "opp": opp, "bat": bat, "bowl": bowl, "field": fld,
                               "fantasy": float(fantasy_raw_points([r])[2]) + caught * 5 - dropped * 10})
-            png = await render_png(render_form, {"who": who, "matches": shown, "guild": ctx.guild.name})
+            png = await render_png(render_form, {"who": who, "matches": shown, "guild": display_brand(ctx.guild)})
             await self._send(ctx, loading, png, "form.png")
         except Exception as exc:
             print(f"[form] failed: {type(exc).__name__}: {exc}", flush=True)
@@ -221,7 +222,7 @@ class Insights(commands.Cog):
                 if not who["p"]["matches"] and not who["p"]["catches"] and not who["p"]["drops"]:
                     await loading.edit(content=f"**{who['name']}** has no recorded tournament stats yet.")
                     return
-                png = await render_png(render_scout_player, {"who": who, "guild": ctx.guild.name})
+                png = await render_png(render_scout_player, {"who": who, "guild": display_brand(ctx.guild)})
                 await self._send(ctx, loading, png, "scout_player.png")
                 return
 
@@ -246,7 +247,7 @@ class Insights(commands.Cog):
                 return
             page_size = 12
             page_count = (len(players) + page_size - 1) // page_size
-            data = {"players": players, "guild": ctx.guild.name, "page_size": page_size}
+            data = {"players": players, "guild": display_brand(ctx.guild), "page_size": page_size}
             first = await render_png(render_scout_list, data, 0)
             if page_count == 1:
                 await self._send(ctx, loading, first, "scout_players.png")

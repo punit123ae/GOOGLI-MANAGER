@@ -20,6 +20,7 @@ import math
 from statistics import mean, median, pstdev
 
 import discord
+from .brand import display_brand
 from discord.ext import commands
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
@@ -360,7 +361,7 @@ class Awards(commands.Cog):
                     }
                 tiles.append({"title": title, "subtitle": subtitle, "color": color, "icon": icon, "winner": winner})
             pages.append(tiles)
-        return {"guild": guild.name, "pages": pages}
+        return {"guild": display_brand(guild), "pages": pages}
 
     @commands.command(name="awards", aliases=["topof"])
     @commands.guild_only()

@@ -24,6 +24,7 @@ import math
 from statistics import quantiles
 
 import discord
+from .brand import display_brand
 from discord.ext import commands
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
@@ -509,7 +510,7 @@ class Similar(commands.Cog):
                 }
 
             a, b = person(member.id, my_team, my_color), person(best_uid, best_team, best_color)
-            data = {"a": a, "b": b, "pct": best_pct, "guild": guild.name, "pool": len(model["eligible"]),
+            data = {"a": a, "b": b, "pct": best_pct, "guild": display_brand(guild), "pool": len(model["eligible"]),
                     "shared": [t for t in a["traits"] if t in b["traits"]]}
             for key, entry in (("teammate", teammate), ("rival", rival)):
                 if entry:

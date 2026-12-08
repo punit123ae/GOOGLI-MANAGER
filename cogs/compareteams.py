@@ -22,6 +22,7 @@ import time
 from datetime import datetime
 
 import discord
+from .brand import display_brand
 from discord.ext import commands
 
 from .h2h import (
@@ -766,7 +767,7 @@ class CompareTeams(commands.Cog):
                 "a": {k: a[k] for k in ("name", "logo", "color", "standing", "roster")},
                 "b": {k: b[k] for k in ("name", "logo", "color", "standing", "roster")},
                 "groups": self._groups(a, b, avg_b=True),
-                "leaders": [], "meetings": [], "guild": ctx.guild.name, "caption": "Vs all teams",
+                "leaders": [], "meetings": [], "guild": display_brand(ctx.guild), "caption": "Vs all teams",
             }
             png = (await render_png(render_compare_pages, data, True))[0]
             await loading.edit(content=None, attachments=[discord.File(io.BytesIO(png), filename="ctall.png")])
@@ -839,7 +840,7 @@ class CompareTeams(commands.Cog):
                 "leaders": self._leaders(ctx.guild, a, b),
                 "meetings": meetings[:4],
                 "win_prob": prediction,
-                "guild": ctx.guild.name,
+                "guild": display_brand(ctx.guild),
             }
             png = await render_png(render_compare_page, data, 0)
             view = ImagePager(ctx, png, 2, lambda index: render_compare_page(data, index),
