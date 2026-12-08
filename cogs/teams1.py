@@ -83,6 +83,7 @@ class TeamListView(discord.ui.View):
     def __init__(self, cog, guild_id, page=0):
         super().__init__(timeout=300)
         self.cog, self.guild_id, self.page = cog, guild_id, page
+        self._page_lock = asyncio.Lock()
         self._sync_buttons()
 
     def _sync_buttons(self):
@@ -93,22 +94,24 @@ class TeamListView(discord.ui.View):
         self.add_item(prev)
         self.add_item(nxt)
 
-    async def _show(self, interaction, page):
-        total = self.cog.db.execute(
-            "SELECT COUNT(*) FROM registered_teams WHERE guild_id=? AND status='approved'",
-            (self.guild_id,)
-        ).fetchone()[0]
-        self.page = max(0, min(page, max(0, (total - 1) // 10)))
-        self._sync_buttons()
-        await interaction.response.edit_message(
-            embed=self.cog.make_teamlist_embed(self.guild_id, self.page), view=self
-        )
+    async def _show(self, interaction, page, *, relative=False):
+        await interaction.response.defer()
+        async with self._page_lock:
+            total = self.cog.db.execute(
+                "SELECT COUNT(*) FROM registered_teams WHERE guild_id=? AND status='approved'",
+                (self.guild_id,)
+            ).fetchone()[0]
+            self.page = max(0, min(self.page + page if relative else page, max(0, (total - 1) // 10)))
+            self._sync_buttons()
+            await interaction.edit_original_response(
+                embed=self.cog.make_teamlist_embed(self.guild_id, self.page), view=self
+            )
 
     async def previous_page(self, interaction):
-        await self._show(interaction, self.page - 1)
+        await self._show(interaction, -1, relative=True)
 
     async def next_page(self, interaction):
-        await self._show(interaction, self.page + 1)
+        await self._show(interaction, 1, relative=True)
 
 class JoinRequestView(discord.ui.View):
     def __init__(self, cog, request_id):
@@ -335,7 +338,10 @@ class TeamCore:
             "SELECT id, name_key FROM registered_teams WHERE status='rejected'"
         ).fetchall()
         for rejected_row in rejected_rows:
-            archived_key = f"__rejected__{int(rejected_row['id'])}__{rejected_row['name_key']}"
+            archive_prefix = f"__rejected__{int(rejected_row['id'])}__"
+            if rejected_row["name_key"].startswith(archive_prefix):
+                continue
+            archived_key = archive_prefix + rejected_row["name_key"]
             self.db.execute(
                 "UPDATE registered_teams SET name_key=? WHERE id=?",
                 (archived_key, int(rejected_row['id'])),

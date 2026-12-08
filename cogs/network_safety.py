@@ -24,6 +24,8 @@ def _public_ip(address: str) -> bool:
 
 def validate_url(url: str) -> str:
     try:
+        if not isinstance(url, str) or any(ord(ch) <= 32 or ch == "\\" for ch in url):
+            raise ValueError('Invalid URL characters')
         p = urlsplit(url)
         port = p.port
         if p.scheme not in ('http', 'https') or not p.hostname or p.username is not None or p.password is not None:
@@ -33,7 +35,8 @@ def validate_url(url: str) -> str:
         try:
             ipaddress.ip_address(p.hostname)
         except ValueError:
-            if '.' not in p.hostname.rstrip('.'):
+            hostname = p.hostname.rstrip('.')
+            if '.' not in hostname or all(c.isdigit() or c == '.' for c in hostname):
                 raise ValueError('Expected a public host')
         else:
             if not _public_ip(p.hostname):

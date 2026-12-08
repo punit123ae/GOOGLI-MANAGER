@@ -726,11 +726,17 @@ class BallTrack(commands.Cog):
         """(analyse() result, match_info) of one match; the result is cached until the match gets new messages."""
         emoji_revision = tuple(tuple(r) for r in self.bot.db.execute(
             "SELECT emoji_id,kind,value,label FROM ball_emoji ORDER BY emoji_id"))
-        key = (channel_id, match["message_id"], match["versions"], emoji_revision)
+        # The status-version count alone misses new AFK/other non-status embeds
+        # and a changed match boundary when the next match is captured.
+        revision = self.bot.db.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id),0) FROM ball_raw WHERE channel_id=? AND ts>=? AND ts<?",
+            (channel_id, match["start"], match["end"]),
+        ).fetchone()
+        key = (channel_id, match["message_id"], match["start"], match["end"], tuple(revision), emoji_revision)
         result = self._results.get(key)
         if result is None:
             result = ballparse.analyse(self._versions(channel_id, match), resolver=self._resolver(guild), fixed=self._fixed())
-            if len(self._results) > 40:
+            if len(self._results) >= 40:
                 self._results.clear()
             self._results[key] = result
         rows = self._info_rows(channel_id, match)

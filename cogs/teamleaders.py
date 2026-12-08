@@ -49,6 +49,8 @@ ID_RE = re.compile(r"<@!?(\d+)>|@?(\d{15,22})")
 class TeamLeaders(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        from weakref import WeakValueDictionary
+        self._ping_locks = WeakValueDictionary()
 
     # ------------------------------------------------------------------ helpers
     async def _core(self, ctx):
@@ -237,8 +239,7 @@ class TeamLeaders(commands.Cog):
             return
 
         import asyncio
-        locks = self.__dict__.setdefault("_ping_locks", {})
-        lock = locks.setdefault(team["id"], asyncio.Lock())
+        lock = self._ping_locks.setdefault((ctx.guild.id, team["id"]), asyncio.Lock())
         async with lock:
             cooldown_row = core.db.execute("SELECT cooldown_seconds FROM team_ping_settings WHERE guild_id=?",
                                            (ctx.guild.id,)).fetchone()

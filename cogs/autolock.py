@@ -1,5 +1,6 @@
 import re
 import asyncio
+from weakref import WeakValueDictionary
 
 import discord
 from discord.ext import commands
@@ -16,6 +17,7 @@ class AutoLock(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.db = bot.db
+        self._channel_locks = WeakValueDictionary()
         self.db.execute("""
             CREATE TABLE IF NOT EXISTS autolock_channels (
                 guild_id INTEGER NOT NULL,
@@ -75,11 +77,18 @@ class AutoLock(commands.Cog):
         seconds = int(match.group(1)) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[match.group(2)]
         return seconds if seconds <= 7 * 86400 else None
 
+    def _channel_lock(self, guild_id, channel_id):
+        return self._channel_locks.setdefault((guild_id, channel_id), asyncio.Lock())
+
     async def _lock_after_delay(self, guild_id, channel_id, delay_seconds):
         """Lock after the configured delay; every raw-stats post can trigger this."""
         if delay_seconds:
             await asyncio.sleep(delay_seconds)
 
+        async with self._channel_lock(guild_id, channel_id):
+            await self._apply_lock(guild_id, channel_id)
+
+    async def _apply_lock(self, guild_id, channel_id):
         # Recheck the setting so a pending task cannot lock a channel after
         # auto-lock has been disabled during the delay.
         row = self.db.execute(
@@ -143,12 +152,13 @@ class AutoLock(commands.Cog):
         channel = channel or ctx.channel
         if not isinstance(channel, discord.TextChannel):
             return await ctx.reply("Please select a text channel.", mention_author=False)
-        self.db.execute("""
-            INSERT INTO autolock_channels (guild_id, channel_id, enabled, original_send_messages, locked_by_autolock)
-            VALUES (?, ?, 1, NULL, 0)
-            ON CONFLICT(guild_id, channel_id) DO UPDATE SET enabled=1
-        """, (ctx.guild.id, channel.id))
-        self.db.commit()
+        async with self._channel_lock(ctx.guild.id, channel.id):
+            self.db.execute("""
+                INSERT INTO autolock_channels (guild_id, channel_id, enabled, original_send_messages, locked_by_autolock)
+                VALUES (?, ?, 1, NULL, 0)
+                ON CONFLICT(guild_id, channel_id) DO UPDATE SET enabled=1
+            """, (ctx.guild.id, channel.id))
+            self.db.commit()
         await ctx.reply(
             f"🔒 Auto-lock enabled for {channel.mention}. It will lock when HandCricket posts `{RAW_STATS_MARKER}`.",
             mention_author=False,
@@ -206,33 +216,34 @@ class AutoLock(commands.Cog):
         channel = channel or ctx.channel
         if not isinstance(channel, discord.TextChannel):
             return await ctx.reply("Please select a text channel.", mention_author=False)
-        row = self.db.execute(
-            "SELECT * FROM autolock_channels WHERE guild_id=? AND channel_id=?",
-            (ctx.guild.id, channel.id),
-        ).fetchone()
-        if row is None or not row["enabled"]:
-            return await ctx.reply(f"Auto-lock is already disabled for {channel.mention}.", mention_author=False,
-                                    allowed_mentions=discord.AllowedMentions.none())
-        try:
-            if row["locked_by_autolock"]:
-                original = row["original_send_messages"]
-                await self._set_channel_permission(
-                    channel,
-                    None if original is None else bool(original),
-                    "Stopping auto-lock and restoring its channel lock",
-                )
-        except discord.Forbidden:
-            return await ctx.reply("I couldn't restore the channel permissions. Check my Manage Channels permission.", mention_author=False)
-        except discord.HTTPException as exc:
-            return await ctx.reply(f"Couldn't restore the channel permissions: {exc}", mention_author=False)
-        self.db.execute("""
-            UPDATE autolock_channels
-            SET enabled=0, original_send_messages=NULL, locked_by_autolock=0
-            WHERE guild_id=? AND channel_id=?
-        """, (ctx.guild.id, channel.id))
-        self.db.commit()
-        await ctx.reply(f"⏹️ Auto-lock disabled for {channel.mention}.", mention_author=False,
-                        allowed_mentions=discord.AllowedMentions.none())
+        async with self._channel_lock(ctx.guild.id, channel.id):
+            row = self.db.execute(
+                "SELECT * FROM autolock_channels WHERE guild_id=? AND channel_id=?",
+                (ctx.guild.id, channel.id),
+            ).fetchone()
+            if row is None or not row["enabled"]:
+                return await ctx.reply(f"Auto-lock is already disabled for {channel.mention}.", mention_author=False,
+                                        allowed_mentions=discord.AllowedMentions.none())
+            try:
+                if row["locked_by_autolock"]:
+                    original = row["original_send_messages"]
+                    await self._set_channel_permission(
+                        channel,
+                        None if original is None else bool(original),
+                        "Stopping auto-lock and restoring its channel lock",
+                    )
+            except discord.Forbidden:
+                return await ctx.reply("I couldn't restore the channel permissions. Check my Manage Channels permission.", mention_author=False)
+            except discord.HTTPException as exc:
+                return await ctx.reply(f"Couldn't restore the channel permissions: {exc}", mention_author=False)
+            self.db.execute("""
+                UPDATE autolock_channels
+                SET enabled=0, original_send_messages=NULL, locked_by_autolock=0
+                WHERE guild_id=? AND channel_id=?
+            """, (ctx.guild.id, channel.id))
+            self.db.commit()
+            await ctx.reply(f"⏹️ Auto-lock disabled for {channel.mention}.", mention_author=False,
+                            allowed_mentions=discord.AllowedMentions.none())
 
     @commands.command(name="statusautolock", aliases=["statusautlock"])
     async def statusautolock(self, ctx, target: str = "channel"):
