@@ -24,7 +24,7 @@ DB = Path(__file__).resolve().parent.parent / "auction.db"
 GOLD, GREEN, RED, BLUE = 0xFFCE5A, 0x3EE0AC, 0xFF6470, 0x64B9FF
 # Seconds the bot still waits after the clock hits zero before it settles a player. A bid typed in the last moments
 # needs a moment to travel to the bot, so it must still be able to extend the clock.
-CLOSE_GRACE = 1.0
+CLOSE_GRACE = 0.0  # configured timer is the actual bidding window
 BID_ANNOUNCE_WINDOW = 0.1  # only the latest accepted bid in a 100ms burst is announced
 BOARD_UPDATE_WINDOW = 2.5
 
@@ -41,7 +41,7 @@ HELP = (
     "`+auction team color <team> #hex` • `+auction team logo <team>` (attach image) • `+auction photo <player>` (attach image)\n\n"
     "**Queue**: `+queue` / `+q` 10 per page with buttons • `+add` • `+remove <player>` • `+first <player>` • `+shuffle` • `+now` player on the block\n"
     "**Unsold** players are stored, never auctioned again by themselves: `+startunsolds` brings them back and starts. **Trades**: captains use `+trade @captain` and pick players with menus; `+trades` history, `+settradelogs`, `+setmaxtrades`\n\n"
-    "**Run**: `+auction start` starts a session in your saved server auction. The server auction stays available after a session ends. Normal bids have new messages with their own closing times; rapid simultaneous bids share the latest announcement. Invalid text bids are ignored. Going Once and Going Twice are separate warnings. Player results are new messages and live log boards update automatically. Use `+auction sessions` to view sessions.\n"
+    "**Run**: `+auction start` starts a session in your saved server auction. The server auction stays available after a session ends. Normal bids have new messages with live seconds remaining; rapid simultaneous bids share the latest announcement. Invalid text bids are ignored. Going Once and Going Twice are separate warnings. Player results are new messages and live log boards update automatically. Use `+auction sessions` to view sessions.\n"
     "`pause` `resume` `skip` `sold [team]` `unsold` `unsell <player>` `next <player>` `undo` `undobid` `tradetoggle on|off` `reauction` `end`\n\n"
     "**Bid** (captains): the buttons, `+b` (next step) / `+b 300` / `+b 2.5m`, or just type `300` in the channel.\n\n"
     "**Look**: `status` `teams` `squad [team]` `purse [team]` `players [status]` `history [player]` `top` `export`"
@@ -320,6 +320,7 @@ class Auction(commands.Cog):
         self.warned, self.board_sig = {}, {}
         self.bid_announce_tasks, self.bid_announce_state = {}, {}
         self.active_bid_messages = {}
+        self.bid_clock_tasks = {}
         self.board_dirty = set()
         self.channel_cache = {}
         self.posting = set()
@@ -330,7 +331,7 @@ class Auction(commands.Cog):
         self.bot.loop.create_task(self._restore())
 
     def cog_unload(self):
-        for t in list(self.loops.values()) + list(self.board_task.values()) + list(self.bid_announce_tasks.values()):
+        for t in list(self.loops.values()) + list(self.board_task.values()) + list(self.bid_announce_tasks.values()) + list(self.bid_clock_tasks.values()):
             t.cancel()
         self.db.close()
 
@@ -546,9 +547,20 @@ class Auction(commands.Cog):
         return e
 
     # ================================================================================================ the live lot message
+    def close_deadline(self, a):
+        return (a["deadline"] or 0) + CLOSE_GRACE
+
     def close_stamp(self, a):
-        """The exact whole-second settlement target used by Discord and the loop."""
-        return math.ceil((a["deadline"] or 0) + CLOSE_GRACE)
+        return math.ceil(self.close_deadline(a))
+
+    def seconds_left(self, a):
+        return max(0, math.ceil(self.close_deadline(a) - time.time()))
+
+    def bid_clock_text(self, a, seconds=None):
+        seconds = self.seconds_left(a) if seconds is None else seconds
+        if not seconds:
+            return "0 seconds — closing"
+        return f"In {seconds} {'second' if seconds == 1 else 'seconds'}\n<t:{self.close_stamp(a)}:T>"
 
     def bid_key(self, a):
         if not a or a["status"] != "live" or not a["current_player"]:
@@ -843,7 +855,7 @@ class Auction(commands.Cog):
             latest = self.eng.get(aid)
             if self.bid_key(latest) != key:
                 return 0.2
-            left = self.close_stamp(latest) - time.time()
+            left = self.close_deadline(latest) - time.time()
             if left <= 0:
                 return None
             if left > threshold:
@@ -903,8 +915,41 @@ class Auction(commands.Cog):
         if task and task is not asyncio.current_task():
             await task
 
+    async def tick_bid_clock(self, aid, key, msg, embed, snapshot, shown):
+        """One live clock per auction; skipped ticks are never queued."""
+        try:
+            while self.bid_key(self.eng.get(aid)) == key:
+                seconds = self.seconds_left(snapshot)
+                if seconds == 0:
+                    return
+                if seconds != shown:
+                    updated = embed.copy()
+                    for i, field in enumerate(updated.fields):
+                        if field.name == "Closes":
+                            updated.set_field_at(i, name="Closes", value=self.bid_clock_text(snapshot, seconds),
+                                                 inline=field.inline)
+                            break
+                    if self.bid_key(self.eng.get(aid)) != key:
+                        return
+                    try:
+                        await msg.edit(embed=updated)
+                    except discord.HTTPException:
+                        log.warning("auction %s: live clock edit failed; closing timestamp remains available", aid)
+                        return
+                    shown = seconds
+                await asyncio.sleep(1.0)
+        finally:
+            if self.bid_clock_tasks.get(aid) is asyncio.current_task():
+                self.bid_clock_tasks.pop(aid, None)
+
     async def retire_bid(self, aid, status):
-        """Retire only the last bid's timer; never edit a sold/unsold result."""
+        task = self.bid_clock_tasks.pop(aid, None)
+        if task and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         record = self.active_bid_messages.pop(aid, None)
         if not record:
             return
@@ -924,9 +969,11 @@ class Auction(commands.Cog):
         e = discord.Embed(color=GREEN, title=f"💰 {t['name']} bids {self.money(a, a['current_bid'])}",
                           description=f"**{p['name']}**" + (f" • outbid **{prev['name']}**" if prev else " • opening bid"))
         e.add_field(name="Next bid", value=self.money(a, snapshot["next_bid"]))
-        live = self.bid_key(self.eng.get(aid)) == self.bid_key(a)
+        key = self.bid_key(a)
+        live = key is not None and self.bid_key(self.eng.get(aid)) == key
+        shown = self.seconds_left(a)
         if live and a["deadline"]:
-            e.add_field(name="Closes", value=f"<t:{self.close_stamp(a)}:R> (unless outbid)")
+            e.add_field(name="Closes", value=self.bid_clock_text(a, shown))
         else:
             e.add_field(name="Bid window", value="Superseded or closed")
         msg = await self.say(a, embed=e)
@@ -935,6 +982,9 @@ class Auction(commands.Cog):
         await self.retire_bid(aid, "Superseded by a newer bid")
         if msg and live:
             self.active_bid_messages[aid] = (msg, e)
+            if self.bid_key(self.eng.get(aid)) == key and self.seconds_left(a) > 0:
+                self.bid_clock_tasks[aid] = self.bot.loop.create_task(
+                    self.tick_bid_clock(aid, key, msg, e, a, shown))
         self.boards(aid)
 
     async def refresh_lot_soon(self, aid):
@@ -959,33 +1009,21 @@ class Auction(commands.Cog):
             pending.pop(aid, None)
 
     def result_embed(self, a, p, t, rtm=False, note=None, as_image=False):
-        """The SOLD / UNSOLD message: clear headline, the key numbers in a tidy grid, team colour on the side."""
-        n, total = self.eng.lot_number(a["id"], p)
-        base = p["base"] or 0
+        """Classic result format shared by auction channel and configured result logs."""
         if t:
-            rgb = self.team_rgb(t)
-            e = discord.Embed(color=discord.Colour.from_rgb(*rgb) if rgb else GREEN,
-                              title="🔨  SOLD!" + ("  (retained)" if rtm else ""),
-                              description=note or f"### {p['name']}\n➜ **{t['name']}** for **{self.money(a, p['price'])}**")
-            over = (p["price"] / base) if base else 0
-            e.add_field(name="💰 Final price", value=f"**{self.money(a, p['price'])}**" + (f"\n{over:.1f}× base" if over else ""))
-            e.add_field(name="🏏 Bought by", value=f"**{t['name']}**")
-            e.add_field(name="🔁 Bids", value=str(p["bids"] or 0))
-            e.add_field(name="👛 Purse left", value=self.money(a, self.eng.remaining(t)))
-            e.add_field(name="👥 Squad", value=f"{self.eng.count(a['id'], t['id'])}/{a['max_squad']}")
-            if p["prev_team"]:
-                e.add_field(name="⏮️ Previous team", value=p["prev_team"])
+            title, color = f"✅ SOLD — {p['name']}", GREEN
+            text = note or f"**{p['name']}** goes to **{t['name']}** for **{self.money(a, p['price'])}**" + "" + "."
         else:
-            e = discord.Embed(color=RED, title="⏱️  UNSOLD",
-                              description=note or f"### {p['name']}\nNo bids at **{self.money(a, base)}**. Stored as unsold — `+startunsolds` brings unsold players back.")
-            e.add_field(name="💰 Base price", value=self.money(a, base))
-            e.add_field(name="🔁 Bids", value=str(p["bids"] or 0))
-        if p["pos"] and not as_image:
-            e.add_field(name="🎯 Role", value=str(p["pos"]))
+            title, color = f"⏱️ UNSOLD — {p['name']}", RED
+            text = note or "No bids. The player is stored as unsold; `+startunsolds` brings unsold players back."
+        embed = discord.Embed(title=title, description=text, color=color)
         if as_image:
-            e.set_image(url="attachment://result.png")
-        e.set_footer(text=f"Player {n}/{total} • {a['name']}")
-        return e
+            embed.set_image(url="attachment://result.png")
+        else:
+            embed.add_field(name="Player", value=self.player_line(a, p), inline=False)
+            if t:
+                embed.add_field(name="Team purse left", value=f"{self.money(a, self.eng.remaining(t))} • squad {self.eng.count(a['id'], t['id'])}/{a['max_squad']}")
+        return embed
 
     async def finish_lot_message(self, a_before, p, team=None, rtm=False, note=None):
         """Post a fresh per-player result; never reuse the live lot or bid messages."""
@@ -1058,7 +1096,7 @@ class Auction(commands.Cog):
                             if not latest["current_player"] and not await self._advance(aid):
                                 return
                         continue
-                    left = self.close_stamp(a) - time.time()
+                    left = self.close_deadline(a) - time.time()
                     if left > 0:
                         nxt = await self.warn_due(aid, a, left)
                         ev = self._event(aid)
@@ -1066,7 +1104,7 @@ class Auction(commands.Cog):
                         latest = self.eng.get(aid)
                         if self.bid_key(latest) != self.bid_key(a):
                             continue
-                        left = self.close_stamp(latest) - time.time()
+                        left = self.close_deadline(latest) - time.time()
                         if left <= 0:
                             continue
                         wait = left if nxt is None else min(left, max(0.05, nxt))
@@ -1156,7 +1194,7 @@ class Auction(commands.Cog):
 
     async def _close_locked(self, aid):
         a = self.eng.get(aid)
-        if not a or a["status"] != "live" or not a["current_player"] or self.close_stamp(a) > time.time():
+        if not a or a["status"] != "live" or not a["current_player"] or self.close_deadline(a) > time.time():
             return
         p = self.eng.current(a)
         # Freeze the original player card at zero before the sold/unsold result
@@ -1228,7 +1266,7 @@ class Auction(commands.Cog):
         async with self._lock(lock_id):
             before = self.eng.live(interaction.guild_id)
             prev = before["current_team"] if before else None
-            if before and before["current_player"] and time.time() >= self.close_stamp(before):
+            if before and before["current_player"] and time.time() >= self.close_deadline(before):
                 ok, msg, aid = False, "The bidding window has closed.", before["id"]
             else:
                 ok, msg, aid = self.eng.place_bid(interaction.guild_id, interaction.user.id, raw, "btn")
@@ -1288,7 +1326,7 @@ class Auction(commands.Cog):
             return False
         if not a["allow_num" if source == "num" else "allow_cmd"]:
             return False
-        if time.time() >= self.close_stamp(a):
+        if time.time() >= self.close_deadline(a):
             return False
         team = self.eng.team_of(a["id"], uid)
         return bool(team and team["id"] != a["current_team"])
