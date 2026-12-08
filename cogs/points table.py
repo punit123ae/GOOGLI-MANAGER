@@ -11,6 +11,7 @@ from discord.ext import commands
 from PIL import Image, ImageDraw, ImageFont
 
 from .groups import GROUP_DB, norm
+from .result_scope import migrate_imported_results, unresolved_match
 from .utility import owner_or_whitelisted
 
 
@@ -117,6 +118,7 @@ def connect_points_db():
         )
     """)
     conn.commit()
+    migrate_imported_results(conn)
     return conn
 
 
@@ -913,15 +915,21 @@ class PointsTable(commands.Cog):
         completely different teams, it's probably a different match that reuses
         the number, so don't overwrite it - report 'conflict' instead.
         """
+        stage = get_active_stage(guild_id)
         conn = connect_points_db()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            # Scope from the selected stage, never a bare match number.
+            if not stage or unresolved_match(conn, guild_id, match_no):
+                conn.rollback()
+                return "conflict"
+            scope = stage[0]
             w_key = points_storage_key(conn, guild_id, winner["team_name_key"])
             l_key = points_storage_key(conn, guild_id, loser["team_name_key"])
             old = conn.execute(
                 "SELECT winner_team_key, loser_team_key FROM imported_match_results "
-                "WHERE guild_id=? AND match_no=?",
-                (guild_id, match_no),
+                "WHERE guild_id=? AND stage_scope=? AND match_no=?",
+                (guild_id, scope, match_no),
             ).fetchone()
 
             status = "new"
@@ -943,9 +951,9 @@ class PointsTable(commands.Cog):
             self._bump(conn, guild_id, l_key, "L", user_id, match_no)
             conn.execute(
                 "INSERT OR REPLACE INTO imported_match_results "
-                "(guild_id, match_no, winner_team_key, loser_team_key, imported_by) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (guild_id, match_no, w_key, l_key, user_id),
+                "(guild_id, stage_scope, match_no, winner_team_key, loser_team_key, imported_by) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (guild_id, scope, match_no, w_key, l_key, user_id),
             )
             conn.commit()
             return status
@@ -1006,18 +1014,19 @@ class PointsTable(commands.Cog):
         detail = None
         if status == "conflict":
             old_w, old_l = self._stored_match_teams(guild_id, match_no)
-            detail = (f"number already used by **{old_w}** vs **{old_l}** "
-                      f"(this post is {winner['team_name']} vs {loser['team_name']})")
+            detail = (f"number conflicts with an existing or unresolved result (**{old_w}** vs **{old_l}**); "
+                      "verify the active stage and resolve any legacy match scope before retrying")
         return status, match_no, winner["team_name"], loser["team_name"], detail
 
     def _stored_match_teams(self, guild_id, match_no):
         """Display names of the teams stored for an imported match number."""
+        stage = get_active_stage(guild_id)
         conn = connect_points_db()
         try:
             row = conn.execute(
                 "SELECT winner_team_key, loser_team_key FROM imported_match_results "
-                "WHERE guild_id=? AND match_no=?",
-                (guild_id, match_no),
+                "WHERE guild_id=? AND stage_scope IN ('',?) AND match_no=? ORDER BY stage_scope LIMIT 1",
+                (guild_id, stage[0] if stage else '', match_no),
             ).fetchone()
         finally:
             conn.close()
@@ -1470,6 +1479,10 @@ class PointsTable(commands.Cog):
         winner = self._find_team(ctx.guild.id, winner_name)
         loser = self._find_team(ctx.guild.id, loser_name)
         gid = ctx.guild.id
+        stage = get_active_stage(gid)
+        if not stage:
+            return await ctx.reply("Select a points stage first.", mention_author=False)
+        scope = stage[0]
 
         table_note = "Points table: this post wasn't in it, so nothing to move."
         moved = False
@@ -1477,14 +1490,15 @@ class PointsTable(commands.Cog):
         conn = connect_points_db()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            if conn.execute("SELECT 1 FROM imported_match_results WHERE guild_id=? AND match_no=?",
-                            (gid, new_no)).fetchone():
+            if unresolved_match(conn, gid, old_no) or unresolved_match(conn, gid, new_no) or conn.execute(
+                    "SELECT 1 FROM imported_match_results WHERE guild_id=? AND stage_scope=? AND match_no=?",
+                    (gid, scope, new_no)).fetchone():
                 conn.rollback()
                 await ctx.reply(f"Match **{new_no}** already exists in the points table, so I stopped. "
                                 "Nothing was changed.", mention_author=False)
                 return
             old = conn.execute("SELECT winner_team_key, loser_team_key FROM imported_match_results "
-                               "WHERE guild_id=? AND match_no=?", (gid, old_no)).fetchone()
+                               "WHERE guild_id=? AND stage_scope=? AND match_no=?", (gid, scope, old_no)).fetchone()
             if old and (winner is None or loser is None):
                 old_still_in_table = True
                 table_note = ("⚠️ I couldn't match the teams in this post with `+setteamgroups` "
@@ -1493,8 +1507,8 @@ class PointsTable(commands.Cog):
                 w_key = points_storage_key(conn, gid, winner["team_name_key"])
                 l_key = points_storage_key(conn, gid, loser["team_name_key"])
                 if old["winner_team_key"] == w_key and old["loser_team_key"] == l_key:
-                    conn.execute("UPDATE imported_match_results SET match_no=? WHERE guild_id=? AND match_no=?",
-                                 (new_no, gid, old_no))
+                    conn.execute("UPDATE imported_match_results SET match_no=? WHERE guild_id=? AND stage_scope=? AND match_no=?",
+                                 (new_no, gid, scope, old_no))
                     conn.execute("UPDATE team_match_history SET match_no=? WHERE guild_id=? AND match_no=? "
                                  "AND team_name_key IN (?, ?)", (new_no, gid, old_no, w_key, l_key))
                     moved = True
@@ -1560,11 +1574,14 @@ class PointsTable(commands.Cog):
         if not await self._allowed(ctx):
             return
 
+        stage = get_active_stage(ctx.guild.id)
+        if not stage:
+            return await ctx.reply("Select a points stage first.", mention_author=False)
         conn = connect_points_db()
         try:
             rows = conn.execute(
-                "SELECT match_no FROM imported_match_results WHERE guild_id=?",
-                (ctx.guild.id,),
+                "SELECT match_no FROM imported_match_results WHERE guild_id=? AND stage_scope=?",
+                (ctx.guild.id, stage[0]),
             ).fetchall()
         finally:
             conn.close()
@@ -1684,13 +1701,18 @@ class PointsTable(commands.Cog):
                 for table in ("team_points", "team_match_history", "imported_match_results"):
                     conn.execute(f"DELETE FROM {table} WHERE guild_id=?", (ctx.guild.id,))
             else:
-                for key in self._stage_storage_keys(ctx.guild.id, stage[0], conn):
+                keys = self._stage_storage_keys(ctx.guild.id, stage[0], conn)
+                unresolved = conn.execute("SELECT winner_team_key,loser_team_key FROM imported_match_results WHERE guild_id=? AND stage_scope=''", (ctx.guild.id,)).fetchall()
+                if any(r[0] in keys or r[1] in keys for r in unresolved):
+                    await ctx.reply("Resolve legacy result stages before resetting this stage; no data changed.", mention_author=False)
+                    return
+                for key in keys:
                     conn.execute("DELETE FROM team_points WHERE guild_id=? AND team_name_key=?",
                                  (ctx.guild.id, key))
                     conn.execute("DELETE FROM team_match_history WHERE guild_id=? AND team_name_key=?",
                                  (ctx.guild.id, key))
-                    conn.execute("DELETE FROM imported_match_results WHERE guild_id=? "
-                                 "AND (winner_team_key=? OR loser_team_key=?)", (ctx.guild.id, key, key))
+                    conn.execute("DELETE FROM imported_match_results WHERE guild_id=? AND stage_scope=? "
+                                 "AND (winner_team_key=? OR loser_team_key=?)", (ctx.guild.id, stage[0], key, key))
             conn.commit()
         finally:
             conn.close()

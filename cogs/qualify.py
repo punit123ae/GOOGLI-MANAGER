@@ -502,8 +502,8 @@ class Qualify(commands.Cog):
                 )
                 storage_to_name[str(storage_key)] = norm(row["team_name"])
             results = pconn.execute(
-                "SELECT winner_team_key, loser_team_key FROM imported_match_results WHERE guild_id=?",
-                (guild_id,),
+                "SELECT winner_team_key, loser_team_key FROM imported_match_results WHERE guild_id=? AND stage_scope IN ('',?)",
+                (guild_id, stage_key),
             ).fetchall()
         finally:
             pconn.close()

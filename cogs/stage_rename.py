@@ -40,6 +40,8 @@ def rename_stage(conn, guild_id, old_key, old_name, new_key, new_name, points_pa
                                  ('pts.imported_match_results','winner_team_key'), ('pts.imported_match_results','loser_team_key')):
                 rewrite(table,column)
             conn.execute('UPDATE pts.points_settings SET stage_key=? WHERE guild_id=? AND stage_key=?', (new_key,guild_id,old_key))
+            if 'stage_scope' in {row[1] for row in conn.execute('PRAGMA pts.table_info(imported_match_results)')}:
+                conn.execute('UPDATE pts.imported_match_results SET stage_scope=? WHERE guild_id=? AND stage_scope=?', (new_key,guild_id,old_key))
         if 'rsv' in attached:
             for table in ('reservations','reserve_stage_schedule_state','reserve_stage_limits'):
                 conn.execute(f'UPDATE rsv.{table} SET stage_name=? WHERE stage_name=? COLLATE NOCASE', (new_name, old_name))
