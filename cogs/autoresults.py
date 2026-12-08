@@ -33,7 +33,8 @@ import aiohttp
 import discord
 from discord.ext import commands
 
-from .matchnumbers import RESERVE_DB, reserve_numbers_for
+from .matchnumbers import reserve_numbers_for
+from .reserve_storage import reserve_db_path
 from .results import _load_config, _scorecard_image_candidates
 from .utility import owner_or_whitelisted
 
@@ -363,9 +364,10 @@ class AutoResults(commands.Cog):
     async def _reserve_entries(self, guild):
         """Every reserved match from the saved reserve schedule posts:
         [(match_no, role_a, role_b, channel_id, after_message)]."""
-        if not RESERVE_DB.is_file():
+        path = reserve_db_path(guild.id)
+        if not path.is_file():
             return []
-        conn = sqlite3.connect(RESERVE_DB)
+        conn = sqlite3.connect(path)
         try:
             states = conn.execute(
                 "SELECT channel_id, message_ids FROM reserve_stage_schedule_state "

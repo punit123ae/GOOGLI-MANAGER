@@ -43,7 +43,7 @@ from discord.ext import commands
 
 from .utility import owner_or_whitelisted
 
-DB_PATH = Path(__file__).resolve().parent.parent / "reserve_matches.db"
+from .reserve_storage import reserve_db_path, legacy_reserve_path
 # Match the path used by cogs/teams.py, which opens team_registration.db
 # relative to the bot working directory. Fail closed if this DB is unavailable.
 TEAM_DB_PATH = Path("team_registration.db").resolve()
@@ -52,8 +52,8 @@ PROMPT_TIMEOUT = 120
 VIEW_TIMEOUT = 120
 
 
-def _connect():
-    conn = sqlite3.connect(DB_PATH)
+def _connect(guild_id):
+    conn = sqlite3.connect(reserve_db_path(guild_id))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
@@ -172,9 +172,8 @@ def _approved_team_error(team_input: str, status: str, suggestions):
     )
 
 
-def _init_db():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with _connect() as conn:
+def _init_db(guild_id):
+    with _connect(guild_id) as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS reserve_settings (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -236,8 +235,8 @@ def _init_db():
             conn.execute("ALTER TABLE reservations ADD COLUMN stage_name TEXT NOT NULL DEFAULT 'Stage 1'")
 
 
-def _limit(stage_name=None):
-    with _connect() as conn:
+def _limit(guild_id, stage_name=None):
+    with _connect(guild_id) as conn:
         if stage_name:
             try:
                 row = conn.execute(
@@ -254,8 +253,8 @@ def _limit(stage_name=None):
         return int(row["total_limit"]) if row else 0
 
 
-def _team_counts(team_name: str, stage_name: str = None):
-    with _connect() as conn:
+def _team_counts(guild_id, team_name: str, stage_name: str = None):
+    with _connect(guild_id) as conn:
         if stage_name:
             total = conn.execute("""
                 SELECT COUNT(*) AS n FROM reservations
@@ -279,8 +278,8 @@ def _team_counts(team_name: str, stage_name: str = None):
     return int(total), int(initiated)
 
 
-def _all_reservations(stage_name=None):
-    with _connect() as conn:
+def _all_reservations(guild_id, stage_name=None):
+    with _connect(guild_id) as conn:
         if stage_name is None:
             return conn.execute("""
                 SELECT id, reserving_team, opposing_team, stage_name, created_by_id, created_at
@@ -292,8 +291,8 @@ def _all_reservations(stage_name=None):
         """, (stage_name,)).fetchall()
 
 
-def _schedule_exists(stage_name=None):
-    with _connect() as conn:
+def _schedule_exists(guild_id, stage_name=None):
+    with _connect(guild_id) as conn:
         if stage_name is None:
             row = conn.execute("SELECT is_generated FROM schedule_state WHERE id=1").fetchone()
         else:
@@ -302,8 +301,8 @@ def _schedule_exists(stage_name=None):
         return bool(row and row["is_generated"])
 
 
-def _clear_schedule_state(stage_name=None):
-    with _connect() as conn:
+def _clear_schedule_state(guild_id, stage_name=None):
+    with _connect(guild_id) as conn:
         if stage_name is None:
             conn.execute("DELETE FROM generated_schedule")
             conn.execute("UPDATE schedule_state SET is_generated=0, channel_id=NULL, message_ids=NULL WHERE id=1")
@@ -340,7 +339,7 @@ def _reserve_match_details(guild_id: int, guild, stage_name=None):
         finally:
             conn.close()
     details, missing = {}, []
-    for row in _all_reservations(stage_name):
+    for row in _all_reservations(guild_id, stage_name):
         host, opponent = row["reserving_team"].strip(), row["opposing_team"].strip()
         channel_id = stadiums.get(_normalize_team_name(host))
         host_role_id = roles.get(_normalize_team_name(host))
@@ -354,14 +353,14 @@ def _reserve_match_details(guild_id: int, guild, stage_name=None):
         details[int(row["id"])] = (channel, host_role, opponent_role)
     return details, sorted(set(missing))
 
-def _schedule_days(max_days: int, stage_name=None):
+def _schedule_days(guild_id, max_days: int, stage_name=None):
     """
     Backtracking edge-colouring scheduler. Each reservation is an edge between
     two teams; edges assigned to the same day cannot share a team. It searches
     from the theoretical minimum number of days (maximum team degree) upwards,
     stopping at max_days. This avoids wasting days when matches can be grouped.
     """
-    rows = _all_reservations(stage_name)
+    rows = _all_reservations(guild_id, stage_name)
     if not rows:
         return []
 
@@ -542,7 +541,17 @@ class ReserveListView(discord.ui.View):
 class Reserves(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-        _init_db()
+        self._initialized_guilds = set()
+
+    async def cog_before_invoke(self, ctx):
+        if ctx.guild is None:
+            raise commands.NoPrivateMessage()
+        gid = ctx.guild.id
+        if gid not in self._initialized_guilds:
+            _init_db(gid)
+            self._initialized_guilds.add(gid)
+            if legacy_reserve_path().is_file():
+                print(f"[reserves] legacy reserve database retained separately; guild {gid} uses isolated storage", flush=True)
 
     async def owner_only(self, ctx):
         if not await owner_or_whitelisted(ctx, app_owner=True):
@@ -598,7 +607,7 @@ class Reserves(commands.Cog):
                 await ctx.reply("Choose a global default reserve limit from 1 to 100.", mention_author=False)
                 return
             total = int(total_text)
-            with _connect() as conn:
+            with _connect(ctx.guild.id) as conn:
                 current_counts = conn.execute("""
                     SELECT r.stage_name, x.team_name, COUNT(*) AS n
                     FROM reservations r
@@ -636,8 +645,8 @@ class Reserves(commands.Cog):
             )
             return
         if total_text.casefold() == "default":
-            fallback = _limit()
-            with _connect() as conn:
+            fallback = _limit(ctx.guild.id)
+            with _connect(ctx.guild.id) as conn:
                 counts = conn.execute(
                     "SELECT team_name, COUNT(*) AS n FROM ("
                     "SELECT reserving_team AS team_name FROM reservations WHERE LOWER(stage_name)=LOWER(?) "
@@ -671,7 +680,7 @@ class Reserves(commands.Cog):
                 mention_author=False,
             )
             return
-        with _connect() as conn:
+        with _connect(ctx.guild.id) as conn:
             current_counts = conn.execute(
                 "SELECT team_name, COUNT(*) AS n FROM ("
                 "SELECT reserving_team AS team_name FROM reservations WHERE LOWER(stage_name)=LOWER(?) "
@@ -708,7 +717,7 @@ class Reserves(commands.Cog):
         if not _stage_exists(ctx.guild.id, stage_name):
             await ctx.send(f"Stage **{stage_name}** does not exist. Create it with `+createnewstage {stage_name}`.")
             return
-        limit = _limit(stage_name)
+        limit = _limit(ctx.guild.id, stage_name)
         if limit <= 0:
             await ctx.send("Set the limit first with `+reservelimit default <number>`.")
             return
@@ -746,7 +755,7 @@ class Reserves(commands.Cog):
             await ctx.send("A team cannot reserve a match against itself.")
             return
 
-        existing = _all_reservations(stage_name)
+        existing = _all_reservations(ctx.guild.id, stage_name)
         total_a = sum(
             1 for r in existing
             if reserving.casefold() in (
@@ -780,7 +789,7 @@ class Reserves(commands.Cog):
             await ctx.send("❌ Reservation rejected.\n" + "\n".join(problems))
             return
 
-        with _connect() as conn:
+        with _connect(ctx.guild.id) as conn:
             cur = conn.execute("""
                 INSERT INTO reservations (reserving_team, opposing_team, stage_name, created_by_id)
                 VALUES (?, ?, ?, ?)
@@ -804,7 +813,7 @@ class Reserves(commands.Cog):
         await ctx.send(embed=embed)
 
         # A new reservation invalidates the stored schedule.
-        _clear_schedule_state(stage_name)
+        _clear_schedule_state(ctx.guild.id, stage_name)
 
     @commands.command(name="forcereserve")
     async def forcereserve(self, ctx, *, stage_name: str = None):
@@ -818,7 +827,7 @@ class Reserves(commands.Cog):
             await ctx.send(f"Stage **{stage_name}** does not exist.")
             return
 
-        limit = _limit(stage_name)
+        limit = _limit(ctx.guild.id, stage_name)
         if limit <= 0:
             await ctx.send("Set the global default with `+reservelimit default <number>` or configure this stage with `+reservelimit <stage name> <limit>`.")
             return
@@ -852,7 +861,7 @@ class Reserves(commands.Cog):
             await ctx.send("A team cannot force-reserve a match against itself.")
             return
 
-        existing = _all_reservations(stage_name)
+        existing = _all_reservations(ctx.guild.id, stage_name)
         total_a = sum(
             1 for row in existing
             if initiating.casefold() in (
@@ -883,7 +892,7 @@ class Reserves(commands.Cog):
             )
             return
 
-        with _connect() as conn:
+        with _connect(ctx.guild.id) as conn:
             cur = conn.execute(
                 "INSERT INTO reservations (reserving_team, opposing_team, stage_name, created_by_id) "
                 "VALUES (?, ?, ?, ?)",
@@ -893,7 +902,7 @@ class Reserves(commands.Cog):
 
         total_a += 1
         total_b += 1
-        _clear_schedule_state(stage_name)
+        _clear_schedule_state(ctx.guild.id, stage_name)
 
         embed = discord.Embed(
             title="⚡ FORCE RESERVE ADDED",
@@ -918,7 +927,7 @@ class Reserves(commands.Cog):
 
     @commands.command(name="reservelist")
     async def reservelist(self, ctx):
-        rows = _all_reservations()
+        rows = _all_reservations(ctx.guild.id)
         if not rows:
             await ctx.send("There are no reserved matches yet.")
             return
@@ -932,7 +941,7 @@ class Reserves(commands.Cog):
         if not await self.owner_only(ctx):
             return
         # Match numbers are the current 1-based positions shown by +reservelist.
-        rows = _all_reservations()
+        rows = _all_reservations(ctx.guild.id)
         if match_number < 1 or match_number > len(rows):
             await ctx.reply(
                 f"Match number {match_number} was not found. Check `+reservelist`.",
@@ -957,12 +966,12 @@ class Reserves(commands.Cog):
         await view.wait()
 
         if view.choice is True:
-            with _connect() as conn:
+            with _connect(ctx.guild.id) as conn:
                 conn.execute("DELETE FROM reservations WHERE id = ?", (reserve_id,))
                 conn.execute(
                     "DELETE FROM generated_schedule WHERE reservation_id = ?", (reserve_id,)
                 )
-            _clear_schedule_state(row["stage_name"])
+            _clear_schedule_state(ctx.guild.id, row["stage_name"])
             await ctx.send(
                 f"✅ Reserve ID **{reserve_id}** deleted from **{row['stage_name']}**. "
                 "That stage's generated schedule has been invalidated."
@@ -1019,10 +1028,10 @@ class Reserves(commands.Cog):
             )
             return
 
-        limit = _limit(stage_name)
-        total, initiated = _team_counts(canonical, stage_name)
+        limit = _limit(ctx.guild.id, stage_name)
+        total, initiated = _team_counts(ctx.guild.id, canonical, stage_name)
         rows = [
-            row for row in _all_reservations(stage_name)
+            row for row in _all_reservations(ctx.guild.id, stage_name)
             if canonical.casefold() in (
                 row["reserving_team"].casefold(), row["opposing_team"].casefold()
             )
@@ -1084,19 +1093,19 @@ class Reserves(commands.Cog):
         if not _stage_exists(ctx.guild.id, stage_name):
             await ctx.send(f"Stage **{stage_name}** does not exist.")
             return
-        if _schedule_exists(stage_name):
+        if _schedule_exists(ctx.guild.id, stage_name):
             await ctx.send(f"A reserve schedule already exists for **{stage_name}**. Use `+resetmatchups {stage_name}` first, then `+creatematchups {stage_name}`.")
             return
-        limit = _limit(stage_name)
+        limit = _limit(ctx.guild.id, stage_name)
         if limit <= 0:
             await ctx.send("Set the global default with `+reservelimit default <number>` or configure this stage with `+reservelimit <stage name> <limit>`.")
             return
-        rows = _all_reservations(stage_name)
+        rows = _all_reservations(ctx.guild.id, stage_name)
         if not rows:
             await ctx.send("There are no reserved matches to schedule.")
             return
         try:
-            days = await asyncio.to_thread(_schedule_days, limit, stage_name)
+            days = await asyncio.to_thread(_schedule_days, ctx.guild.id, limit, stage_name)
         except ValueError as exc:
             await ctx.send(f"❌ Could not create the schedule: {exc}")
             return
@@ -1110,7 +1119,7 @@ class Reserves(commands.Cog):
             )
             return
         # Save schedule before posting so it can be inspected after a restart.
-        with _connect() as conn:
+        with _connect(ctx.guild.id) as conn:
             conn.executemany("DELETE FROM generated_schedule WHERE reservation_id=?", [(row["id"],) for row in rows])
             for day, matches in days:
                 for match in matches:
@@ -1152,7 +1161,7 @@ class Reserves(commands.Cog):
                 allowed_mentions=discord.AllowedMentions(everyone=False, users=False, roles=ping_roles, replied_user=False),
             ))
         ids = ",".join(str(message.id) for message in sent)
-        with _connect() as conn:
+        with _connect(ctx.guild.id) as conn:
             conn.execute("UPDATE reserve_stage_schedule_state SET message_ids=? WHERE stage_name=? COLLATE NOCASE",
                          (ids, stage_name.strip()))
         await ctx.send("✅ Complete reserve schedule posted successfully.")
@@ -1163,10 +1172,10 @@ class Reserves(commands.Cog):
         if not await self.owner_only(ctx):
             return
 
-        rows = _all_reservations()
+        rows = _all_reservations(ctx.guild.id)
         if not rows:
             # Also clean stale schedule data and reset the sequence if the table is empty.
-            with _connect() as conn:
+            with _connect(ctx.guild.id) as conn:
                 conn.execute("DELETE FROM generated_schedule")
                 conn.execute("DELETE FROM sqlite_sequence WHERE name = 'reservations'")
                 conn.execute("""
@@ -1193,7 +1202,7 @@ class Reserves(commands.Cog):
 
         if view.choice is True:
             try:
-                with _connect() as conn:
+                with _connect(ctx.guild.id) as conn:
                     conn.execute("DELETE FROM generated_schedule")
                     conn.execute("DELETE FROM reservations")
                     conn.execute("DELETE FROM sqlite_sequence WHERE name = 'reservations'")
@@ -1221,7 +1230,7 @@ class Reserves(commands.Cog):
         if not stage_name:
             await ctx.send("Usage: `+resetmatchups <stage name>`")
             return
-        if not _schedule_exists(stage_name):
+        if not _schedule_exists(ctx.guild.id, stage_name):
             await ctx.send(f"There is no generated reserve schedule for **{stage_name}**.")
             return
         view = OwnerConfirmView(ctx.author.id)
@@ -1236,7 +1245,7 @@ class Reserves(commands.Cog):
         view.message = await ctx.send(embed=embed, view=view)
         await view.wait()
         if view.choice is True:
-            _clear_schedule_state(stage_name)
+            _clear_schedule_state(ctx.guild.id, stage_name)
             await ctx.send(f"✅ Saved reserve schedule for **{stage_name}** cleared. Reservations are unchanged.")
         elif view.choice is False:
             await ctx.send("Reset cancelled. The saved schedule is unchanged.")
@@ -1250,8 +1259,8 @@ class Reserves(commands.Cog):
         if stage_name and not _stage_exists(ctx.guild.id, stage_name):
             await ctx.send(f"Stage **{stage_name}** does not exist.")
             return
-        limit = _limit(stage_name) if stage_name else _limit()
-        rows = _all_reservations(stage_name)
+        limit = _limit(ctx.guild.id, stage_name) if stage_name else _limit(ctx.guild.id)
+        rows = _all_reservations(ctx.guild.id, stage_name)
         counts = {}
         initiated = {}
         labels = {}

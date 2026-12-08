@@ -58,7 +58,8 @@ from pathlib import Path
 import discord
 from discord.ext import commands
 
-from .matchnumbers import GROUP_DB, RESERVE_DB, regular_offset
+from .matchnumbers import GROUP_DB, regular_offset
+from .reserve_storage import reserve_db_path
 from .utility import owner_or_whitelisted
 
 VERSION = "v6 - +schedule format, reserve days = limit, rest lines"
@@ -71,11 +72,12 @@ def _norm(value):
     return " ".join(str(value).strip().casefold().split())
 
 
-def load_reservations():
+def load_reservations(guild_id):
     """([{id, host, opp, stage}], {reserve id: reserve matchday number saved by +creatematchups})"""
-    if not Path(RESERVE_DB).is_file():
+    path = reserve_db_path(guild_id)
+    if not path.is_file():
         return [], {}
-    conn = sqlite3.connect(RESERVE_DB)
+    conn = sqlite3.connect(path)
     try:
         rows = conn.execute(
             "SELECT id, reserving_team, opposing_team, stage_name FROM reservations ORDER BY id"
@@ -92,11 +94,12 @@ def load_reservations():
             {int(k): int(v) for k, v in days.items()})
 
 
-def reserve_limit(stage_name=None):
+def reserve_limit(guild_id, stage_name=None):
     """The reserve limit (0 if not set): the stage's own limit if it has one, else the default."""
-    if not Path(RESERVE_DB).is_file():
+    path = reserve_db_path(guild_id)
+    if not path.is_file():
         return 0
-    conn = sqlite3.connect(RESERVE_DB)
+    conn = sqlite3.connect(path)
     try:
         if stage_name:
             own = conn.execute(
@@ -392,7 +395,7 @@ class ReserveNumbering(commands.Cog):
                 stage_name = re.sub(r"(?:^|\s)ping\s*$", "", stage_name, flags=re.IGNORECASE).strip()
             stage_name = stage_name or None
 
-        reservations, saved_days = load_reservations()
+        reservations, saved_days = load_reservations(ctx.guild.id)
         if stage_name:
             reservations = [r for r in reservations if _norm(r["stage"]) == _norm(stage_name)]
         if not reservations:
@@ -416,7 +419,7 @@ class ReserveNumbering(commands.Cog):
                         "group_key": numbers[r["id"]][4], "group": numbers[r["id"]][1],
                         "round": numbers[r["id"]][2], "db_round": numbers[r["id"]][3]}
                        for r in reservations if _norm(r["stage"]) == key and r["id"] in numbers]
-            day_of, day_count, warnings = plan_days(matches, saved_days, reserve_limit(names[key]))
+            day_of, day_count, warnings = plan_days(matches, saved_days, reserve_limit(ctx.guild.id, names[key]))
             plans[key] = (matches, day_of, day_count, warnings)
 
         # ---- preview

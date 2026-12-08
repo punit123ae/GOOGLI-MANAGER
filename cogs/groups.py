@@ -13,6 +13,7 @@ import discord
 from discord.ext import commands
 
 from .matchnumbers import regular_offset
+from .reserve_storage import reserve_db_path
 
 VS_EMOJI = "<:VS128:1559620966709993472>"
 from .utility import owner_or_whitelisted
@@ -384,7 +385,7 @@ class Groups(commands.Cog):
                 conn.close()
 
             # Reserve data is secondary: do not fail the stage rename if its schema differs.
-            reserve_db = os.path.join(os.path.dirname(__file__), "..", "reserve_matches.db")
+            reserve_db = reserve_db_path(ctx.guild.id)
             if os.path.exists(reserve_db):
                 reserve_conn = sqlite3.connect(reserve_db)
                 try:
