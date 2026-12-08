@@ -313,7 +313,7 @@ class TeamCore:
         guild_ids = [r[0] for r in self.db.execute("SELECT DISTINCT guild_id FROM registered_teams").fetchall()]
         for guild_id in guild_ids:
             existing = self.db.execute(
-                "SELECT id FROM registered_teams WHERE guild_id=? AND team_number IS NOT NULL",
+                "SELECT team_number FROM registered_teams WHERE guild_id=? AND team_number IS NOT NULL",
                 (guild_id,),
             ).fetchall()
             next_number = max((int(r[0]) for r in existing), default=0) + 1
@@ -367,11 +367,11 @@ class TeamCore:
 
     def _resolve_team(self, guild_id, query):
         key = self._key(query)
-        if len(key) < 4:
-            return None, "short"
         exact = self._team(guild_id, key)
         if exact and exact["status"] == "approved":
             return exact, None
+        if len(key) < 4:
+            return None, "short"
         rows = self.db.execute(
             "SELECT * FROM registered_teams WHERE guild_id=? AND status='approved' ORDER BY name COLLATE NOCASE",
             (guild_id,)
