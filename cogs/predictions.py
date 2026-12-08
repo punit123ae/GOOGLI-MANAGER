@@ -999,17 +999,7 @@ class Predictions(commands.Cog):
             self._delivery_task.cancel()
 
     async def _delivery_loop(self):
-        await self.bot.wait_until_ready()
-        while not self.bot.is_closed():
-            for job in self._delivery.due():
-                try:
-                    await self._deliver_result(job)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    print(f"[predict] result delivery retry {job['job']}: {type(exc).__name__}", flush=True)
-                    self._delivery.retry(job["job"])
-            await asyncio.sleep(5)
+        await self._delivery.run_worker(self.bot, self._deliver_result)
 
     async def _deliver_result(self, job):
         key = job["job"]

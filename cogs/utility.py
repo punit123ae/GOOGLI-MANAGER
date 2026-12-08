@@ -756,6 +756,10 @@ class Utility(commands.Cog):
             return True
         if self.is_bot_banned(member.id):
             return False
+        return await self._guild_command_allowed(guild_id, channel_id, member, command_name, allow_recovery=allow_recovery)
+
+    async def _guild_command_allowed(self, guild_id, channel_id, member, command_name, *, allow_recovery=False):
+        # Prefix and slash entry points have already checked owner/ban status.
         if not guild_id:
             return True
         name = _normalise_command_name(command_name)
@@ -791,7 +795,7 @@ class Utility(commands.Cog):
         if not ctx.guild:
             return True
         name = _normalise_command_name(getattr(ctx.command, "name", ""))
-        return await self.ordinary_command_allowed(ctx.guild.id, ctx.channel.id, ctx.author, name, allow_recovery=True)
+        return await self._guild_command_allowed(ctx.guild.id, ctx.channel.id, ctx.author, name, allow_recovery=True)
 
     async def global_interaction_check(self, interaction):
         # Preserve any interaction check that existed before this cog loaded.
@@ -818,7 +822,7 @@ class Utility(commands.Cog):
             return True
         command = getattr(interaction, "command", None)
         name = _normalise_command_name(getattr(command, "name", ""))
-        return await self.ordinary_command_allowed(interaction.guild_id, interaction.channel_id, interaction.user, name)
+        return await self._guild_command_allowed(interaction.guild_id, interaction.channel_id, interaction.user, name)
 
     async def _can_manage_utility(self, guild_id, member):
         # Bot owners, and people given "all commands" in this server, may change this server's lock and

@@ -162,17 +162,7 @@ class BallTrack(commands.Cog):
             self._delivery_task.cancel()
 
     async def _delivery_loop(self):
-        await self.bot.wait_until_ready()
-        while not self.bot.is_closed():
-            for row in self._delivery.due():
-                try:
-                    await self._post_analysis(row)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    log.warning("Automatic analysis retry for %s: %s", row["job"], type(exc).__name__)
-                    self._delivery.retry(row["job"])
-            await asyncio.sleep(5)
+        await self._delivery.run_worker(self.bot, self._post_analysis)
 
     @staticmethod
     def _headline(result, info):

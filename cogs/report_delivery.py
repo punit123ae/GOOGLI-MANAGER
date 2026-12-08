@@ -1,5 +1,8 @@
 """Persistent retry state for non-financial Discord reports. No Discord dependency."""
+import asyncio
 import datetime
+import logging
+import sqlite3
 import hashlib
 import json
 import time
@@ -26,6 +29,26 @@ class DeliveryQueue:
     def due(self):
         return self.db.execute("SELECT * FROM report_delivery WHERE scope=? AND state='pending' AND due<=? ORDER BY due LIMIT 8", (self.scope,time.time())).fetchall()
 
+    async def run_worker(self, bot, deliver):
+        """Keep transient storage failures from permanently stopping report delivery."""
+        log = logging.getLogger(__name__)
+        await bot.wait_until_ready()
+        while not bot.is_closed():
+            delay = 5
+            try:
+                for row in self.due():
+                    try:
+                        await deliver(row)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        log.warning("%s report retry for %s: %s", self.scope, row["job"], type(exc).__name__)
+                        self.retry(row["job"])
+            except sqlite3.Error:
+                log.warning("%s delivery storage temporarily unavailable; retrying", self.scope)
+                delay = 30
+            await asyncio.sleep(delay)
+
     def get(self, job):
         return self.db.execute('SELECT * FROM report_delivery WHERE scope=? AND job=?',(self.scope,job)).fetchone()
 
@@ -38,6 +61,8 @@ class DeliveryQueue:
 
     def retry(self, job):
         row = self.get(job)
+        if row is None or row['state'] != 'pending':
+            return
         attempts = int(row['attempts'])+1
         self.db.execute("UPDATE report_delivery SET attempts=?,due=? WHERE scope=? AND job=? AND state='pending'",(attempts,time.time()+min(3600,30*2**min(attempts,7)),self.scope,job))
         self.db.commit()
