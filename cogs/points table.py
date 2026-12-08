@@ -886,8 +886,7 @@ class PointsTable(commands.Cog):
             "WHERE guild_id=? AND team_name_key=?",
             (guild_id, storage_key),
         )
-        # Remove this match's own history row; older rows saved before match
-        # numbers existed fall back to the team's latest row of that result.
+        # Remove only this match's numbered history row, never another match.
         removed = conn.execute(
             """
             DELETE FROM team_match_history WHERE id=(
