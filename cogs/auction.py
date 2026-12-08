@@ -7,6 +7,7 @@ import asyncio
 import io
 import os
 import logging
+import math
 import re
 import sqlite3
 import time
@@ -38,7 +39,7 @@ HELP = (
     "`+auction team color <team> #hex` • `+auction team logo <team>` (attach image) • `+auction photo <player>` (attach image)\n\n"
     "**Queue**: `+queue` / `+q` 10 per page with buttons • `+add` • `+remove <player>` • `+first <player>` • `+shuffle` • `+now` player on the block\n"
     "**Unsold** players are stored, never auctioned again by themselves: `+startunsolds` brings them back and starts. **Trades**: captains use `+trade @captain` and pick players with menus; `+trades` history, `+settradelogs`, `+setmaxtrades`\n\n"
-    "**Run**: `+auction start` starts a session in your saved server auction. The server auction stays available after a session ends. Every bid and each player result is a new message; one countdown message edits itself and live log boards update automatically. Use `+auction sessions` to view sessions.\n"
+    "**Run**: `+auction start` starts a session in your saved server auction. The server auction stays available after a session ends. Every accepted bid has a new message with its own closing time; Going Once and Going Twice are separate warnings. Player results are new messages and live log boards update automatically. Use `+auction sessions` to view sessions.\n"
     "`pause` `resume` `skip` `sold [team]` `unsold` `unsell <player>` `next <player>` `undo` `undobid` `tradetoggle on|off` `reauction` `end`\n\n"
     "**Bid** (captains): the buttons, `+b` (next step) / `+b 300` / `+b 2.5m`, or just type `300` in the channel.\n\n"
     "**Look**: `status` `teams` `squad [team]` `purse [team]` `players [status]` `history [player]` `top` `export`"
@@ -314,9 +315,10 @@ class Auction(commands.Cog):
         self.loops, self.events, self.board_task = {}, {}, {}
         self.pending_trades = {}
         self.closed_info = {}   # guild id -> (when, text): why a bid that arrives just after the result is too late
-        self.warned, self.notices, self.board_sig = {}, {}, {}
-        # Coalesce bursts of near-simultaneous bids into one public bid update.
+        self.warned, self.board_sig = {}, {}
         self.bid_announce_tasks, self.bid_announce_state = {}, {}
+        self.active_bid_messages = {}
+        self.posting = set()
 
     # ================================================================================================ plumbing
     async def cog_load(self):
@@ -324,7 +326,7 @@ class Auction(commands.Cog):
         self.bot.loop.create_task(self._restore())
 
     def cog_unload(self):
-        for t in list(self.loops.values()) + list(self.board_task.values()):
+        for t in list(self.loops.values()) + list(self.board_task.values()) + list(self.bid_announce_tasks.values()):
             t.cancel()
         self.db.close()
 
@@ -549,11 +551,13 @@ class Auction(commands.Cog):
 
     # ================================================================================================ the live lot message
     def close_stamp(self, a):
-        """The moment the player is really settled (clock end + grace), rounded down to a whole second.
+        """The exact whole-second settlement target used by Discord and the loop."""
+        return math.ceil((a["deadline"] or 0) + CLOSE_GRACE)
 
-        Discord's relative timestamp (<t:..:R>) counts down by itself in every client, so showing this value means
-        the "sold" message arrives only after the countdown has reached zero."""
-        return int((a["deadline"] or 0) + CLOSE_GRACE)
+    def bid_key(self, a):
+        if not a or a["status"] != "live" or not a["current_player"]:
+            return None
+        return (a["current_player"], a["current_team"], a["current_bid"], a["deadline"])
 
     def lot_embed(self, a, p, result=None, live=False):
         """The message posted when a player comes up.
@@ -628,7 +632,9 @@ class Auction(commands.Cog):
             else:
                 card = await self.lot_card(a, p)
                 msg = await ch.send(embed=self.lot_embed(a, p), file=self.png(card, "lot.png"), view=self.lot_view(a, p))
-            self.db.execute("UPDATE auctions SET view_message=? WHERE id=?", (msg.id, aid))
+            # Start the opening clock after the card is visible, not while uploading.
+            self.db.execute("UPDATE auctions SET view_message=?, deadline=CASE WHEN current_team IS NULL THEN ? ELSE deadline END WHERE id=? AND current_player=? AND status='live'",
+                            (msg.id, time.time() + a["timer_seconds"], aid, p["id"]))
             self.db.commit()
         except discord.HTTPException:
             log.exception("could not post lot")
@@ -786,146 +792,119 @@ class Auction(commands.Cog):
 
     # ================================================================================================ bid and countdown messages
     def milestones(self, a):
-        """When the warnings fire, in seconds left on the clock: going once at 40%, going twice at 20%.
-        (15s clock: once at 6s, twice at 3s, sold when the shown countdown reaches 0.)"""
-        bt = max(1, a["bid_timer"] or 15)
-        t1 = max(2, round(bt * 0.4))
-        t2 = max(1, round(bt * 0.2))
-        if t2 >= t1:
-            t2 = max(1, t1 - 1)
-        return [(t1, "once"), (t2, "twice")]
+        """Warn early enough for a real final bidding window."""
+        bt = max(3, a["bid_timer"] or 15)
+        t1 = max(2, round(bt * 0.7))
+        t2 = max(1, min(t1 - 1, round(bt * 0.5)))
+        return [(t1, "Once"), (t2, "Twice")]
 
     async def clear_notices(self, aid):
-        for m in self.notices.pop(aid, []):
-            try:
-                await m.delete()
-            except Exception:
-                pass
+        # Warnings remain in history; no delayed deletion can remove a new warning.
+        self.warned.pop(aid, None)
 
     async def warn_due(self, aid, a, left):
-        """Send 'going once' / 'going twice' when due. Returns seconds until the next one is due, or None."""
-        if a["current_team"]:
-            key = (a["current_bid"], a["current_team"])
-            state = self.warned.get(aid)
-            if not state or state[0] != key:
-                await self.clear_notices(aid)
-                state = self.warned[aid] = (key, set())
-        else:
-            state = self.warned.setdefault(aid, (("no_bid",), set()))
+        key = self.bid_key(a)
+        if key is None:
+            return None
+        state = self.warned.get(aid)
+        if not state or state[0] != key:
+            state = self.warned[aid] = (key, set())
         due = None
-        if not a["current_team"] and left > 3:
-            return left - 3
-        if not a["current_team"] and left <= 3:
-            seconds = max(1, int(left + 0.999))
-            p = self.eng.current(a)
-            e = discord.Embed(color=0xFFA94D, title="⏳ Auto-sell countdown", description=f"**{p['name']}** will go unsold in **{seconds}**…")
-            current = self.notices.get(aid, [])
-            if current:
-                try:
-                    await current[0].edit(embed=e)
-                except discord.HTTPException:
-                    self.notices.pop(aid, None)
-                    msg = await self.say(a, embed=e)
-                    if msg:
-                        self.notices[aid] = [msg]
-            else:
-                msg = await self.say(a, embed=e)
-                if msg:
-                    self.notices[aid] = [msg]
-            due = max(0.2, left - (seconds - 1))
-        for threshold, label in (self.milestones(a) if a["current_team"] else []):
+        milestones = self.milestones(a) if a["current_team"] else [(3, "Unsold")]
+        for threshold, label in milestones:
             if label in state[1]:
                 continue
-            if left <= threshold:
-                state[1].add(label)
-                t = self.eng.team_by_id(a["current_team"])
-                p = self.eng.current(a)
-                e = discord.Embed(color=0xFFA94D, title=f"🔔 Going {label}!", description=f"**{p['name']}** — **{t['name']}** at **{self.money(a, a['current_bid'])}**. Last chance to bid!")
-                current = self.notices.get(aid, [])
-                if current:
-                    try:
-                        await current[0].edit(embed=e)
-                    except discord.HTTPException:
-                        self.notices.pop(aid, None)
-                        msg = await self.say(a, embed=e)
-                        if msg:
-                            self.notices[aid] = [msg]
-                else:
-                    msg = await self.say(a, embed=e)
-                    if msg:
-                        self.notices[aid] = [msg]
-            else:
+            latest = self.eng.get(aid)
+            if self.bid_key(latest) != key:
+                return 0.2
+            left = self.close_stamp(latest) - time.time()
+            if left <= 0:
+                return None
+            if left > threshold:
                 gap = left - threshold
                 due = gap if due is None else min(due, gap)
+                continue
+            p = self.eng.current(latest)
+            if not p:
+                return None
+            if label == "Unsold":
+                e = discord.Embed(color=0xFFA94D, title="⏳ No bids yet",
+                                  description=f"**{p['name']}** goes unsold <t:{self.close_stamp(latest)}:R> unless a bid arrives.")
+            else:
+                t = self.eng.team_by_id(latest["current_team"])
+                if not t:
+                    return None
+                e = discord.Embed(color=0xFFA94D, title=f"🔔 Going {label}!",
+                                  description=f"**{p['name']}** — **{t['name']}** at **{self.money(latest, latest['current_bid'])}**. Last chance to bid!")
+            msg = await self.say(latest, embed=e)
+            if msg:
+                state[1].add(label)
+            else:
+                log.warning("auction %s: failed to send %s warning; will retry", aid, label)
+                due = 0.5 if due is None else min(due, 0.5)
+                break
         return due
 
-    def _queue_bid_announce(self, aid, prev_team, snapshot=None):
-        """Coalesce accepted bids and retain the latest accepted bid snapshot."""
-        state = self.bid_announce_state.get(aid)
-        if state is None:
-            self.bid_announce_state[aid] = {
-                "previous_team": prev_team, "count": 1, "snapshot": snapshot
-            }
-        else:
-            # Latest bid's previous leader, player, amount and clock stay aligned.
-            state["previous_team"] = prev_team
-            state["snapshot"] = snapshot
-            state["count"] += 1
+    def _queue_bid_announce(self, aid, prev_team, snapshot):
+        """Queue every accepted bid in acceptance order, with its own snapshot."""
+        self.bid_announce_state.setdefault(aid, []).append((prev_team, snapshot))
         task = self.bid_announce_tasks.get(aid)
-        if task and not task.done():
-            return
-        self.bid_announce_tasks[aid] = self.bot.loop.create_task(self._flush_bid_announce(aid))
+        if not task or task.done():
+            self.bid_announce_tasks[aid] = self.bot.loop.create_task(self._flush_bid_announce(aid))
 
     async def _flush_bid_announce(self, aid):
         try:
-            await asyncio.sleep(0.05)  # Brief debounce; coalesce simultaneous bids with less announcement latency
-            state = self.bid_announce_state.pop(aid, None)
-            if state:
-                await self.announce_bid(aid, state["previous_team"], state["count"], state.get("snapshot"))
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("coalesced auction bid announcement failed")
+            while self.bid_announce_state.get(aid):
+                prev_team, snapshot = self.bid_announce_state[aid].pop(0)
+                try:
+                    await self.announce_bid(aid, prev_team, snapshot)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    log.exception("auction %s: bid announcement failed", aid)
         finally:
             self.bid_announce_tasks.pop(aid, None)
-            # A bid may have arrived just as this task was finishing. Schedule it
-            # without incrementing the coalesced bid count (no new bid occurred).
-            if aid in self.bid_announce_state:
-                self.bid_announce_tasks[aid] = self.bot.loop.create_task(self._flush_bid_announce(aid))
+            if not self.bid_announce_state.get(aid):
+                self.bid_announce_state.pop(aid, None)
 
-    async def announce_bid(self, aid, prev_team, bid_count=1, snapshot=None):
-        # Use the accepted bid captured under the bid lock. Re-reading after
-        # debounce could announce the next lot if this bid closes immediately.
-        if snapshot:
-            a, p, t = snapshot["auction"], snapshot["player"], snapshot["team"]
-            next_bid = snapshot["next_bid"]
-        else:
-            a = self.eng.get(aid)
-            p = self.eng.current(a)
-            if not p or not a["current_team"]:
-                return
-            t = self.eng.team_by_id(a["current_team"])
-            next_bid = self.eng.min_bid(a, p)
-        prev = self.eng.team_by_id(prev_team) if prev_team else None
-        title = f"💰 {t['name']} bids {self.money(a, a['current_bid'])}"
-        if bid_count > 1:
-            title += f" ({bid_count} rapid bids grouped)"
-        e = discord.Embed(color=GREEN, title=title,
-                          description=f"**{p['name']}**" + (f" • outbid **{prev['name']}**" if prev else " • opening bid"))
-        e.add_field(name="Next bid", value=self.money(a, next_bid))
-        if a["deadline"]:
-            e.add_field(name="Sold in", value=f"<t:{self.close_stamp(a)}:R>")
-        # Send the accepted bid first. Clearing the old countdown notice can require
-        # another Discord API request, so do that after the public bid is visible.
-        await self.say(a, embed=e)
-        self.bot.loop.create_task(self._bid_housekeeping(aid))
-        self.boards(aid)
+    async def drain_bids(self, aid):
+        task = self.bid_announce_tasks.get(aid)
+        if task and task is not asyncio.current_task():
+            await task
 
-    async def _bid_housekeeping(self, aid):
+    async def retire_bid(self, aid, status):
+        """Retire only the last bid's timer; never edit a sold/unsold result."""
+        record = self.active_bid_messages.pop(aid, None)
+        if not record:
+            return
+        msg, embed = record
         try:
-            await self.clear_notices(aid)
-        except Exception:
-            log.exception("could not clear auction countdown notice after bid")
+            for i, field in enumerate(embed.fields):
+                if field.name == "Closes":
+                    embed.set_field_at(i, name="Bid window", value=status, inline=field.inline)
+                    break
+            await msg.edit(embed=embed)
+        except discord.HTTPException:
+            log.warning("auction %s: could not retire old bid timer", aid, exc_info=True)
+
+    async def announce_bid(self, aid, prev_team, snapshot):
+        a, p, t = snapshot["auction"], snapshot["player"], snapshot["team"]
+        prev = self.eng.team_by_id(prev_team) if prev_team else None
+        e = discord.Embed(color=GREEN, title=f"💰 {t['name']} bids {self.money(a, a['current_bid'])}",
+                          description=f"**{p['name']}**" + (f" • outbid **{prev['name']}**" if prev else " • opening bid"))
+        e.add_field(name="Next bid", value=self.money(a, snapshot["next_bid"]))
+        live = self.bid_key(self.eng.get(aid)) == self.bid_key(a)
+        if live and a["deadline"]:
+            e.add_field(name="Closes", value=f"<t:{self.close_stamp(a)}:R> (unless outbid)")
+        else:
+            e.add_field(name="Bid window", value="Superseded or closed")
+        msg = await self.say(a, embed=e)
+        if not msg:
+            log.warning("auction %s: accepted bid announcement could not be sent", aid)
+        await self.retire_bid(aid, "Superseded by a newer bid")
+        if msg and live:
+            self.active_bid_messages[aid] = (msg, e)
+        self.boards(aid)
 
     async def refresh_lot_soon(self, aid):
         """Redraw the live player card after a bid. Bids that arrive meanwhile share one more redraw."""
@@ -979,6 +958,8 @@ class Auction(commands.Cog):
 
     async def finish_lot_message(self, a_before, p, team=None, rtm=False, note=None):
         """Post a fresh per-player result; never reuse the live lot or bid messages."""
+        await self.drain_bids(a_before["id"])
+        await self.retire_bid(a_before["id"], "Bidding closed")
         a = self.eng.get(a_before["id"])
         auction_ch = await self.channel_of(a)
         if not auction_ch:
@@ -1019,6 +1000,7 @@ class Auction(commands.Cog):
             try:
                 return await ch.send(text, **kw)
             except discord.HTTPException:
+                log.warning("auction %s: message send failed", a["id"], exc_info=True)
                 return None
 
     # ================================================================================================ the automatic loop
@@ -1032,40 +1014,33 @@ class Auction(commands.Cog):
                     a = self.eng.get(aid)
                     if not a or a["status"] != "live":
                         return
+                    if aid in self.posting:
+                        await asyncio.sleep(0.1)
+                        continue
                     if not a["current_player"]:
-                        # Manual mode must not nominate players automatically.
-                        # Staff use +auction next to advance after each result.
                         if not a["auto_next"]:
                             return
-                        if not await self._advance(aid):
-                            return
+                        async with self._lock(aid):
+                            latest = self.eng.get(aid)
+                            if not latest or latest["status"] != "live":
+                                return
+                            if not latest["current_player"] and not await self._advance(aid):
+                                return
                         continue
-                    left = (a["deadline"] or 0) - time.time()
+                    left = self.close_stamp(a) - time.time()
                     if left > 0:
-                        wait = left
                         nxt = await self.warn_due(aid, a, left)
-                        if nxt is not None:
-                            wait = min(left, max(0.2, nxt))
                         ev = self._event(aid)
                         ev.clear()
-                        # Do not lose a bid wake-up between reading the deadline and clearing the event.
                         latest = self.eng.get(aid)
-                        if not latest or latest["deadline"] != a["deadline"]:
+                        if self.bid_key(latest) != self.bid_key(a):
                             continue
+                        left = self.close_stamp(latest) - time.time()
+                        if left <= 0:
+                            continue
+                        wait = left if nxt is None else min(left, max(0.05, nxt))
                         try:
                             await asyncio.wait_for(ev.wait(), wait)
-                        except asyncio.TimeoutError:
-                            pass
-                        continue
-                    if left > -CLOSE_GRACE:
-                        # clock is at zero: give late bids still on their way a moment to arrive
-                        ev = self._event(aid)
-                        ev.clear()
-                        latest = self.eng.get(aid)
-                        if not latest or latest["deadline"] != a["deadline"]:
-                            continue
-                        try:
-                            await asyncio.wait_for(ev.wait(), max(0.01, left + CLOSE_GRACE))
                         except asyncio.TimeoutError:
                             pass
                         continue
@@ -1114,8 +1089,14 @@ class Auction(commands.Cog):
                 names = ", ".join(s["name"] for s in skipped[:8]) + ("…" if len(skipped) > 8 else "")
                 await self.say(a, f"⏭️ Skipped (no team can afford or take them): {names}")
             if p:
-                self.eng.start_lot(aid, p["id"])
-                await self.post_lot(aid)
+                if not self.eng.start_lot(aid, p["id"]):
+                    return False
+                self.posting.add(aid)
+                try:
+                    await self.clear_notices(aid)
+                    await self.post_lot(aid)
+                finally:
+                    self.posting.discard(aid)
                 self.boards(aid)
                 return True
             left = self.eng.unsold_count(aid)
@@ -1144,7 +1125,7 @@ class Auction(commands.Cog):
 
     async def _close_locked(self, aid):
         a = self.eng.get(aid)
-        if not a or not a["current_player"] or (a["deadline"] or 0) + CLOSE_GRACE > time.time():
+        if not a or a["status"] != "live" or not a["current_player"] or self.close_stamp(a) > time.time():
             return
         p = self.eng.current(a)
         # Freeze the original player card at zero before the sold/unsold result
@@ -1169,6 +1150,8 @@ class Auction(commands.Cog):
 
     async def _finish(self, aid, why):
         self.eng.finish(aid)
+        await self.drain_bids(aid)
+        await self.retire_bid(aid, "Auction ended")
         a = self.eng.get(aid)
         await self.clear_notices(aid)
         self.boards(aid)
@@ -1214,7 +1197,10 @@ class Auction(commands.Cog):
         async with self._lock(lock_id):
             before = self.eng.live(interaction.guild_id)
             prev = before["current_team"] if before else None
-            ok, msg, aid = self.eng.place_bid(interaction.guild_id, interaction.user.id, raw, "btn")
+            if before and before["current_player"] and time.time() >= self.close_stamp(before):
+                ok, msg, aid = False, "The bidding window has closed.", before["id"]
+            else:
+                ok, msg, aid = self.eng.place_bid(interaction.guild_id, interaction.user.id, raw, "btn")
             a = self.eng.get(aid) if aid else None
             # Queue the accepted bid while still holding the same lock. This
             # preserves true bid order if concurrent interactions finish their
@@ -1281,12 +1267,19 @@ class Auction(commands.Cog):
         async with self._lock(latest["id"]):
             before = self.eng.live(m.guild.id)
             prev = before["current_team"] if before else None
-            ok, msg, aid = self.eng.place_bid(m.guild.id, m.author.id, raw, source)
+            if before and before["current_player"] and time.time() >= self.close_stamp(before):
+                ok, msg, aid = False, "The bidding window has closed.", before["id"]
+            else:
+                ok, msg, aid = self.eng.place_bid(m.guild.id, m.author.id, raw, source)
             a = self.eng.get(aid) if aid else None
             if ok:
                 # Keep the announcement state in the same serialization order
                 # as the bid writes, not in post-lock task scheduling order.
-                self._queue_bid_announce(aid, prev)
+                player = self.eng.current(a)
+                team = self.eng.team_by_id(a["current_team"])
+                snapshot = {"auction": dict(a), "player": dict(player), "team": dict(team),
+                            "next_bid": self.eng.min_bid(a, player)}
+                self._queue_bid_announce(aid, prev, snapshot)
         if ok:
             self._wake(aid)
             return
@@ -1660,6 +1653,11 @@ class Auction(commands.Cog):
         for aid in ids:
             doomed += [(r["channel_id"], r["message_id"]) for r in self.db.execute("SELECT channel_id,message_id FROM auction_logmsg WHERE auction_id=?", (aid,)).fetchall()]
         for aid in ids:
+            task = self.bid_announce_tasks.get(aid)
+            self.bid_announce_state.pop(aid, None)
+            if task and not task.done():
+                task.cancel()
+            await self.retire_bid(aid, "Auction reset")
             await self.clear_notices(aid)
             task = self.loops.pop(aid, None)
             if task and not task.done():
@@ -1866,6 +1864,9 @@ class Auction(commands.Cog):
         await ctx.send(f"↩️ **{p['name']}** goes to the back of the queue.")
 
     async def _note_message(self, a, text):
+        await self.drain_bids(a["id"])
+        await self.retire_bid(a["id"], "Bidding closed")
+        await self.clear_notices(a["id"])
         ch = await self.channel_of(a)
         if ch and a["view_message"]:
             try:
@@ -1971,10 +1972,14 @@ class Auction(commands.Cog):
         a = self.active(ctx)
         if not a:
             return await ctx.send("No active auction.")
-        ok, r = self.eng.undo_bid(a["id"])
-        if ok:
-            self._wake(a["id"])
-            self.boards(a["id"])
+        async with self._lock(a["id"]):
+            ok, r = self.eng.undo_bid(a["id"])
+            if ok:
+                await self.drain_bids(a["id"])
+                await self.retire_bid(a["id"], "Bid undone")
+                await self.clear_notices(a["id"])
+                self._wake(a["id"])
+                self.boards(a["id"])
         await ctx.send(r)
 
     @commands.command(name="startunsolds", aliases=["unsolds", "bringunsolds"])
