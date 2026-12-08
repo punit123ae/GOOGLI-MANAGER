@@ -28,6 +28,7 @@ import discord
 from discord.ext import commands
 
 from . import ballparse
+from .report_delivery import DeliveryQueue
 from .utility import owner_or_whitelisted
 
 HANDCRICKET_BOT_ID = 753191385296928808
@@ -74,7 +75,8 @@ class BallTrack(commands.Cog):
         db.execute("CREATE INDEX IF NOT EXISTS idx_ball_raw_message ON ball_raw(message_id, id)")
         db.commit()
         self.active = {int(r["channel_id"]) for r in db.execute("SELECT channel_id FROM ball_channels WHERE active=1")}
-        self._timers = {}                                        # channel_id -> pending "post the analysis" task
+        self._delivery = DeliveryQueue(db, "ball")
+        self._delivery_task = None
         self._results = {}                                       # (channel, match start message, versions) -> analyse() result
 
     # ------------------------------------------------------------------ capture
@@ -142,22 +144,35 @@ class BallTrack(commands.Cog):
         text = ((content or "") + " " + " ".join(embed_text(e) for e in embeds or [])).lower()
         if not any(sig in text for sig in END_SIGNALS):
             return
-        old = self._timers.pop(channel_id, None)
-        if old and not old.done():
-            old.cancel()
-        self._timers[channel_id] = asyncio.get_running_loop().create_task(self._finish_later(channel_id))
+        matches = self._matches(channel_id)
+        if not matches:
+            return
+        match_id = matches[-1]["message_id"]
+        db = self.bot.db
+        if db.execute("SELECT 1 FROM ball_posted WHERE channel_id=? AND match_start=?", (channel_id, match_id)).fetchone():
+            return
+        self._delivery.enqueue(f"{channel_id}:{match_id}", {"match_id": match_id}, channel_id, AUTO_DELAY)
+        db.commit()
 
-    async def _finish_later(self, channel_id):
-        try:
-            await asyncio.sleep(AUTO_DELAY)
-            await self._post_analysis(channel_id)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("automatic ball analysis failed in channel %s", channel_id)
-        finally:
-            if self._timers.get(channel_id) is asyncio.current_task():
-                self._timers.pop(channel_id, None)
+    async def cog_load(self):
+        self._delivery_task = asyncio.create_task(self._delivery_loop())
+
+    def cog_unload(self):
+        if self._delivery_task:
+            self._delivery_task.cancel()
+
+    async def _delivery_loop(self):
+        await self.bot.wait_until_ready()
+        while not self.bot.is_closed():
+            for row in self._delivery.due():
+                try:
+                    await self._post_analysis(row)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    log.warning("Automatic analysis retry for %s: %s", row["job"], type(exc).__name__)
+                    self._delivery.retry(row["job"])
+            await asyncio.sleep(5)
 
     @staticmethod
     def _headline(result, info):
@@ -180,37 +195,54 @@ class BallTrack(commands.Cog):
             bits.append(f"⭐ MVP <@{info['mvp']}>")
         return "  •  ".join(bits)
 
-    async def _post_analysis(self, channel_id):
-        channel = self.bot.get_channel(channel_id)
-        if channel is None or channel_id not in self.active:
-            return
+    async def _post_analysis(self, row):
+        job, channel_id = row["job"], int(row["channel_id"])
+        match_id = int(json.loads(row["payload"])["match_id"])
         enabled, cards = self._auto_settings(channel_id)
-        matches = self._matches(channel_id)
-        if not enabled or not matches:
+        if not enabled or channel_id not in self.active:
+            self._delivery.cancel(job)
             return
-        match = matches[-1]
+        channel = self.bot.get_channel(channel_id)
+        if channel is None:
+            channel = await self.bot.fetch_channel(channel_id)
+        match = next((m for m in self._matches(channel_id) if m["message_id"] == match_id), None)
+        if match is None:
+            self._delivery.cancel(job)
+            return
         db = self.bot.db
-        if db.execute("SELECT 1 FROM ball_posted WHERE channel_id=? AND match_start=?", (channel_id, match["message_id"])).fetchone():
-            return                                               # this match was already posted
-        result, info = self._result_info(channel_id, match, channel.guild)
-        if result is None or len(result["balls"]) < 6:
-            return                                               # too little to analyse: stay quiet
-        # claim the match first: if sending fails we do not retry in a loop and flood the channel
+        existing = await self._delivery.reconcile(row, channel, self.bot.user.id)
+        if existing is None:
+            result, info = self._result_info(channel_id, match, channel.guild)
+            if result is None or len(result["balls"]) < 6:
+                self._delivery.cancel(job)
+                return
+            parts = list(cards)
+            if result["afks"] and "afk" not in parts:
+                parts.append("afk")
+            files = await self._render_cards(channel.guild, channel_id, match, result, info, parts)
+            if not files:
+                raise RuntimeError("No analysis cards generated")
+            if not self._auto_settings(channel_id)[0] or channel_id not in self.active:
+                for file in files:
+                    file.close()
+                self._delivery.cancel(job)
+                return
+            head = f"📊 **Match #{match['number']} analysis**" + (f" — {info['result']}" if info["result"] else "")
+            stars = self._headline(result, info)
+            if stars:
+                head += "\n" + stars
+            self._delivery.begin(job)
+            try:
+                message = await channel.send(head + "\n-# More: `+balltrack report` (every card), `player <name>`, `top`, `numbers`, `overs`. Turn this off with `+balltrack auto off`.\n-# " + self._delivery.marker(job),
+                                             files=files, allowed_mentions=discord.AllowedMentions.none())
+                existing = message.id
+            finally:
+                for file in files:
+                    file.close()
+        self._delivery.sent(job, existing)
         db.execute("INSERT OR IGNORE INTO ball_posted (channel_id, match_start, posted_at) VALUES (?,?,?)",
-                   (channel_id, match["message_id"], time.time()))
+                   (channel_id, match_id, time.time()))
         db.commit()
-        parts = list(cards)
-        if result["afks"] and "afk" not in parts:
-            parts.append("afk")
-        files = await self._render_cards(channel.guild, channel_id, match, result, info, parts)
-        if not files:
-            return
-        head = f"📊 **Match #{match['number']} analysis**" + (f" — {info['result']}" if info["result"] else "")
-        stars = self._headline(result, info)
-        if stars:
-            head += "\n" + stars
-        await channel.send(head + "\n-# More: `+balltrack report` (every card), `player <name>`, `top`, `numbers`, `overs`. Turn this off with `+balltrack auto off`.",
-                           files=files, allowed_mentions=discord.AllowedMentions.none())
 
     # ------------------------------------------------------------------ commands
     @commands.group(name="balltrack", aliases=["bbb", "ballby"], invoke_without_command=True)
@@ -888,9 +920,8 @@ class BallTrack(commands.Cog):
         self.bot.db.execute("INSERT INTO ball_auto (channel_id, enabled) VALUES (?,0) ON CONFLICT(channel_id) DO UPDATE SET enabled=0",
                             (ctx.channel.id,))
         self.bot.db.commit()
-        old = self._timers.pop(ctx.channel.id, None)
-        if old and not old.done():
-            old.cancel()
+        self.bot.db.execute("UPDATE report_delivery SET state='cancelled' WHERE scope='ball' AND channel_id=? AND state='pending'", (ctx.channel.id,))
+        self.bot.db.commit()
         await ctx.reply("⏹️ Automatic analysis is off here. `+balltrack report` still works.", mention_author=False)
 
     @bt_auto.command(name="cards")
