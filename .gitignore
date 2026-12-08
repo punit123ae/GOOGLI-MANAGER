@@ -24,3 +24,12 @@ __pycache__/
 .idea/
 .command_sync_hash
 brand_names.json
+
+# Private backup/recovery state (never commit tournament archives)
+backups/
+.restore-in-progress/
+restore-complete-*/
+restore-rolled-back-*/
+restore-validation-failed-*/
+noteam_state.json
+reserve_mapping.json
