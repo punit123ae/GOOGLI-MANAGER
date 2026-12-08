@@ -1524,29 +1524,7 @@ class PointsTable(commands.Cog):
         finally:
             conn.close()
 
-        # Keep the +result duplicate guard in step. The old number is only released when the
-        # points table no longer has a different match under it.
-        results_cog = self.bot.get_cog("ResultsCog")
-        if results_cog is not None:
-            results_cog._published_results.add((gid, str(new_no)))
-            if not old_still_in_table:
-                results_cog._published_results.discard((gid, str(old_no)))
-
-        # Tell +autoresult the new number is already posted so it doesn't post it a second time.
-        # (The old number's marker is left alone: a +result post never sets it, so a marker
-        # under the old number belongs to a different post.)
-        if new_no.isdigit():
-            try:
-                ac = sqlite3.connect("auto_results.db")
-                try:
-                    ac.execute("INSERT OR IGNORE INTO auto_posted (guild_id, match_no) VALUES (?, ?)",
-                               (gid, int(new_no)))
-                    ac.commit()
-                finally:
-                    ac.close()
-            except sqlite3.Error:
-                pass
-
+        # Publication identity follows the actual scorecard, not the displayed match number.
         new_content = content[:header.start(1)] + new_no + content[header.end(1):]
         edit_ok = True
         try:

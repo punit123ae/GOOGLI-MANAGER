@@ -176,7 +176,8 @@ class ResultsCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.result_channels = _load_config()
-        self._published_results: set[tuple[int, str]] = set()
+        from .result_identity import publisher_for
+        self._publisher = publisher_for(bot)
 
     async def cog_check(self, ctx: commands.Context) -> bool:
         # Resolve authorization per command, rather than granting cog-wide access.
@@ -249,6 +250,8 @@ class ResultsCog(commands.Cog):
                 await ctx.reply("❌ I couldn't access the replied scorecard message. If it was forwarded, reply to the forwarded message itself.", mention_author=False)
                 return
 
+        if getattr(getattr(scorecard_message, "guild", None), "id", None) != ctx.guild.id:
+            return await ctx.reply("The scorecard must belong to this server.", mention_author=False)
         image_bytes = None
         image_filename = "scorecard.png"
         image_url = None
@@ -481,31 +484,21 @@ class ResultsCog(commands.Cog):
                 pass
             return
 
-        result_key = (ctx.guild.id, str(match_no).strip())
-        if result_key in self._published_results:
-            await ctx.send(f"❌ Match {match_no} already has a result published by this bot session.")
-            return
-
         result_message = (
             f"# __Match {match_no}__\n"
             f"**{team_a} vs {team_b}**\n\n"
             f"> ***[{winner}]({image_url}) {margin}***"
         )
-
         try:
-            self._published_results.add(result_key)
-            await channel.send(
-                result_message,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
+            sent = await self._publisher.publish(ctx.guild.id, scorecard_message.id, match_no, channel,
+                                                 self.bot.user.id, result_message,
+                                                 allowed_mentions=discord.AllowedMentions.none())
         except discord.Forbidden:
-            self._published_results.discard(result_key)
-            await ctx.send("❌ I can't post in the results channel. Check my channel permissions.")
-            return
-        except discord.HTTPException:
-            self._published_results.discard(result_key)
-            await ctx.send("❌ Discord couldn't send the result. Please try again.")
-            return
+            return await ctx.send("❌ I can't post or verify results in the results channel. Check my permissions.")
+        except (discord.HTTPException, RuntimeError) as exc:
+            return await ctx.send(f"❌ Result delivery not confirmed ({type(exc).__name__}). Retry with the same scorecard; it will check previous delivery first.")
+        if sent is None:
+            return await ctx.send("This scorecard already has a confirmed result.")
 
         await ctx.send(f"✅ Match {match_no} result posted in {channel.mention}.")
 

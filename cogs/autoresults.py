@@ -36,6 +36,7 @@ from discord.ext import commands
 from .matchnumbers import reserve_numbers_for
 from .reserve_storage import reserve_db_path
 from .results import _load_config, _scorecard_image_candidates
+from .result_identity import publisher_for
 from .utility import owner_or_whitelisted
 
 TEAM_DB = "team_registration.db"
@@ -144,6 +145,7 @@ def result_text(match_no, winner, loser, margin, url):
 class AutoResults(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        self._publisher = publisher_for(bot)
         conn = sqlite3.connect(AUTO_DB)
         try:
             conn.execute(
@@ -165,15 +167,6 @@ class AutoResults(commands.Cog):
         try:
             return {r[0] for r in conn.execute(
                 "SELECT match_no FROM auto_posted WHERE guild_id=?", (guild_id,))}
-        finally:
-            conn.close()
-
-    def _mark_posted(self, guild_id, match_no):
-        conn = sqlite3.connect(AUTO_DB)
-        try:
-            conn.execute("INSERT OR IGNORE INTO auto_posted (guild_id, match_no) VALUES (?, ?)",
-                         (guild_id, match_no))
-            conn.commit()
         finally:
             conn.close()
 
@@ -320,8 +313,13 @@ class AutoResults(commands.Cog):
             await ctx.reply("❌ I couldn't find any matches in that post. Reply to a `+schedule` post "
                             "or a reserve `MATCHDAY` post.", mention_author=False)
             return
+        if len({n for n, *_ in parsed}) != len(parsed):
+            return await ctx.reply("The schedule repeats a match number. Use separate, unambiguous schedule posts.", mention_author=False)
         entries = [(n, a, b, c, schedule_msg) for n, a, b, c in parsed]
-        posted_before = set() if force else self._already_posted(ctx.guild.id)
+        # Existing number-only rows are retained as unresolved legacy records.
+        # Explicit force remains the owner's way to confirm a historical number.
+        posted_before = set() if force else (self._already_posted(ctx.guild.id) |
+                                               self._publisher.schedule_numbers(ctx.guild.id, schedule_msg.id))
 
         status = await ctx.send(f"⏳ Looking for scorecards for **{len(entries)}** matches...")
         async with self._new_session() as session:
@@ -345,21 +343,20 @@ class AutoResults(commands.Cog):
         if not await self._ask_yes(ctx):
             return
 
-        results_cog = self.bot.get_cog("ResultsCog")
         posted = 0
         for n in sorted(found):  # strictly first match -> last match
-            winner, loser, margin, url, _msg = found[n]
+            winner, loser, margin, url, scorecard = found[n]
             try:
-                await result_channel.send(result_text(n, winner, loser, margin, url),
-                                          allowed_mentions=discord.AllowedMentions.none())
-            except discord.HTTPException as exc:
-                await ctx.send(f"❌ Stopped at Match {n}: {exc}. Posted {posted} so far; "
-                               "fix it and run `+autoresult` again.")
+                sent = await self._publisher.publish(ctx.guild.id, scorecard.id, n, result_channel,
+                                                     self.bot.user.id, result_text(n, winner, loser, margin, url),
+                                                     schedule_id=schedule_msg.id, force=force,
+                                                     allowed_mentions=discord.AllowedMentions.none())
+            except (discord.HTTPException, RuntimeError) as exc:
+                await ctx.send(f"❌ Stopped at Match {n}: {type(exc).__name__}. Posted {posted} so far; "
+                               "retry with the same schedule to verify delivery.")
                 return
-            self._mark_posted(ctx.guild.id, n)
-            if results_cog is not None:
-                results_cog._published_results.add((ctx.guild.id, str(n)))
-            posted += 1
+            if sent is not None:
+                posted += 1
         await ctx.send(f"✅ Posted **{posted}** result(s) in {result_channel.mention}, in match order."
                        + (f"\n⚠️ {len(problems)} match(es) were skipped (see the preview)." if problems else ""))
 
@@ -421,7 +418,10 @@ class AutoResults(commands.Cog):
         async for msg in source.history(limit=HISTORY_LIMIT, oldest_first=True):
             hit = POST_RE.match(msg.content or "")
             if hit and msg.author.id == self.bot.user.id:
-                existing[int(hit.group(1))] = msg.content  # a later post replaces an earlier one
+                n = int(hit.group(1))
+                if n in existing and existing[n] != msg.content:
+                    return await status.edit(content=f"❌ Multiple different results share Match {n}. Rebuild stopped before changing anything; separate the stages or choose a dedicated results channel.")
+                existing[n] = msg.content
                 old_messages.append(msg)
         if not existing:
             await status.edit(content="❌ I found no `# __Match N__` result posts made by me in "
@@ -453,8 +453,7 @@ class AutoResults(commands.Cog):
             if len(problems) > 10:
                 lines.append(f"• ...and {len(problems) - 10} more")
         if delete_old:
-            lines.append(f"\n🗑️ This will **delete my {len(old_messages)} old result posts** in "
-                         f"{source.mention} and re-post all {len(merged)} in order.")
+            lines.append(f"\n🗑️ This will copy all {len(merged)} results in order first, then remove my {len(old_messages)} old posts from {source.mention} only after all new posts succeed.")
         else:
             lines.append(f"\nNothing will be deleted. All {len(merged)} results will be posted in "
                          f"{destination.mention}.")
@@ -463,6 +462,16 @@ class AutoResults(commands.Cog):
         if not await self._ask_yes(ctx):
             return
 
+        posted = 0
+        for n in order:
+            try:
+                await destination.send(merged[n], allowed_mentions=discord.AllowedMentions.none())
+            except discord.HTTPException as exc:
+                await ctx.send(f"❌ Stopped at Match {n}: {exc}. Posted {posted}/{len(order)}. "
+                               "Original result messages have not been deleted. Review partial copies before retrying.")
+                return
+            posted += 1
+            await asyncio.sleep(0.6)
         if delete_old:
             deleted = 0
             for msg in old_messages:
@@ -476,23 +485,10 @@ class AutoResults(commands.Cog):
                 await asyncio.sleep(0.4)
             if deleted < len(old_messages):
                 await ctx.send(f"⚠️ I could only delete {deleted}/{len(old_messages)} old posts "
-                               "(missing Manage Messages?). Not re-posting, to avoid duplicates.")
+                               "(missing Manage Messages?). New copies were posted first; review remaining duplicate posts.")
                 return
 
-        results_cog = self.bot.get_cog("ResultsCog")
-        posted = 0
-        for n in order:
-            try:
-                await destination.send(merged[n], allowed_mentions=discord.AllowedMentions.none())
-            except discord.HTTPException as exc:
-                await ctx.send(f"❌ Stopped at Match {n}: {exc}. Posted {posted}/{len(order)}. "
-                               "Run `+rebuildresults #other-channel` to post the full list somewhere safe.")
-                return
-            self._mark_posted(ctx.guild.id, n)
-            if results_cog is not None:
-                results_cog._published_results.add((ctx.guild.id, str(n)))
-            posted += 1
-            await asyncio.sleep(0.6)
+
         await ctx.send(f"✅ Re-posted **{posted}** results in {destination.mention}, in order "
                        f"(Match {order[0]} → {order[-1]}). After this, run `+syncresult` from the first "
                        "post if you want the points table to pick up the reserved results.")
