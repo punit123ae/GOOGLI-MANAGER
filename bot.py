@@ -11,7 +11,7 @@ import discord
 from discord.ext import commands
 from dotenv import load_dotenv
 
-import cogs.ratelimit_guard  # noqa: F401  (retries proxy 429s for every command; patches discord.py on import)
+import cogs.ratelimit_guard  # noqa: F401  (paces HTTP requests; discord.py handles native rate limits)
 
 try:   # fewer glibc memory arenas: image threads otherwise each keep their own pile of freed memory
     import ctypes
@@ -85,7 +85,7 @@ class GoogIManagerBot(commands.Bot):
         print("Slash commands synced to the configured server.")
 
     async def setup_hook(self):
-        # Drawing images happens in worker threads; two are plenty and keep memory down.
+        # Drawing images happens in a small worker pool to limit memory usage.
         import concurrent.futures
         asyncio.get_running_loop().set_default_executor(
             concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="googli"))
@@ -355,4 +355,5 @@ def _run_forever_guarded():
         raise SystemExit(1)
 
 
-_run_forever_guarded()
+if __name__ == "__main__":
+    _run_forever_guarded()
