@@ -118,6 +118,8 @@ class TeamInfoMixedView(discord.ui.View):
         self.owner_id = ctx.author.id
         self.roster_embed = roster_embed
         self.renderer = renderer
+        self._page_lock = asyncio.Lock()
+        self._page_expired = False
         self.index = 0
         self.message = None
         self._sync()
@@ -144,22 +146,27 @@ class TeamInfoMixedView(discord.ui.View):
         return True
 
     async def _show(self, interaction, index):
-        self.index = max(0, min(index, self.page_count - 1))
-        self._sync()
-        if self.index == 0:
-            await interaction.response.edit_message(
-                embed=self.roster_embed, attachments=[], view=self
-            )
-            return
-        await interaction.response.defer()   # drawing can take a few seconds on a small host
-        try:
-            png = await asyncio.to_thread(self.renderer.render, self.index)
-        except Exception as exc:
-            print(f"[teaminfo] page render failed: {type(exc).__name__}: {exc}", flush=True)
-            await interaction.followup.send("I couldn't draw that page. Check the bot logs.", ephemeral=True)
-            return
-        file = discord.File(io.BytesIO(png), filename="teaminfo.png")
-        await interaction.edit_original_response(embed=None, attachments=[file], view=self)
+        await interaction.response.defer()
+        async with self._page_lock:
+            if self._page_expired:
+                return
+            page = max(0, min(index, self.page_count - 1))
+            if page == 0:
+                self.index = page
+                self._sync()
+                await interaction.edit_original_response(embed=self.roster_embed, attachments=[], view=self)
+                return
+            try:
+                from .h2h import render_png
+                png = await render_png(self.renderer.render, page)
+            except Exception as exc:
+                print(f"[teaminfo] page render failed: {type(exc).__name__}: {exc}", flush=True)
+                await interaction.followup.send("I couldn't draw that page. Check the bot logs.", ephemeral=True)
+                return
+            self.index = page
+            self._sync()
+            file = discord.File(io.BytesIO(png), filename="teaminfo.png")
+            await interaction.edit_original_response(embed=None, attachments=[file], view=self)
 
     @discord.ui.button(label="Previous", emoji="◀️", style=discord.ButtonStyle.secondary, row=0)
     async def previous(self, interaction, button):
@@ -190,13 +197,15 @@ class TeamInfoMixedView(discord.ui.View):
         await self._show(interaction, 3)
 
     async def on_timeout(self):
-        self.clear_items()
-        self.roster_embed = None
-        if self.message:
-            try:
-                await self.message.edit(view=None)
-            except discord.HTTPException:
-                pass
+        async with self._page_lock:
+            self._page_expired = True
+            self.clear_items()
+            self.roster_embed = None
+            if self.message:
+                try:
+                    await self.message.edit(view=None)
+                except discord.HTTPException:
+                    pass
 
 
 class TeamCommandsB:

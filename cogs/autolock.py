@@ -120,20 +120,18 @@ class AutoLock(commands.Cog):
                 overwrite=overwrite,
                 reason=f"Auto-lock: raw match statistics posted by HandCricket ({HAND_CRICKET_BOT_ID})",
             )
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            # The remote permission operation may have succeeded before the connection
+            # failed. Keep the recovery record so stopautolock can restore it.
+            print(f"[autolock] permission update failed: {type(exc).__name__}", flush=True)
+            return
+        try:
             await channel.send(
                 "🔒 Channel locked automatically after HandCricket posted the raw match statistics.",
                 allowed_mentions=discord.AllowedMentions.none(),
             )
-        except (discord.Forbidden, discord.HTTPException):
-            # Don't erase a previously saved original permission on a later retry.
-            if not already_managed:
-                self.db.execute(
-                    """UPDATE autolock_channels
-                       SET original_send_messages=NULL, locked_by_autolock=0
-                       WHERE guild_id=? AND channel_id=?""",
-                    (guild_id, channel_id),
-                )
-                self.db.commit()
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            print(f"[autolock] notification failed: {type(exc).__name__}", flush=True)
 
     @commands.command(name="autolock")
     async def autolock(self, ctx, channel: discord.TextChannel = None):

@@ -57,24 +57,40 @@ def trim_memory():
         pass
 
 
-async def render_png(func, *args):
+async def render_png(func, *args, **kwargs):
     """Run a Pillow renderer in a worker thread, one at a time."""
     global _RENDER_LOCK
     if _RENDER_LOCK is None:
         _RENDER_LOCK = asyncio.Semaphore(1)
     async with _RENDER_LOCK:
+        work = asyncio.create_task(asyncio.to_thread(func, *args, **kwargs))
         try:
-            return await asyncio.to_thread(func, *args)
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            # A cancelled await does not stop its worker. Retain the semaphore
+            # until that worker actually finishes, preventing overlapping renders.
+            try:
+                await work
+            except Exception:
+                pass
+            raise
         finally:
-            trim_memory()
+            await asyncio.to_thread(trim_memory)
 
 
 def on_cooldown(user_id):
     """Seconds left before this user may draw another image (0 when free); starts the timer if free."""
-    wait = COOLDOWN_SECONDS - (time.monotonic() - _last_use.get(user_id, -1e9))
+    now = time.monotonic()
+    wait = COOLDOWN_SECONDS - (now - _last_use.get(user_id, -1e9))
     if wait > 0:
         return wait
-    _last_use[user_id] = time.monotonic()
+    if len(_last_use) >= 2048:
+        for uid, used_at in list(_last_use.items()):
+            if now - used_at >= COOLDOWN_SECONDS:
+                _last_use.pop(uid, None)
+        if len(_last_use) >= 2048:
+            return COOLDOWN_SECONDS  # backpressure rather than unlimited cache growth
+    _last_use[user_id] = now
     return 0
 
 
@@ -89,6 +105,7 @@ class ImagePager(discord.ui.View):
         super().__init__(timeout=180)
         self.owner_id = ctx.author.id
         self.pages = [first_png] + [None] * (count - 1)
+        self._page_lock = asyncio.Lock()
         self.render_page = render_page
         self.filename = filename
         self.index = 0
@@ -127,18 +144,22 @@ class ImagePager(discord.ui.View):
         return True
 
     async def _show(self, interaction, index):
-        self.index = max(0, min(index, len(self.pages) - 1))
-        self._sync()
         await interaction.response.defer()
-        if self.pages[self.index] is None:
-            try:
-                self.pages[self.index] = await render_png(self.render_page, self.index)
-            except Exception as exc:
-                print(f"[pager] page render failed: {type(exc).__name__}: {exc}", flush=True)
-                await interaction.followup.send("I couldn't draw that page. Check the bot logs.", ephemeral=True)
+        async with self._page_lock:
+            if not self.pages:
                 return
-        file = discord.File(io.BytesIO(self.pages[self.index]), filename=self.filename)
-        await interaction.edit_original_response(attachments=[file], view=self)
+            page = max(0, min(index, len(self.pages) - 1))
+            if self.pages[page] is None:
+                try:
+                    self.pages[page] = await render_png(self.render_page, page)
+                except Exception as exc:
+                    print(f"[pager] page render failed: {type(exc).__name__}: {exc}", flush=True)
+                    await interaction.followup.send("I couldn't draw that page. Check the bot logs.", ephemeral=True)
+                    return
+            self.index = page
+            self._sync()
+            file = discord.File(io.BytesIO(self.pages[page]), filename=self.filename)
+            await interaction.edit_original_response(attachments=[file], view=self)
 
     async def _previous(self, interaction):
         await self._show(interaction, self.index - 1)
@@ -155,13 +176,14 @@ class ImagePager(discord.ui.View):
         return callback
 
     async def on_timeout(self):
-        self.clear_items()
-        self.pages = []
-        if self.message is not None:
-            try:
-                await self.message.edit(view=None)
-            except discord.HTTPException:
-                pass
+        async with self._page_lock:
+            self.clear_items()
+            self.pages = []
+            if self.message is not None:
+                try:
+                    await self.message.edit(view=None)
+                except discord.HTTPException:
+                    pass
 
 
 def team_role_color(core, guild, team):

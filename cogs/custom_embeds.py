@@ -106,13 +106,16 @@ class CustomEmbeds(commands.Cog):
                 "thumbnail": "" if thumbnail == "-" else thumbnail,
                 "image": "" if image == "-" else image,
             }
+            embed = self.build_embed(payload)
+            if len(embed) > 6000:
+                return await ctx.send("The embed exceeds Discord's 6,000-character total limit. Nothing was saved.")
             self.db.execute(
                 "INSERT OR REPLACE INTO custom_embeds (guild_id, name, payload, created_by) VALUES (?, ?, ?, ?)",
                 (ctx.guild.id, name, json.dumps(payload), ctx.author.id),
             )
             self.db.commit()
             await ctx.send(f"Saved embed **{name}**. Posting it here now:")
-            await ctx.send(embed=self.build_embed(payload))
+            await ctx.send(embed=embed)
         except TimeoutError:
             await ctx.send("Setup timed out. Run `+embedcreate` to start again.")
 

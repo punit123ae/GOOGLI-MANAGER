@@ -710,7 +710,7 @@ class Qualify(commands.Cog):
             f"POINTS TOTAL: W={point_row['matches_won']} L={point_row['matches_lost']}"
             if point_row else "POINTS TOTAL: no row found"
         )
-        lines.append("HIGH VOLTAGES MATCH HISTORY (match_no blank = manual/unlinked entry):")
+        lines.append(f"{team.upper()} MATCH HISTORY (match_no blank = manual/unlinked entry):")
         for item in history:
             lines.append(
                 f"• row {item['id']}: {item['result']} | match_no={item['match_no'] or 'BLANK'} "

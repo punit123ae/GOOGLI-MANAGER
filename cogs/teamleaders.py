@@ -236,30 +236,34 @@ class TeamLeaders(commands.Cog):
                             mention_author=False)
             return
 
-        cooldown_row = core.db.execute("SELECT cooldown_seconds FROM team_ping_settings WHERE guild_id=?",
-                                       (ctx.guild.id,)).fetchone()
-        cooldown = int(cooldown_row["cooldown_seconds"]) if cooldown_row else 60
-        usage = core.db.execute("SELECT last_ping_at FROM team_ping_usage WHERE team_id=?", (team["id"],)).fetchone()
-        last_ping = float(usage["last_ping_at"]) if usage else 0.0
-        remaining = cooldown - (datetime.now(timezone.utc).timestamp() - last_ping)
-        if cooldown > 0 and remaining > 0:
-            await ctx.reply(f"Your team can be pinged again in **{int(remaining) + 1} seconds**.", mention_author=False)
-            return
+        import asyncio
+        locks = self.__dict__.setdefault("_ping_locks", {})
+        lock = locks.setdefault(team["id"], asyncio.Lock())
+        async with lock:
+            cooldown_row = core.db.execute("SELECT cooldown_seconds FROM team_ping_settings WHERE guild_id=?",
+                                           (ctx.guild.id,)).fetchone()
+            cooldown = int(cooldown_row["cooldown_seconds"]) if cooldown_row else 60
+            usage = core.db.execute("SELECT last_ping_at FROM team_ping_usage WHERE team_id=?", (team["id"],)).fetchone()
+            last_ping = float(usage["last_ping_at"]) if usage else 0.0
+            remaining = cooldown - (datetime.now(timezone.utc).timestamp() - last_ping)
+            if cooldown > 0 and remaining > 0:
+                await ctx.reply(f"Your team can be pinged again in **{int(remaining) + 1} seconds**.", mention_author=False)
+                return
 
-        try:
-            await ctx.send(
-                f"{role.mention} — **{discord.utils.escape_markdown(team['name'])}** needs your attention!",
-                allowed_mentions=discord.AllowedMentions(roles=[role], users=False, everyone=False))
-        except (discord.Forbidden, discord.HTTPException) as exc:
-            await ctx.reply(f"I couldn't send the team ping: `{type(exc).__name__}`. Check my channel permissions.",
-                            mention_author=False)
-            return
+            try:
+                await ctx.send(
+                    f"{role.mention} — **{discord.utils.escape_markdown(team['name'])}** needs your attention!",
+                    allowed_mentions=discord.AllowedMentions(roles=[role], users=False, everyone=False))
+            except (discord.Forbidden, discord.HTTPException) as exc:
+                await ctx.reply(f"I couldn't send the team ping: `{type(exc).__name__}`. Check my channel permissions.",
+                                mention_author=False)
+                return
 
-        core.db.execute(
-            "INSERT INTO team_ping_usage(team_id,last_ping_at) VALUES(?,?) "
-            "ON CONFLICT(team_id) DO UPDATE SET last_ping_at=excluded.last_ping_at",
-            (team["id"], datetime.now(timezone.utc).timestamp()))
-        core.db.commit()
+            core.db.execute(
+                "INSERT INTO team_ping_usage(team_id,last_ping_at) VALUES(?,?) "
+                "ON CONFLICT(team_id) DO UPDATE SET last_ping_at=excluded.last_ping_at",
+                (team["id"], datetime.now(timezone.utc).timestamp()))
+            core.db.commit()
 
     # ------------------------------------------------------------------ +teamchat (captain / vice)
     @commands.command(name="teamchat")
