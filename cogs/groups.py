@@ -13,6 +13,8 @@ import discord
 from discord.ext import commands
 
 from .matchnumbers import regular_offset
+from .reserve_storage import reserve_db_path
+from .stage_rename import rename_stage
 
 VS_EMOJI = "<:VS128:1559620966709993472>"
 from .utility import owner_or_whitelisted
@@ -350,57 +352,10 @@ class Groups(commands.Cog):
                     return
 
                 old_key = old_stage["stage_key"]
-                conn.execute("BEGIN IMMEDIATE")
-                for table, column in (
-                    ("group_styles", "group_key"),
-                    ("team_groups", "team_name_key"),
-                    ("team_groups", "group_key"),
-                    ("generated_fixtures", "group_key"),
-                ):
-                    rows = conn.execute(
-                        f"SELECT rowid AS row_id, {column} AS value FROM {table} WHERE guild_id=? AND {column} LIKE ?",
-                        (ctx.guild.id, old_key + "::%"),
-                    ).fetchall()
-                    for row in rows:
-                        suffix = row["value"].split("::", 1)[1]
-                        conn.execute(
-                            f"UPDATE {table} SET {column}=? WHERE rowid=?",
-                            (new_key + "::" + suffix, row["row_id"]),
-                        )
-
-                conn.execute(
-                    "UPDATE tournament_stages SET stage_key=?, stage_name=? WHERE guild_id=? AND stage_key=?",
-                    (new_key, new_name, ctx.guild.id, old_key),
-                )
-                conn.execute(
-                    "UPDATE stage_formats SET stage_key=? WHERE guild_id=? AND stage_key=?",
-                    (new_key, ctx.guild.id, old_key),
-                )
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
+                rename_stage(conn, ctx.guild.id, old_key, old_stage["stage_name"],
+                             new_key, new_name, "points_table.db", reserve_db_path(ctx.guild.id))
             finally:
                 conn.close()
-
-            # Reserve data is secondary: do not fail the stage rename if its schema differs.
-            reserve_db = os.path.join(os.path.dirname(__file__), "..", "reserve_matches.db")
-            if os.path.exists(reserve_db):
-                reserve_conn = sqlite3.connect(reserve_db)
-                try:
-                    reserve_conn.execute(
-                        "UPDATE reservations SET stage_name=? WHERE stage_name=? COLLATE NOCASE",
-                        (new_name, old_name),
-                    )
-                    reserve_conn.execute(
-                        "UPDATE reserve_stage_schedule_state SET stage_name=? WHERE stage_name=? COLLATE NOCASE",
-                        (new_name, old_name),
-                    )
-                    reserve_conn.commit()
-                except sqlite3.Error as exc:
-                    print(f"[groups] Stage renamed, but reserve-stage names were not updated: {exc}")
-                finally:
-                    reserve_conn.close()
 
             await status.edit(content=f"✅ Renamed **{old_name}** to **{new_name}**. Its groups, teams, format and fixtures were retained.")
         except Exception as exc:

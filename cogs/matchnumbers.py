@@ -23,18 +23,19 @@ import discord
 from discord.ext import commands
 
 GROUP_DB = "groups_schedule.db"
-RESERVE_DB = Path(__file__).resolve().parent.parent / "reserve_matches.db"
+from .reserve_storage import reserve_db_path
 
 
 def _norm(value):
     return " ".join(str(value).strip().casefold().split())
 
 
-def _reserve_ids_by_stage():
+def _reserve_ids_by_stage(guild_id):
     """{normalized stage name: [reservation ids in order]}"""
-    if not RESERVE_DB.is_file():
+    path = reserve_db_path(guild_id)
+    if not path.is_file():
         return {}
-    conn = sqlite3.connect(RESERVE_DB)
+    conn = sqlite3.connect(path)
     try:
         rows = conn.execute("SELECT id, stage_name FROM reservations ORDER BY id").fetchall()
     except sqlite3.Error:
@@ -52,7 +53,7 @@ def stage_blocks(conn, guild_id):
 
     `conn` is a connection to groups_schedule.db (row_factory = sqlite3.Row).
     """
-    reserves = _reserve_ids_by_stage()
+    reserves = _reserve_ids_by_stage(guild_id)
     blocks, start = [], 1
     stages = conn.execute(
         "SELECT stage_key, stage_name FROM tournament_stages WHERE guild_id=? ORDER BY created_at, rowid",
@@ -128,10 +129,11 @@ class MatchNumbers(commands.Cog):
     async def reservenumbers(self, ctx, *, stage_name: str = None):
         """List every reserved match with its tournament match number."""
         numbers = reserve_numbers_for(ctx.guild.id)
-        if not RESERVE_DB.is_file() or not numbers:
+        path = reserve_db_path(ctx.guild.id)
+        if not path.is_file() or not numbers:
             await ctx.send("There are no reserved matches yet.")
             return
-        conn = sqlite3.connect(RESERVE_DB)
+        conn = sqlite3.connect(path)
         try:
             rows = conn.execute(
                 "SELECT id, reserving_team, opposing_team, stage_name FROM reservations ORDER BY id"

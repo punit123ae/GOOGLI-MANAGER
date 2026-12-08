@@ -1,0 +1,11 @@
+# Reserve database migration
+
+**Do this before using reserve commands after deploying this revision.** Stop the bot cleanly and make an off-host copy of all databases/configuration. Do not delete or rename the original shared reserve_matches.db. The live bot now uses reserve_matches_<guild-id>.db and never reads the legacy file. Existing shared records remain quarantined until explicitly assigned; this is deliberate because the old schema has no guild ID.
+
+1. From the project root, run `python -m cogs.reserve_storage inspect`. Review the displayed legacy IDs, teams, stages and saved days against your actual tournament records and original schedule posts. Do not infer ownership from team names alone.
+2. Make a local mapping JSON file (do not commit it), for example `{"123456789":[1,2],"987654321":[3]}`. The numbers are examples, not actual server IDs. Leave ambiguous IDs out.
+3. While the bot is stopped, run `python -m cogs.reserve_storage import --mapping reserve_mapping.json --confirm-stopped`. It copies only assigned records and their saved day numbers, preserving reservation IDs. The ledger reserve_legacy_mappings.db prevents reassignment and duplicate imports. ID collisions fail rather than overwrite data. The legacy database is unchanged. If a multi-server import is interrupted, committed server batches remain mapped and rerunning the same mapping safely resumes remaining batches.
+4. Check the unresolved list and verify each server's records. Configure the server's default and per-stage reserve limits explicitly; legacy limits and old schedule message IDs are retained in the legacy database and are not assumed to belong to any server. Review old posts before generating replacement schedules.
+5. Keep the legacy database and mapping ledger backed up. Restart only after reviewing the imported records. Never delete or reset existing records to resolve an ID collision. If rollback is needed, stop the bot and restore the pre-change application and complete storage backup together; do not merge different versions' reserve databases by hand.
+
+Stage renaming now uses an attached-database transaction for the groups, points and current guild reserve database. It refuses WAL or unsupported journal modes rather than risk partial cross-database commits. Legacy unmapped rows are not renamed automatically.
