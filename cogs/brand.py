@@ -25,9 +25,17 @@ _BOT = re.compile(r"googli\s+manager", re.I)
 
 def _load():
     try:
-        _names.update(json.loads(STORE.read_text("utf-8")))
-    except (OSError, ValueError):
+        data = json.loads(STORE.read_text("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Invalid brand store")
+        with _lock:
+            _names.clear()
+            _names.update({str(k): v for k,v in data.items() if isinstance(v,str) and v.strip()})
+    except FileNotFoundError:
         pass
+    except (OSError, ValueError):
+        import logging
+        logging.getLogger(__name__).exception("Brand configuration could not be loaded")
 
 
 def _save():
@@ -46,12 +54,39 @@ def brand_of(guild_id):
     return _names.get(str(guild_id)) if guild_id else None
 
 
+def display_brand(guild):
+    return brand_of(getattr(guild, "id", None)) or getattr(guild, "name", None) or "Googli Manager"
+
+
+def brand_for_id(bot, guild_id):
+    return brand_of(guild_id) or display_brand(bot.get_guild(guild_id))
+
+
+def set_brand(guild_id, name):
+    # Write the candidate before publishing it in memory; a failed save leaves the old state.
+    with _lock:
+        candidate = dict(_names)
+        if name is None:
+            candidate.pop(str(guild_id), None)
+        else:
+            candidate[str(guild_id)] = name
+        tmp = STORE.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8") as f:
+            json.dump(candidate, f, ensure_ascii=False, indent=1)
+            f.flush()
+            import os
+            os.fsync(f.fileno())
+        tmp.replace(STORE)
+        _names.clear()
+        _names.update(candidate)
+
+
 def apply(text):
     """Return `text` with the bot / server name replaced by the current server's brand (unchanged when none is set)."""
     cur = _guild.get()
     if not cur or not isinstance(text, str) or not text:
         return text
-    brand = _names.get(str(cur[0]))
+    brand = _names.get(str(cur[0])) or cur[1]
     if not brand:
         return text
     gname = (cur[1] or "").casefold()
@@ -115,19 +150,19 @@ class Brand(commands.Cog):
         """Set the name printed on the bot's pictures: `+brandname My League`, `+brandname reset`."""
         current = _names.get(str(ctx.guild.id))
         if not text.strip():
-            return await ctx.send(f"Picture name: **{current}**" if current else "No picture name set; the bot's default is used. Set one with `+brandname <name>`.")
+            return await ctx.send(f"Picture name: **{current}**" if current else f"Default brand: **{display_brand(ctx.guild)}**. Set one with `+brandname <name>`.")
         if not await self._allowed(ctx):
             return await ctx.send("You need Manage Server (or bot staff) to change this.")
         if text.strip().lower() in ("reset", "off", "default", "clear"):
-            _names.pop(str(ctx.guild.id), None)
-            _save()
-            return await ctx.send("Picture name reset to the default.")
+            set_brand(ctx.guild.id, None)
+            return await ctx.send(f"Brand reset to **{display_brand(ctx.guild)}**.", allowed_mentions=discord.AllowedMentions.none())
         name = " ".join(text.split())[:40]
-        _names[str(ctx.guild.id)] = name
-        _save()
+        set_brand(ctx.guild.id, name)
         await ctx.send(f"Pictures from this server now say **{name}** instead of the bot name and server name (+auction, +lb, +stats and every other card). `+brandname reset` undoes it.",
                        allowed_mentions=discord.AllowedMentions.none())
 
 
 async def setup(bot):
+    from .competitions import Competitions
     await bot.add_cog(Brand(bot))
+    await bot.add_cog(Competitions(bot))

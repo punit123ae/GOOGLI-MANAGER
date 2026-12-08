@@ -1333,7 +1333,7 @@ class Utility(commands.Cog):
             captain_id = int(team["captain_id"])
             logo_url = str(team["logo_url"] or "").strip()
             embed = discord.Embed(
-                title="Kashmir Titans S1",
+                title=__import__("cogs.brand", fromlist=["display_brand"]).display_brand(ctx.guild),
                 description=(
                     f"{number}. **__Team name:__** **`{name}`**\n"
                     f"**__Team captain:__** <@{captain_id}>"
@@ -1431,7 +1431,7 @@ class Utility(commands.Cog):
         captain_id = int(team["captain_id"])
         logo_url = str(team["logo_url"] or "").strip()
         embed = discord.Embed(
-            title="Kashmir Titans S1",
+            title=__import__("cogs.brand", fromlist=["display_brand"]).display_brand(ctx.guild),
             description=(
                 f"{number}. **__Team name:__** **`{name}`**\n"
                 f"**__Team captain:__** <@{captain_id}>"

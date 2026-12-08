@@ -426,9 +426,10 @@ def render_card(category: str, stat_label: str, top: dict | None, rows: list[dic
     # server icon in the top-left ring (the right corner stays clear)
     cx, cy, r = LOGO
     if not _avatar(img, guild_icon, cx, cy, r):
-        badge = _badge()
-        if badge is not None:
-            img.paste(badge, (cx - badge.width // 2, cy - badge.height // 2), badge)
+        # A missing guild icon must not use another server's logo.
+        d.ellipse((cx-r, cy-r, cx+r, cy+r), fill=(20, 37, 65), outline=CYAN, width=2)
+        initials = "".join(part[0] for part in (server_name or "League").split()[:2]).upper()
+        _put(d, initials, 36, cx, cy, ICE, r*2-12, "m")
 
     if modern_background:      # the glow background has no baked-in text, so the labels are drawn here
         _put(d, (server_name or "LEADERBOARD").upper(), 52, 560, 112, ICE, 640, "m")

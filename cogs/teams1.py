@@ -562,8 +562,9 @@ class TeamCore:
         total = self.db.execute(
             "SELECT COUNT(*) FROM registered_teams WHERE guild_id=? AND status='approved'", (guild_id,)
         ).fetchone()[0]
+        from .brand import brand_for_id
         embed = discord.Embed(
-            title="🏏 Teams • KASHMIR TITANS",
+            title=f"🏏 Teams • {brand_for_id(self.bot, guild_id)}",
             description=f"Page {page + 1} of {max(1, (total + 9) // 10)}",
             color=discord.Color.from_rgb(55, 150, 255)
         )
@@ -635,7 +636,7 @@ class TeamCore:
                         captain_id = int(row["captain_id"])
                         logo_url = str(row["logo_url"] or "").strip()
                         team_embed = discord.Embed(
-                            title="Kashmir Titans S1",
+                            title=__import__("cogs.brand", fromlist=["brand_for_id"]).brand_for_id(self.bot, guild_id),
                             description=(f"{number}. **__Team name:__** **`{safe_name}`**\n"
                                          f"**__Team captain:__** <@{captain_id}>"),
                             color=discord.Color.from_rgb(55, 150, 255),

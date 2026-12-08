@@ -797,7 +797,8 @@ class Groups(commands.Cog):
         except (FileNotFoundError, sqlite3.Error):
             registered_names = set(role_by_team)
         stadium_by_team = {norm(row["team_name"]): int(row["channel_id"]) for row in home_stadiums}
-        lines = [f"# KASHMIR TITANS — {stage_name.upper()}", f"## ROUND {round_no}", f"## __GROUP {group['group_name']}__"]
+        from .brand import display_brand
+        lines = [f"# {display_brand(ctx.guild).upper()} — {stage_name.upper()}", f"## ROUND {round_no}", f"## __GROUP {group['group_name']}__"]
         ping_roles = []
         playing = set()
         for index, fixture in enumerate(fixtures, 1):
