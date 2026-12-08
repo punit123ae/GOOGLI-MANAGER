@@ -190,6 +190,16 @@ def fantasy_raw_points(rows, t=None):
     return batting_raw, bowling_raw, total_raw
 
 
+def fantasy_per_match_points(rows):
+    """Alternative scoring: apply the existing formula to each match independently."""
+    batting = bowling = 0.0
+    for row in rows:
+        bat, bowl, _ = fantasy_raw_points([row])
+        batting += bat
+        bowling += bowl
+    return batting, bowling, batting + bowling
+
+
 def impact_scores(rows, t=None):
     """Return batting and bowling ratings, each bounded from 0 to 99."""
     batting_raw, bowling_raw, _ = fantasy_raw_points(rows, t)
@@ -3337,6 +3347,50 @@ class Stats(commands.Cog):
             f"✅ Stats design for this server is now **Design {design} — {design_names[design]}**.",
             mention_author=False,
         )
+
+    @commands.command(name="fantasynew")
+    @commands.guild_only()
+    async def fantasy_new(self, ctx, *, player: str = ""):
+        """Read-only per-match fantasy totals. +fantasynew [player] [| competition]."""
+        competition = "MAIN TOURNAMENT"
+        if "|" in player:
+            player, requested = player.rsplit("|", 1)
+            requested = requested.strip().upper()
+            if requested in ("LAST GATE", "THE LAST GATE"):
+                competition = "THE LAST GATE"
+            elif requested not in ("MAIN", "MAIN TOURNAMENT"):
+                return await ctx.reply("Use MAIN TOURNAMENT or THE LAST GATE after the |.", mention_author=False)
+        player = player.strip()
+        if not player:
+            uid, name = ctx.author.id, ctx.author.name
+        else:
+            token = player.strip("<@!>")
+            if token.isdigit() and len(token) <= 19 and 0 < int(token) < 2**63:
+                uid = int(token)
+                member = ctx.guild.get_member(uid)
+                name = member.name if member else f"User {uid}"
+            else:
+                member, candidates = await self.find_member_by_name(ctx.guild, player)
+                if member is None:
+                    return await ctx.reply("Multiple matching members; use a mention or ID." if candidates else "Player not found. Use a mention, ID or username.", mention_author=False)
+                uid, name = member.id, member.name
+        rows = self.get_player_rows(ctx.guild.id, uid, competition)
+        if not rows:
+            return await ctx.reply(f"No imported stats for this player in {competition}.", mention_author=False)
+        bat, bowl, total = fantasy_per_match_points(rows)
+        _, _, old_total = fantasy_raw_points(rows)
+        caught, dropped, fielding = self.get_fielding_stats(ctx.guild.id, uid, competition)
+        embed = discord.Embed(title="Fantasy points — per-match formula",
+                              description=f"**{discord.utils.escape_markdown(name)}** | {competition}\n{len(rows)} imported matches",
+                              colour=discord.Colour.blue())
+        embed.add_field(name="Batting", value=f"{bat:.2f}")
+        embed.add_field(name="Bowling", value=f"{bowl:.2f}")
+        embed.add_field(name="Fielding (existing rule)", value=f"{fielding:.2f}")
+        embed.add_field(name="New total", value=f"**{total + fielding:.2f}**")
+        embed.add_field(name="Old total", value=f"{old_total + fielding:.2f}")
+        embed.add_field(name="Difference", value=f"{total-old_total:+.2f}")
+        embed.set_footer(text="Read-only comparison. Existing stats, ratings and leaderboards are unchanged.")
+        await ctx.reply(embed=embed, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
 
     @commands.command(name="stats")
     async def player_stats(self, ctx, *, user_id: str = None):
