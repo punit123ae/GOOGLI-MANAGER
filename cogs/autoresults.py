@@ -184,7 +184,9 @@ class AutoResults(commands.Cog):
 
     @staticmethod
     def _new_session():
+        from .network_safety import public_connector
         return aiohttp.ClientSession(
+            connector=public_connector(), trust_env=False,
             timeout=aiohttp.ClientTimeout(total=60),
             headers={"User-Agent": "Mozilla/5.0 (compatible; GOOGLI-MANAGER/1.0)",
                      "Referer": "https://discord.com/"},
@@ -212,12 +214,13 @@ class AutoResults(commands.Cog):
 
     @staticmethod
     async def _download(session, url):
+        from .network_safety import public_get, read_limited
         try:
-            async with session.get(url, allow_redirects=True) as resp:
+            async with public_get(session, url) as resp:
                 if resp.status != 200:
                     return None
-                body = await resp.read()
-                return body if body and len(body) <= 15 * 1024 * 1024 else None
+                body = await read_limited(resp, 15 * 1024 * 1024)
+                return body or None
         except (aiohttp.ClientError, TimeoutError):
             return None
 

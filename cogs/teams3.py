@@ -893,11 +893,12 @@ class TeamCommandsB:
                 "User-Agent": "Mozilla/5.0 (compatible; TeamProfileBot/1.0)",
                 "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
             }
+            from .network_safety import public_connector, public_get
             async with aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=18, connect=8),
-                headers=headers,
+                headers=headers, connector=public_connector(), trust_env=False,
             ) as session:
-                async with session.get(clean_url, allow_redirects=True) as response:
+                async with public_get(session, clean_url) as response:
                     print(
                         f"[teaminfo][logo] HTTP {response.status} "
                         f"host={urlparse(str(response.url)).netloc!r}",
@@ -926,6 +927,8 @@ class TeamCommandsB:
                         # Discord's media proxy can return formats/modes that pass
                         # verify() but fail later when the profile renderer converts them.
                         with Image.open(io.BytesIO(payload)) as image:
+                            if image.width * image.height > 16_000_000:
+                                return None
                             image.load()
                             normalized = image.convert("RGBA")
                             output = io.BytesIO()

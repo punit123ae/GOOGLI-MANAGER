@@ -441,12 +441,13 @@ class Auction(commands.Cog):
             raw = await att.read()
         elif arg.startswith(("http://", "https://")):
             import aiohttp
+            from .network_safety import public_connector, public_get, read_limited
             try:
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
-                    async with session.get(arg) as resp:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15), connector=public_connector(), trust_env=False) as session:
+                    async with public_get(session, arg) as resp:
                         if resp.status != 200:
                             return None, "Could not download that link."
-                        raw = await resp.content.read(8_000_001)
+                        raw = await read_limited(resp, 8_000_000)
             except Exception:
                 return None, "Could not download that link."
             if len(raw) > 8_000_000:
@@ -454,11 +455,17 @@ class Auction(commands.Cog):
         if not raw:
             return None, "Attach an image or give a direct image link."
         try:
-            img = Image.open(io.BytesIO(raw)).convert("RGBA")
-            img.thumbnail((512, 512))
-            out = io.BytesIO()
-            img.save(out, format="PNG")
-            return out.getvalue(), None
+            def normalize():
+                with Image.open(io.BytesIO(raw)) as source:
+                    if source.width * source.height > 16_000_000:
+                        raise ValueError("Image exceeds decoded pixel limit")
+                    img = source.convert("RGBA")
+                    img.thumbnail((512, 512))
+                    out = io.BytesIO()
+                    img.save(out, format="PNG")
+                    return out.getvalue()
+            from .h2h import render_png
+            return await render_png(normalize), None
         except Exception:
             return None, "That file is not a picture I can read."
 
