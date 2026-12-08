@@ -196,7 +196,11 @@ class BallTrack(commands.Cog):
         return "  •  ".join(bits)
 
     async def _post_analysis(self, row):
-        job, channel_id = row["job"], int(row["channel_id"])
+        job = row["job"]
+        row = self._delivery.get(job)
+        if row is None or row["state"] != "pending":
+            return
+        channel_id = int(row["channel_id"])
         match_id = int(json.loads(row["payload"])["match_id"])
         enabled, cards = self._auto_settings(channel_id)
         if not enabled or channel_id not in self.active:

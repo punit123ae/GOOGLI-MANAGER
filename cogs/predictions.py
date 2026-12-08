@@ -431,6 +431,8 @@ class Predictions(commands.Cog):
             else:
                 scores[uid] = 0
         ordered = sorted(roster, key=lambda uid: (-scores.get(uid, 0), uid))
+        if len(self._rank_cache) >= 256 and key not in self._rank_cache:
+            self._rank_cache.pop(next(iter(self._rank_cache)))
         self._rank_cache[key] = (time.monotonic(), ordered, scores)
         return list(ordered), dict(scores)
 
@@ -959,30 +961,30 @@ class Predictions(commands.Cog):
         """Save the official result, score everybody's picks and post the result card."""
         roster_a, roster_b = self._roster(team_a), self._roster(team_b)
         db = self.bot.db
-        db.execute("INSERT INTO predict_results (guild_id, number, result) VALUES (?,?,?) "
-                   "ON CONFLICT(guild_id, number) DO UPDATE SET result=excluded.result, updated_at=CURRENT_TIMESTAMP",
-                   (ctx.guild.id, number, json.dumps(result)))
-        db.execute("UPDATE predict_matches SET closed=1 WHERE guild_id=? AND number=?", (ctx.guild.id, number))
-        db.execute("DELETE FROM predict_scores WHERE guild_id=? AND number=?", (ctx.guild.id, number))
-        board = []
-        ra, rb = set(roster_a), set(roster_b)
-        for saved in db.execute("SELECT user_id,picks FROM predict_picks WHERE guild_id=? AND number=?",
-                                (ctx.guild.id, number)).fetchall():
-            try:
-                picks = json.loads(saved["picks"] or "{}")
-            except (TypeError, ValueError):
-                picks = {}
-            points, details = grade_picks(picks, result, ra, rb)
-            db.execute("INSERT INTO predict_scores (guild_id,number,user_id,points,details) VALUES (?,?,?,?,?)",
-                       (ctx.guild.id, number, int(saved["user_id"]), points, json.dumps(details)))
-            board.append((int(saved["user_id"]), points))
-        board.sort(key=lambda item: (-item[1], item[0]))
-        configured = db.execute("SELECT channel_id FROM predict_settings WHERE guild_id=?", (ctx.guild.id,)).fetchone()
-        fallback = ctx.channel.parent if isinstance(ctx.channel, discord.Thread) else ctx.channel
-        channel_id = int(configured[0]) if configured and configured[0] else fallback.id
-        job = self._delivery.enqueue_revision(row["id"], {"match_id": int(row["id"]), "guild_id": ctx.guild.id,
-                                              "result": result, "board": board}, channel_id)
-        db.commit()
+        with db:
+            db.execute("INSERT INTO predict_results (guild_id, number, result) VALUES (?,?,?) "
+                       "ON CONFLICT(guild_id, number) DO UPDATE SET result=excluded.result, updated_at=CURRENT_TIMESTAMP",
+                       (ctx.guild.id, number, json.dumps(result)))
+            db.execute("UPDATE predict_matches SET closed=1 WHERE guild_id=? AND number=?", (ctx.guild.id, number))
+            db.execute("DELETE FROM predict_scores WHERE guild_id=? AND number=?", (ctx.guild.id, number))
+            board = []
+            ra, rb = set(roster_a), set(roster_b)
+            for saved in db.execute("SELECT user_id,picks FROM predict_picks WHERE guild_id=? AND number=?",
+                                    (ctx.guild.id, number)).fetchall():
+                try:
+                    picks = json.loads(saved["picks"] or "{}")
+                except (TypeError, ValueError):
+                    picks = {}
+                points, details = grade_picks(picks, result, ra, rb)
+                db.execute("INSERT INTO predict_scores (guild_id,number,user_id,points,details) VALUES (?,?,?,?,?)",
+                           (ctx.guild.id, number, int(saved["user_id"]), points, json.dumps(details)))
+                board.append((int(saved["user_id"]), points))
+            board.sort(key=lambda item: (-item[1], item[0]))
+            configured = db.execute("SELECT channel_id FROM predict_settings WHERE guild_id=?", (ctx.guild.id,)).fetchone()
+            fallback = ctx.channel.parent if isinstance(ctx.channel, discord.Thread) else ctx.channel
+            channel_id = int(configured[0]) if configured and configured[0] else fallback.id
+            job = self._delivery.enqueue_revision(row["id"], {"match_id": int(row["id"]), "guild_id": ctx.guild.id,
+                                                  "result": result, "board": board}, channel_id)
         winner_name = "no winner (tie / no result)" if result.get("winner") is None else f"**{(team_a, team_b)[int(result['winner'])]['name']}**"
         state = self._delivery.get(job)["state"]
         await ctx.reply(f"✅ Result saved for match **#{number}**. Winner: {winner_name}. Predictions are closed and "
@@ -1011,6 +1013,9 @@ class Predictions(commands.Cog):
 
     async def _deliver_result(self, job):
         key = job["job"]
+        job = self._delivery.get(key)
+        if job is None or job["state"] != "pending":
+            return
         payload = json.loads(job["payload"])
         db = self.bot.db
         row = db.execute("SELECT * FROM predict_matches WHERE id=? AND guild_id=?", (payload["match_id"], payload["guild_id"])).fetchone()
@@ -1038,7 +1043,8 @@ class Predictions(commands.Cog):
             self._delivery.begin(key)
             file = discord.File(io.BytesIO(png), filename="result.png")
             try:
-                message = await channel.send(content=f"🏁 **Match #{row['number']} result is in!** Check your points with `+predict view {row['number']}`.\n-# " + self._delivery.marker(key),
+                correction = " (updated result)" if self._delivery.has_earlier_attempt(key) else ""
+                message = await channel.send(content=f"🏁 **Match #{row['number']} result is in!**{correction} Check your points with `+predict view {row['number']}`.\n-# " + self._delivery.marker(key),
                                              file=file, allowed_mentions=discord.AllowedMentions.none())
                 existing = message.id
             finally:

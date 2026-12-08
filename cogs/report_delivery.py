@@ -64,6 +64,16 @@ class DeliveryQueue:
             raise RuntimeError('Report delivery cannot be confirmed in bounded history')
         return None
 
+    def has_earlier_attempt(self, job):
+        prefix, sep, revision = job.rpartition(':')
+        if not sep or not revision.isdigit() or int(revision) <= 1:
+            return False
+        return self.db.execute(
+            "SELECT 1 FROM report_delivery WHERE scope=? AND job LIKE ? AND job<>? "
+            "AND (state='sent' OR first_send IS NOT NULL) LIMIT 1",
+            (self.scope, prefix+':%', job),
+        ).fetchone() is not None
+
     def enqueue_revision(self, match_id, payload, channel_id):
         """Keep the newest result revision; identical retries reuse its durable job."""
         prefix = f'{int(match_id)}:'

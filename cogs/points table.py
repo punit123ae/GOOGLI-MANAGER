@@ -898,15 +898,9 @@ class PointsTable(commands.Cog):
             (guild_id, storage_key, result, match_no),
         ).rowcount
         if not removed:
-            conn.execute(
-                """
-                DELETE FROM team_match_history WHERE id=(
-                    SELECT id FROM team_match_history
-                    WHERE guild_id=? AND team_name_key=? AND result=?
-                    ORDER BY id DESC LIMIT 1)
-                """,
-                (guild_id, storage_key, result),
-            )
+            # An old unnumbered history entry may be ambiguous. Never remove
+            # another numbered match to make a correction appear successful.
+            raise sqlite3.IntegrityError("Original match history missing; review the legacy result before correcting it")
 
     def _record_match(self, guild_id, user_id, match_no, winner, loser, resync, guard=False):
         """Returns 'new', 'corrected', 'unchanged', 'duplicate' or 'conflict'.
@@ -924,6 +918,10 @@ class PointsTable(commands.Cog):
                 conn.rollback()
                 return "conflict"
             scope = stage[0]
+            prefix = scope + "::"
+            if not all(str(team["team_name_key"]).startswith(prefix) for team in (winner, loser)):
+                conn.rollback()
+                return "conflict"
             w_key = points_storage_key(conn, guild_id, winner["team_name_key"])
             l_key = points_storage_key(conn, guild_id, loser["team_name_key"])
             old = conn.execute(

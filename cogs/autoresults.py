@@ -321,30 +321,47 @@ class AutoResults(commands.Cog):
         if len({n for n, *_ in parsed}) != len(parsed):
             return await ctx.reply("The schedule repeats a match number. Use separate, unambiguous schedule posts.", mention_author=False)
         entries = [(n, a, b, c, schedule_msg) for n, a, b, c in parsed]
-        # Existing number-only rows are retained as unresolved legacy records.
-        # Explicit force remains the owner's way to confirm a historical number.
-        posted_before = set() if force else (self._already_posted(ctx.guild.id) |
-                                               self._publisher.schedule_numbers(ctx.guild.id, schedule_msg.id))
+        # Legacy number-only history cannot identify a scorecard or season.
+        # Flag these candidates for explicit review, not a permanent global skip.
+        legacy_numbers = self._already_posted(ctx.guild.id)
+        posted_before = set() if force else self._publisher.schedule_numbers(ctx.guild.id, schedule_msg.id)
 
         status = await ctx.send(f"⏳ Looking for scorecards for **{len(entries)}** matches...")
         async with self._new_session() as session:
             found, problems = await self._find_results(
                 ctx.guild, entries, session, api_key, skip=posted_before)
+        if not force:
+            known_sources = self._publisher.known_sources(ctx.guild.id)
+            for n in list(found):
+                if found[n][-1].id in known_sources:
+                    del found[n]
+                    problems.append(f"Match **{n}**: this exact scorecard has already been published.")
         if not found:
             await status.edit(content="❌ No scorecards could be matched.\n" +
                               "\n".join(f"• {p}" for p in problems)[:1800])
             return
 
         lines = [f"**Auto result preview — {len(found)} of {len(entries)} matches ready**"]
+        legacy_conflicts = sorted(set(found) & legacy_numbers)
+        if legacy_conflicts:
+            lines.append(f"⚠️ {len(legacy_conflicts)} candidate(s) reuse numbers in legacy posting history. "
+                         "Verify the linked scorecards are new matches before replying yes. "
+                         "If uncertain, cancel. Legacy history is unchanged.")
         for n in sorted(found):
             winner, loser, margin, _url, msg = found[n]
-            lines.append(f"`{n}` 🏆 **{winner}** {margin} vs {loser} · [scorecard]({msg.jump_url})")
+            legacy = " ⚠️ legacy number" if n in legacy_numbers else ""
+            lines.append(f"`{n}` 🏆 **{winner}** {margin} vs {loser} · [scorecard]({msg.jump_url}){legacy}")
         if problems:
             lines.append(f"\n⚠️ **Not ready ({len(problems)}):**")
             lines.extend(f"• {p}" for p in problems)
         lines.append(f"\nReply `yes` to post these in order in {result_channel.mention}, or `no` to cancel. "
                      "(10-minute timeout)")
-        await status.edit(content="\n".join(lines)[:1990], allowed_mentions=discord.AllowedMentions.none())
+        preview = "\n".join(lines)
+        if len(preview) > 1990 and legacy_conflicts:
+            await status.edit(content="Too many results to review legacy-number conflicts safely. "
+                                      "Use a smaller schedule or individual verified scorecards.")
+            return
+        await status.edit(content=preview[:1990], allowed_mentions=discord.AllowedMentions.none())
         if not await self._ask_yes(ctx):
             return
 

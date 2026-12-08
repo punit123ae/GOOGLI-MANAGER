@@ -61,8 +61,8 @@ def stage_blocks(conn, guild_id):
     ).fetchall()
     for row in stages:
         regular = conn.execute(
-            "SELECT COUNT(*) FROM generated_fixtures WHERE guild_id=? AND group_key LIKE ?",
-            (guild_id, row["stage_key"] + "::%"),
+            "SELECT COUNT(*) FROM generated_fixtures WHERE guild_id=? AND instr(group_key,?)=1",
+            (guild_id, row["stage_key"] + "::"),
         ).fetchone()[0]
         reserve_ids = reserves.get(_norm(row["stage_name"]), [])
         blocks.append((row["stage_key"], row["stage_name"], start, regular, reserve_ids))
@@ -85,9 +85,9 @@ def regular_offset(conn, guild_id, stage_name, group_key, round_no):
     before = conn.execute(
         "SELECT COUNT(*) FROM generated_fixtures f "
         "JOIN group_styles g ON g.guild_id=f.guild_id AND g.group_key=f.group_key "
-        "WHERE f.guild_id=? AND f.group_key LIKE ? "
+        "WHERE f.guild_id=? AND instr(f.group_key,?)=1 "
         "AND (f.day_no < ? OR (f.day_no = ? AND g.position < ?))",
-        (guild_id, skey + "::%", round_no, round_no, position),
+        (guild_id, skey + "::", round_no, round_no, position),
     ).fetchone()[0]
     return start - 1 + before
 

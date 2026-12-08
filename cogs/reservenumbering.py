@@ -138,8 +138,8 @@ def original_numbers(guild_id, reservations, swaps=None):
                     "COALESCE(g.position, 0) AS pos, COALESCE(g.group_name, '?') AS group_name "
                     "FROM generated_fixtures f LEFT JOIN group_styles g "
                     "ON g.guild_id = f.guild_id AND g.group_key = f.group_key "
-                    "WHERE f.guild_id=? AND f.group_key LIKE ? ORDER BY f.day_no, f.id",
-                    (guild_id, skey + "::%"),
+                    "WHERE f.guild_id=? AND instr(f.group_key,?)=1 ORDER BY f.day_no, f.id",
+                    (guild_id, skey + "::"),
                 ).fetchall()
                 numbering = {}
                 if fixtures:
@@ -177,12 +177,12 @@ def stage_groups_and_teams(guild_id, stage_name):
     conn = sqlite3.connect(f"file:{Path(GROUP_DB).resolve().as_posix()}?mode=ro", uri=True)
     try:
         groups = [(k, n, int(p)) for k, n, p in conn.execute(
-            "SELECT group_key, group_name, position FROM group_styles WHERE guild_id=? AND group_key LIKE ? "
-            "ORDER BY position", (guild_id, skey + "::%"))]
+            "SELECT group_key, group_name, position FROM group_styles WHERE guild_id=? AND instr(group_key,?)=1 "
+            "ORDER BY position", (guild_id, skey + "::"))]
         teams = {}
         for name, key in conn.execute(
-                "SELECT team_name, group_key FROM team_groups WHERE guild_id=? AND team_name_key LIKE ? "
-                "ORDER BY team_name COLLATE NOCASE", (guild_id, skey + "::%")):
+                "SELECT team_name, group_key FROM team_groups WHERE guild_id=? AND instr(team_name_key,?)=1 "
+                "ORDER BY team_name COLLATE NOCASE", (guild_id, skey + "::")):
             teams.setdefault(key, []).append(name)
         return groups, teams
     except sqlite3.Error:

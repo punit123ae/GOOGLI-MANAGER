@@ -107,6 +107,19 @@ def stage_key(stage_name):
     return norm(stage_name)
 
 
+def qualified_stage_name(value):
+    """Optional season namespace; existing unqualified stage names remain valid."""
+    name = str(value or "").strip()
+    if "|" in name:
+        parts = [part.strip() for part in name.split("|")]
+        if len(parts) != 2 or not all(parts) or any("/" in part for part in parts):
+            raise ValueError("Use Season | Stage, without / inside either name.")
+        name = " / ".join(parts)
+    if not name or len(name) > 60 or "::" in name:
+        raise ValueError("Stage names must be 1–60 characters and cannot contain ::.")
+    return name
+
+
 def scoped_key(stage_name, value):
     return f"{stage_key(stage_name)}::{norm(value)}"
 
@@ -296,8 +309,10 @@ class Groups(commands.Cog):
     async def createnewstage(self, ctx, *, stage_name: str = None):
         if not await owner_only(ctx):
             return
-        if not stage_name or len(stage_name.strip()) > 60:
-            await ctx.send("Usage: `+createnewstage <stage name>`")
+        try:
+            stage_name = qualified_stage_name(stage_name)
+        except ValueError as exc:
+            await ctx.send(f"Usage: `+createnewstage <stage name>` or `+createnewstage <season> | <stage>`. {exc}")
             return
         conn = connect_group_db()
         try:
@@ -400,8 +415,8 @@ class Groups(commands.Cog):
             return
         conn = connect_group_db()
         try:
-            conn.execute("DELETE FROM group_styles WHERE guild_id=? AND group_key LIKE ?",
-                         (ctx.guild.id, stage_key(stage_name) + "::%"))
+            conn.execute("DELETE FROM group_styles WHERE guild_id=? AND instr(group_key,?)=1",
+                         (ctx.guild.id, stage_key(stage_name) + "::"))
             conn.executemany(
                 "INSERT INTO group_styles (guild_id, group_key, group_name, position) VALUES (?, ?, ?, ?)",
                 [(ctx.guild.id, scoped_key(stage_name, name), name, i) for i, name in enumerate(groups)],
@@ -424,8 +439,8 @@ class Groups(commands.Cog):
         try:
             stage = ensure_stage(conn, ctx.guild.id, stage_name)
             groups = conn.execute(
-                "SELECT group_name FROM group_styles WHERE guild_id=? AND group_key LIKE ? ORDER BY position",
-                (ctx.guild.id, stage_key(stage_name) + "::%"),
+                "SELECT group_name FROM group_styles WHERE guild_id=? AND instr(group_key,?)=1 ORDER BY position",
+                (ctx.guild.id, stage_key(stage_name) + "::"),
             ).fetchall()
         finally:
             conn.close()
@@ -515,14 +530,14 @@ class Groups(commands.Cog):
         conn = connect_group_db()
         try:
             now = datetime.now(timezone.utc).isoformat()
-            stage_prefix = stage_key(stage_name) + "::%"
+            stage_prefix = stage_key(stage_name) + "::"
             old_stage_keys = [row["team_name_key"] for row in conn.execute(
-                "SELECT team_name_key FROM team_groups WHERE guild_id=? AND team_name_key LIKE ?",
+                "SELECT team_name_key FROM team_groups WHERE guild_id=? AND instr(team_name_key,?)=1",
                 (ctx.guild.id, stage_prefix),
             ).fetchall()]
             for old_key in old_stage_keys:
                 conn.execute("DELETE FROM team_groups WHERE guild_id=? AND team_name_key=?", (ctx.guild.id, old_key))
-            conn.execute("DELETE FROM generated_fixtures WHERE guild_id=? AND group_key LIKE ?",
+            conn.execute("DELETE FROM generated_fixtures WHERE guild_id=? AND instr(group_key,?)=1",
                          (ctx.guild.id, stage_prefix))
             for team_name, team_db_key, group_key in assignments:
                 conn.execute(
@@ -551,10 +566,10 @@ class Groups(commands.Cog):
         conn = connect_group_db()
         try:
             stage = ensure_stage(conn, ctx.guild.id, stage_name)
-            groups = conn.execute("SELECT group_key, group_name FROM group_styles WHERE guild_id=? AND group_key LIKE ?",
-                                  (ctx.guild.id, stage_key(stage_name) + "::%")).fetchall()
-            assignments = conn.execute("SELECT team_name, group_key FROM team_groups WHERE guild_id=? AND team_name_key LIKE ?",
-                                       (ctx.guild.id, stage_key(stage_name) + "::%")).fetchall()
+            groups = conn.execute("SELECT group_key, group_name FROM group_styles WHERE guild_id=? AND instr(group_key,?)=1",
+                                  (ctx.guild.id, stage_key(stage_name) + "::")).fetchall()
+            assignments = conn.execute("SELECT team_name, group_key FROM team_groups WHERE guild_id=? AND instr(team_name_key,?)=1",
+                                       (ctx.guild.id, stage_key(stage_name) + "::")).fetchall()
         finally:
             conn.close()
         if not stage:
