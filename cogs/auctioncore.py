@@ -686,6 +686,14 @@ class Engine:
         self.db.execute("UPDATE auctions SET name='Auction' WHERE id=?", (aid,))
         self.db.commit()
 
+    def clear_queue(self, aid, include_unsold=False):
+        """Delete every player still waiting in the queue (never the one on the block or anyone sold). Returns how many."""
+        statuses = ("available", "unsold") if include_unsold else ("available",)
+        marks = ",".join("?" * len(statuses))
+        n = self.db.execute(f"DELETE FROM auction_players WHERE auction_id=? AND status IN ({marks})", (aid, *statuses)).rowcount
+        self.db.commit()
+        return n
+
     def hot_players(self, aid, limit=5):
         return self.db.execute("SELECT p.name,p.bids,p.price,p.base,p.status,t.name team FROM auction_players p LEFT JOIN auction_teams t ON t.id=p.team_id "
                                "WHERE p.auction_id=? AND p.bids>0 ORDER BY p.bids DESC, p.price DESC LIMIT ?", (aid, limit)).fetchall()

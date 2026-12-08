@@ -2299,6 +2299,30 @@ class Auction(commands.Cog):
         await ctx.send(f"🔀 Shuffled the queue ({n} players). `+queue` shows the new order.")
         self.boards(a["id"])
 
+    @commands.command(name="clearqueue", aliases=["emptyqueue", "wipequeue"])
+    async def clear_queue(self, ctx, what: str = ""):
+        """Remove ALL players still waiting in the queue (asks to confirm). `+clearqueue all` also removes stored unsold players."""
+        if not await self.need_staff(ctx):
+            return
+        a = self.active(ctx)
+        if not a:
+            return await ctx.send("No auction has been created.")
+        with_unsold = what.lower() in ("all", "unsold", "everything")
+        waiting = len(self.eng.queue(a["id"]))
+        stored = self.eng.unsold_count(a["id"])
+        total = waiting + (stored if with_unsold else 0)
+        if not total:
+            return await ctx.send("The queue is already empty.")
+        view = ConfirmReset(ctx.author.id)
+        msg = await ctx.send(f"**Remove {total} player(s) from the queue?** " + (f"That is {waiting} waiting and {stored} stored unsold. " if with_unsold else f"Players already sold, on the block or stored as unsold stay. ")
+                             + "They are deleted from the auction (add them again with `+add`).", view=view)
+        await view.wait()
+        if not view.confirmed:
+            return await msg.edit(content="Cancelled. The queue is unchanged." if view.answered else "Timed out. The queue is unchanged.", view=None)
+        n = self.eng.clear_queue(a["id"], with_unsold)
+        self.boards(a["id"])
+        await msg.edit(content=f"Removed **{n}** player(s) from the queue.", view=None)
+
     @commands.command(name="now", aliases=["onblock"])
     async def now_cmd(self, ctx):
         """The player on the block right now."""
