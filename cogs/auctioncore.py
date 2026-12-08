@@ -807,8 +807,12 @@ class Engine:
             if problem:
                 return reject(problem, a["id"])
 
-            remaining_time = (a["deadline"] or 0) - _now()
-            deadline = _now() + max(remaining_time, a["bid_timer"] or 15)
+            # The first accepted bid switches from the opening timer to the
+            # auto-sell timer. Later bids restart that timer without shortening
+            # a longer active bid window (e.g. after a staff settings change).
+            now = _now()
+            remaining_time = (a["deadline"] or 0) - now if a["current_team"] else 0
+            deadline = now + max(remaining_time, a["bid_timer"] or 15)
 
             # Conditional update is a second guard: only update the same active
             # player, and never let the current team bid against itself.
