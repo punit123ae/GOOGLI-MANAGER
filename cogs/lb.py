@@ -428,16 +428,19 @@ class CompetitionSelect(discord.ui.Select):
         view = self.parent_view
         if self.values[0] not in comps.catalog(view.cog.bot.db,view.ctx.guild.id):
             return await interaction.response.send_message("Competition archived or unavailable. Open +lb again.",ephemeral=True)
-        view.competition = self.values[0]
-        view.metrics = LAST_GATE_METRICS if view.competition == "THE LAST GATE" else METRICS
-        view.category = "Batting"
-        view.metric_key, view.metric_label = view.metrics[view.category][0]
-        db_competition = view.competition
-        view.rows_by_user = view.cog._rows(view.ctx.guild.id, db_competition)
-        view.fielding_by_user = view.cog._fielding_rows(view.ctx.guild.id, db_competition)
-        view.batter_impact_by_user = view.cog._batter_impact_rows(view.ctx.guild.id, db_competition)
-        view.page = 0
-        await view.refresh(interaction)
+        await interaction.response.defer()
+        async with view.page_lock:
+            if self.values[0] not in comps.catalog(view.cog.bot.db,view.ctx.guild.id):
+                return await interaction.followup.send("Competition unavailable.",ephemeral=True)
+            view.competition = self.values[0]
+            view.metrics = LAST_GATE_METRICS if view.competition == comps.GATE else METRICS
+            view.category = "Batting"
+            view.metric_key, view.metric_label = view.metrics[view.category][0]
+            view.rows_by_user = view.cog._rows(view.ctx.guild.id, view.competition)
+            view.fielding_by_user = view.cog._fielding_rows(view.ctx.guild.id, view.competition)
+            view.batter_impact_by_user = view.cog._batter_impact_rows(view.ctx.guild.id, view.competition)
+            view.page = 0
+            await view.refresh(interaction)
 
 
 class CategorySelect(discord.ui.Select):
@@ -458,10 +461,14 @@ class CategorySelect(discord.ui.Select):
 
     async def callback(self, interaction: discord.Interaction):
         view = self.parent_view
-        view.category = self.values[0]
-        view.metric_key, view.metric_label = view.metrics[view.category][0]
-        view.page = 0
-        await view.refresh(interaction)
+        await interaction.response.defer()
+        async with view.page_lock:
+            if self.values[0] not in view.metrics:
+                return await interaction.followup.send("Menu changed. Choose a current category.",ephemeral=True)
+            view.category = self.values[0]
+            view.metric_key, view.metric_label = view.metrics[view.category][0]
+            view.page = 0
+            await view.refresh(interaction)
 
 
 class MetricSelect(discord.ui.Select):
@@ -473,13 +480,16 @@ class MetricSelect(discord.ui.Select):
                          options=options, row=2)
 
     async def callback(self, interaction: discord.Interaction):
-        self.parent_view.metric_key = self.values[0]
-        self.parent_view.metric_label = next(
-            label for key, label in self.parent_view.metrics[self.parent_view.category]
-            if key == self.parent_view.metric_key
-        )
-        self.parent_view.page = 0
-        await self.parent_view.refresh(interaction)
+        view=self.parent_view
+        await interaction.response.defer()
+        async with view.page_lock:
+            available=dict(view.metrics[view.category])
+            if self.values[0] not in available:
+                return await interaction.followup.send("Menu changed. Choose a current statistic.",ephemeral=True)
+            view.metric_key=self.values[0]
+            view.metric_label=available[view.metric_key]
+            view.page=0
+            await view.refresh(interaction)
 
 
 class PageButton(discord.ui.Button):
@@ -491,15 +501,17 @@ class PageButton(discord.ui.Button):
 
     async def callback(self, interaction: discord.Interaction):
         view: LeaderboardView = self.view  # type: ignore[assignment]
-        if self.kind == "first":
-            view.page = 0
-        elif self.kind == "prev":
-            view.page -= 1
-        elif self.kind == "next":
-            view.page += 1
-        else:
-            view.page = 10 ** 9  # clamped to the last page when the card is built
-        await view.refresh(interaction)
+        await interaction.response.defer()
+        async with view.page_lock:
+            if self.kind == "first":
+                view.page = 0
+            elif self.kind == "prev":
+                view.page -= 1
+            elif self.kind == "next":
+                view.page += 1
+            else:
+                view.page = 10 ** 9
+            await view.refresh(interaction)
 
 
 class LeaderboardView(discord.ui.View):
@@ -509,6 +521,7 @@ class LeaderboardView(discord.ui.View):
         self.modern_background = bool(modern_background)
         self.ctx = ctx
         self.owner_id = ctx.author.id
+        self.page_lock=asyncio.Lock()
         self.competition = comps.default(cog.bot.db,ctx.guild.id)
         self.metrics = LAST_GATE_METRICS if self.competition == comps.GATE else METRICS
         self.category = "Batting"
@@ -816,7 +829,8 @@ class LeaderboardView(discord.ui.View):
         return None, discord.File(io.BytesIO(png), filename="leaderboard.jpg")
 
     async def refresh(self, interaction: discord.Interaction):
-        await interaction.response.defer()
+        if self.competition not in comps.catalog(self.cog.bot.db,self.ctx.guild.id):
+            return await interaction.followup.send("Competition archived. Open a new leaderboard.",ephemeral=True)
         self._rebuild_items()
         embed, card = await self.make_payload()
         await interaction.message.edit(embed=embed, attachments=[card] if card else [], view=self)

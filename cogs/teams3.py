@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 import discord
+from .brand import display_brand
 from PIL import Image
 from .teaminfo_image import TeamPageRenderer, render_team_pages
 from discord.ext import commands
@@ -1236,7 +1237,7 @@ class TeamCommandsB:
                 team_color = team_role.color.to_rgb()
 
         return {
-            "name": str(team["name"]), "guild": guild.name, "logo": logo_bytes,
+            "name": str(team["name"]), "guild": display_brand(guild), "logo": logo_bytes,
             "team_color": team_color,
             "players": players, "captain": by_uid.get(captain_id), "vice": by_uid.get(vice_id) if vice_id else None,
             "roster_size": len(ordered_ids), "roster_max": self._max_players(guild.id),

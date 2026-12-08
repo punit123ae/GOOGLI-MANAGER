@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock, Mock
 from cogs import competitions as c, brand
 from cogs.lb import LeaderboardCog, new_fantasy_ranking
 
@@ -49,7 +49,10 @@ class RegistryTests(unittest.TestCase):
     def test_dropdown_limit(self):
         for i in range(24):c.create(self.db,20,f"Cup {i}")
         self.assertEqual(len(c.options(self.db,20)),25)
-        with self.assertRaises(ValueError):c.create(self.db,20,"Another")
+        extra=c.create(self.db,20,"Another")
+        self.assertEqual(c.resolve(self.db,20,"Another"),extra)
+        self.assertEqual(len(c.options(self.db,20,extra)),25)
+        self.assertIn(extra,[x.value for x in c.options(self.db,20,extra)])
 
 class BrandTests(unittest.IsolatedAsyncioTestCase):
     async def test_persistence_and_concurrent_worker_context(self):
@@ -70,3 +73,71 @@ class BrandTests(unittest.IsolatedAsyncioTestCase):
             brand.set_brand(1,None)
             self.assertEqual(brand.display_brand(a),"First")
             self.assertEqual(brand.display_brand(b),"Beta League")
+
+
+class RealImportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_custom_import_callback_and_two_leaderboard_views(self):
+        from cogs.stats import Stats
+        from cogs.lb import LeaderboardView, NewFantasyView
+        from cogs.fielding import CatchTracker
+        db=sqlite3.connect(":memory:")
+        db.row_factory=sqlite3.Row
+        self.addCleanup(db.close)
+        db.executescript("""CREATE TABLE stats_imports(source_message_id INTEGER PRIMARY KEY,guild_id,imported_by,imported_at,competition);
+        CREATE TABLE player_match_stats(source_message_id,user_id,runs,balls_faced,runs_conceded,balls_bowled,wickets,not_out);
+        CREATE TABLE player_match_fielding(source_message_id,user_id,opportunities,catches_taken,catches_dropped);
+        CREATE TABLE fielding_stats(guild_id,user_id,catches_caught,catches_dropped,PRIMARY KEY(guild_id,user_id));
+        CREATE TABLE fielding_synced_matches(source_message_id PRIMARY KEY,guild_id,synced_at);
+        CREATE TABLE batter_catch_channel_competition(guild_id,channel_id,competition);
+        INSERT INTO stats_imports VALUES(1,10,9,1,'MAIN TOURNAMENT'),(2,10,9,2,'THE LAST GATE'),(3,20,9,3,'MAIN TOURNAMENT');
+        INSERT INTO player_match_stats VALUES(1,5,11,6,0,0,0,0),(2,5,22,6,0,0,0,0),(3,5,33,6,0,0,0,0);""")
+        key=c.create(db,10,"Summer Cup")
+        bot=NS(db=db)
+        guild=NS(id=10,name="League A",get_member=lambda _:None)
+        ctx=NS(guild=guild,author=NS(id=9),reply=AsyncMock(),send=AsyncMock())
+        stats=NS(db=db,command_allowed=AsyncMock(return_value=True),replied_message=AsyncMock(return_value=NS(id=4,guild=guild,content="synthetic")),
+                 _match_team_snapshot=Mock(return_value={}),send_raw_stats_report=AsyncMock())
+        with patch("cogs.stats.parse_raw_stats",return_value=[(5,44,6,0,0,0,0)]),patch("cogs.stats.CatchSyncView",return_value=NS(choice=False,wait=AsyncMock())):
+            await Stats.add_stats.callback(stats,ctx,category="Summer Cup")
+        self.assertEqual(db.execute("SELECT competition FROM stats_imports WHERE source_message_id=4").fetchone()[0],key)
+        self.assertEqual(Stats.get_player_rows(stats,10,5,key)[0]["runs"],44)
+        lb=LeaderboardCog(bot)
+        self.assertEqual(lb._rows(10,c.MAIN)[5][0]["runs"],11)
+        self.assertEqual(lb._rows(10,c.GATE)[5][0]["runs"],22)
+        self.assertEqual(lb._rows(10,key)[5][0]["runs"],44)
+        self.assertEqual(lb._rows(20,key),{})
+        view=LeaderboardView(lb,ctx)
+        other=LeaderboardView(lb,NS(guild=NS(id=20,name="League B"),author=NS(id=9)))
+        fantasy=NewFantasyView(lb,ctx,key,0)
+        self.assertEqual(view.rows_by_user[5][0]["runs"],11)
+        self.assertEqual(other.rows_by_user[5][0]["runs"],33)
+        self.assertEqual(fantasy.rows_by_user[5][0]["runs"],44)
+        for v in (view,other,fantasy):v.stop()
+        tracker=NS(bot=bot)
+        db.execute("INSERT INTO batter_catch_channel_competition VALUES(10,9,?)",(key,))
+        CatchTracker._increment(tracker,10,5,"taken",9)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM fielding_stats").fetchone()[0],0)
+        self.assertTrue(CatchTracker._apply_match_sync(tracker,10,4,[(5,2,0)]))
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM fielding_stats").fetchone()[0],0)
+
+class RealImageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_classic_lb_render_and_cache_identity(self):
+        import io
+        import importlib
+        from PIL import Image
+        from cogs import lb_card
+        from cogs.h2h import render_png
+        pt=importlib.import_module("cogs.points table")
+        self.assertNotEqual(pt.cache_file(1,"a::b","Alpha"),pt.cache_file(1,"a::b","Beta"))
+        self.assertNotEqual(pt.cache_file(1,"a::b","Alpha"),pt.cache_file(2,"a::b","Alpha"))
+        self.assertNotEqual(pt.cache_file(1,"a::b","Alpha"),pt.cache_file(1,"a__b","Alpha"))
+        with patch("cogs.lb_card._put",wraps=lb_card._put) as put:
+            first,second=await asyncio.gather(render_png(lb_card.render_card,"Cup","Runs",None,[],None,server_name="Alpha League"),render_png(lb_card.render_card,"Cup","Runs",None,[],None,server_name="Beta League"))
+            self.assertNotEqual(first,second)
+            self.assertEqual(Image.open(io.BytesIO(first)).size,(1024,1535))
+            self.assertIn("ALPHA LEAGUE",[x.args[1] for x in put.call_args_list])
+            self.assertIn("BETA LEAGUE",[x.args[1] for x in put.call_args_list])
+        a=await asyncio.to_thread(pt.make_table_image,"A",[],"Alpha League")
+        b=await asyncio.to_thread(pt.make_table_image,"A",[],"Beta League")
+        self.assertNotEqual(a.getvalue(),b.getvalue())
+        self.assertEqual(Image.open(a).size,(1376,768))

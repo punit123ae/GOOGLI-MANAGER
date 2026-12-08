@@ -15,6 +15,7 @@ import io
 import re
 
 import discord
+from .brand import display_brand
 from discord.ext import commands
 
 from . import xi_engine
@@ -106,7 +107,7 @@ class PlayingXI(commands.Cog):
         await asyncio.gather(*(avatar(uid) for uid in people), return_exceptions=True)
 
         color = team_role_color(core, guild, team)
-        side = {"name": str(team["name"]), "logo": logo, "color": color, "guild": guild.name,
+        side = {"name": str(team["name"]), "logo": logo, "color": color, "guild": display_brand(guild),
                 "xi": result["xi"], "subs": result["subs"], "bench": result["bench"],
                 "strength": result["strength"], "roster": len(roster), "size": result["size"],
                 "bowl_order": result["bowl_order"],
@@ -224,7 +225,7 @@ class PlayingXI(commands.Cog):
         by_id = {int(t["id"]): t for t in owner.values()}
         team_counts = sorted(((str(by_id[i]["name"]), logos.get(i), n) for i, n in counts.items()),
                              key=lambda x: (-x[2], x[0]))
-        data = {"guild": guild.name, "xi": xi, "subs": subs, "strength": result["strength"], "people": people,
+        data = {"guild": display_brand(guild), "xi": xi, "subs": subs, "strength": result["strength"], "people": people,
                 "teams": team_of, "team_counts": team_counts, "players": len(profiles), "teams_total": len(teams),
                 "captain": captain, "vice": vice}
         if len(self._side_cache) >= 4:

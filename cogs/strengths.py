@@ -28,6 +28,7 @@ import re
 from statistics import mean, pstdev
 
 import discord
+from .brand import display_brand
 from discord.ext import commands
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
@@ -937,10 +938,10 @@ class Strengths(commands.Cog):
                 who["report"] = report
                 people.append(who)
             if len(people) == 1:
-                data = {"who": people[0], "report": people[0]["report"], "guild": ctx.guild.name}
+                data = {"who": people[0], "report": people[0]["report"], "guild": display_brand(ctx.guild)}
                 png = await render_png(render_player_strengths, data)
             else:
-                data = {"a": people[0], "b": people[1], "guild": ctx.guild.name}
+                data = {"a": people[0], "b": people[1], "guild": display_brand(ctx.guild)}
                 png = await render_png(render_player_compare, data)
             await loading.edit(content=None, attachments=[discord.File(io.BytesIO(png), filename="strengths.png")])
         except Exception as exc:
@@ -1003,7 +1004,7 @@ class Strengths(commands.Cog):
             people = {u: {"name": compare._display_name(guild, u), "avatar": avatars.get(u)} for u in uids}
             data = {
                 "team": {"name": str(row["name"]), "logo": logo, "color": color, "standing": me["standing"]},
-                "report": report, "dep": dep, "people": people, "players": plist, "matches": me["matches"], "guild": guild.name,
+                "report": report, "dep": dep, "people": people, "players": plist, "matches": me["matches"], "guild": display_brand(guild),
             }
             png = await render_png(render_strengths, data)
             view = ImagePager(ctx, png, 2, lambda i: render_strengths(data) if i == 0 else render_players(data),

@@ -20,7 +20,7 @@ def ensure(db):
 def catalog(db, gid, *, archived=False):
     ensure(db)
     data = {MAIN: ("Main Tournament", False)}
-    for table in ("stats_imports", "batter_catch_events"):
+    for table in ("stats_imports", "batter_catch_events", "batter_catch_channel_competition"):
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
             cols = {r[1] for r in db.execute("PRAGMA table_info("+table+")")}
             if {"guild_id","competition"} <= cols:
@@ -44,7 +44,7 @@ def resolve(db,gid,name="", *, archived=False):
     if name in entries:
         return name
     wanted = norm(name)
-    alias = {"main": MAIN, "main tournament": MAIN, "last gate": GATE, "the last gate": GATE}.get(wanted)
+    alias = {"main": MAIN, "main tournament": MAIN, "kashmir titans s1": MAIN, "last gate": GATE, "the last gate": GATE}.get(wanted)
     if alias in entries:
         return alias
     hits = [k for k,v in entries.items() if norm(v)==wanted or norm(k)==wanted]
@@ -65,8 +65,6 @@ def create(db,gid,name):
         entries = catalog(db,gid,archived=True)
         if resolve(db,gid,name,archived=True) or norm(name) in ("main","main tournament"):
             raise ValueError("That competition name is already reserved or in use.")
-        if len(catalog(db,gid)) >= 25:
-            raise ValueError("25 active competitions are supported per server; archive one first.")
         key = GATE if norm(name) in ("last gate","the last gate") else "comp:"+uuid.uuid4().hex
         db.execute("INSERT INTO competition_catalog(guild_id,storage_key,label) VALUES(?,?,?)",(gid,key,name))
     return key
@@ -78,7 +76,7 @@ def rename(db,gid,key,name):
         if key not in entries:
             raise ValueError("Competition not found.")
         other = resolve(db,gid,name,archived=True)
-        if other is not None and other != key or norm(name) in ("main","main tournament") and key != MAIN or norm(name) in ("last gate","the last gate") and key != GATE:
+        if other is not None and other != key or norm(name) in ("main","main tournament","kashmir titans s1") and key != MAIN or norm(name) in ("last gate","the last gate") and key != GATE:
             raise ValueError("That competition name is already reserved or in use.")
         db.execute("""INSERT INTO competition_catalog(guild_id,storage_key,label) VALUES(?,?,?)
             ON CONFLICT(guild_id,storage_key) DO UPDATE SET label=excluded.label""",(gid,key,name))
@@ -94,8 +92,6 @@ def archive(db,gid,key):
 
 def restore(db,gid,key):
     with db:
-        if len(catalog(db,gid))>=25:
-            raise ValueError("Archive an active competition first.")
         if not db.execute("UPDATE competition_catalog SET archived=0 WHERE guild_id=? AND storage_key=? AND archived=1",(gid,key)).rowcount:
             raise ValueError("Archived competition not found.")
 
@@ -126,6 +122,8 @@ class Competitions(commands.Cog):
                 entries=catalog(db,gid,archived=True)
                 active=catalog(db,gid)
                 lines=["**Competitions**"]
+                if len(active)>25:
+                    lines.append("For categories beyond the menu, type their name directly in +lb, +as or +stats.")
                 for key,name in entries.items():
                     lines.append(f"• {discord.utils.escape_markdown(name)}"+(" (archived)" if key not in active else " (default)" if key==default(db,gid) else ""))
                 for line in lines[1:]:
