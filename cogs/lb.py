@@ -417,15 +417,15 @@ def competition_title(view):
 def rank_scope(key):
     return "KASHMIR TITANS S1" if key==comps.MAIN else key
 
-class CompetitionSelect(discord.ui.Select):
+class CompetitionSelect(comps.CompetitionMenu):
     def __init__(self, view: "LeaderboardView"):
         self.parent_view = view
-        options = comps.options(view.cog.bot.db,view.ctx.guild.id,view.competition)
-        super().__init__(placeholder="Choose competition", min_values=1, max_values=1,
-                         options=options, row=0)
+        super().__init__(view.cog.bot.db,view.ctx.guild.id,view.competition,placeholder="Choose competition",row=0)
 
     async def callback(self, interaction: discord.Interaction):
         view = self.parent_view
+        if await self.navigate(interaction):
+            return
         if self.values[0] not in comps.catalog(view.cog.bot.db,view.ctx.guild.id):
             return await interaction.response.send_message("Competition archived or unavailable. Open +lb again.",ephemeral=True)
         await interaction.response.defer()
@@ -836,78 +836,6 @@ class LeaderboardView(discord.ui.View):
         await interaction.message.edit(embed=embed, attachments=[card] if card else [], view=self)
 
 
-def new_fantasy_ranking(rows_by_user, fielding_by_user):
-    from .stats import fantasy_per_match_points
-    ranked = [(uid, fantasy_per_match_points(rows)[2] +
-               _fielding_fantasy_points(fielding_by_user.get(uid)))
-              for uid, rows in rows_by_user.items() if rows]
-    return sorted(ranked, key=lambda item: (-item[1], item[0]))
-
-
-class FantasyCompetitionSelect(CompetitionSelect):
-    async def callback(self, interaction):
-        view = self.parent_view
-        await interaction.response.defer()
-        async with view.page_lock:
-            if self.values[0] not in comps.catalog(view.cog.bot.db,view.ctx.guild.id):
-                return await interaction.followup.send("Competition archived or unavailable.",ephemeral=True)
-            view.load_competition(self.values[0])
-            view.page = 0
-            await view.update_card(interaction)
-
-
-class FantasyPageButton(PageButton):
-    async def callback(self, interaction):
-        view = self.view
-        await interaction.response.defer()
-        async with view.page_lock:
-            if self.kind == "first":
-                view.page = 0
-            elif self.kind == "prev":
-                view.page -= 1
-            elif self.kind == "next":
-                view.page += 1
-            else:
-                view.page = 10 ** 9
-            await view.update_card(interaction)
-
-
-class NewFantasyView(LeaderboardView):
-    def __init__(self, cog, ctx, competition, page):
-        self.page_lock = asyncio.Lock()
-        super().__init__(cog, ctx)
-        self.load_competition(competition)
-        self.page = page
-        self._rebuild_items()
-
-    def load_competition(self, competition):
-        self.competition = competition
-        self.category = "Fantasy Points"
-        self.metric_key = "fantasy"
-        self.metric_label = "Fantasy Points (New Formula)"
-        db_competition = competition
-        self.rows_by_user = self.cog._rows(self.ctx.guild.id, db_competition)
-        self.fielding_by_user = self.cog._fielding_rows(self.ctx.guild.id, db_competition)
-
-    def _rebuild_items(self):
-        self.clear_items()
-        self.add_item(FantasyCompetitionSelect(self))
-        for kind in ("first", "prev", "next", "last"):
-            self.add_item(FantasyPageButton(kind))
-
-    def _generic_ranking(self, rows_by_user):
-        return new_fantasy_ranking(rows_by_user, self.fielding_by_user)
-
-    def _rank_deltas(self, computed):
-        # Historical fielding snapshots are unavailable; don't show misleading arrows.
-        return {uid: None for uid, _ in computed}
-
-    async def update_card(self, interaction):
-        self._rebuild_items()
-        embed, card = await self.make_payload()
-        await interaction.message.edit(embed=embed, attachments=[card] if card else [], view=self)
-
-
 class LeaderboardCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -1114,41 +1042,14 @@ class LeaderboardCog(commands.Cog):
         self.latest_match_id = latest_match
         return result
 
-    @commands.command(name="fantasylb")
-    @commands.guild_only()
-    async def fantasy_leaderboard(self, ctx, *, arguments: str = ""):
-        """New per-match fantasy leaderboard: +fantasylb [competition] [page]."""
-        competition = comps.resolve(self.bot.db,ctx.guild.id,arguments.strip())
-        page = 1
-        if competition is None:
-            parts = arguments.rsplit(maxsplit=1)
-            if parts and parts[-1].isdigit() and len(parts[-1])<=9:
-                page=int(parts[-1])
-                competition=comps.resolve(self.bot.db,ctx.guild.id,parts[0].strip(" |") if len(parts)==2 else "")
-        if competition is None or page<1:
-            return await ctx.reply("Use +fantasylb [competition] [page]. See +competition list.",mention_author=False)
-        view = NewFantasyView(self, ctx, competition, page - 1)
-        async with ctx.typing():
-            embed, card = await view.make_payload()
-        view.message = await ctx.send(embed=embed, file=card, view=view)
-
     @commands.command(name="lb", aliases=["leaderboard", "leaderboards"])
     @commands.guild_only()
-    async def leaderboard(self, ctx: commands.Context, *, competition: str = ""):
+    async def leaderboard(self, ctx: commands.Context):
         try:
             self.rows_by_user = self._rows(ctx.guild.id, "MAIN TOURNAMENT")
             self.fielding_by_user = self._fielding_rows(ctx.guild.id, "MAIN TOURNAMENT")
             self.batter_impact_by_user = self._batter_impact_rows(ctx.guild.id, "MAIN TOURNAMENT")
             view = LeaderboardView(self, ctx)
-            key = comps.resolve(self.bot.db,ctx.guild.id,competition)
-            if key is None:
-                return await ctx.reply("Unknown or archived competition. See +competition list.",mention_author=False)
-            view.competition=key
-            view.metrics=LAST_GATE_METRICS if key==comps.GATE else METRICS
-            view.rows_by_user=self._rows(ctx.guild.id,key)
-            view.fielding_by_user=self._fielding_rows(ctx.guild.id,key)
-            view.batter_impact_by_user=self._batter_impact_rows(ctx.guild.id,key)
-            view._rebuild_items()
             async with ctx.typing():
                 embed, card = await view.make_payload()
             message = await ctx.send(embed=embed, file=card, view=view)
@@ -1159,22 +1060,13 @@ class LeaderboardCog(commands.Cog):
 
     @commands.command(name="testlb")
     @commands.guild_only()
-    async def test_leaderboard(self, ctx: commands.Context, *, competition: str = ""):
+    async def test_leaderboard(self, ctx: commands.Context):
         """Preview the experimental glass background without changing +lb."""
         try:
             self.rows_by_user = self._rows(ctx.guild.id, "MAIN TOURNAMENT")
             self.fielding_by_user = self._fielding_rows(ctx.guild.id, "MAIN TOURNAMENT")
             self.batter_impact_by_user = self._batter_impact_rows(ctx.guild.id, "MAIN TOURNAMENT")
             view = LeaderboardView(self, ctx, modern_background=True)
-            key = comps.resolve(self.bot.db,ctx.guild.id,competition)
-            if key is None:
-                return await ctx.reply("Unknown or archived competition. See +competition list.",mention_author=False)
-            view.competition=key
-            view.metrics=LAST_GATE_METRICS if key==comps.GATE else METRICS
-            view.rows_by_user=self._rows(ctx.guild.id,key)
-            view.fielding_by_user=self._fielding_rows(ctx.guild.id,key)
-            view.batter_impact_by_user=self._batter_impact_rows(ctx.guild.id,key)
-            view._rebuild_items()
             async with ctx.typing():
                 embed, card = await view.make_payload()
             message = await ctx.send(embed=embed, file=card, view=view)

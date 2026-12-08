@@ -315,8 +315,10 @@ class SyncConfirmView(discord.ui.View):
             (int(self.match_id), int(self.ctx.guild.id)),
         ).fetchone()
         competition = str(competition_row[0]) if competition_row else "MAIN TOURNAMENT"
+        from .competitions import label
+        competition_name = label(self.cog.bot.db,self.ctx.guild.id,competition)
         text = (
-            (f"✅ Recorded this match's fielding sync for **{competition}**. "
+            (f"✅ Recorded this match's fielding sync for **{competition_name}**. "
              "Competition totals remain separate from main fielding totals.")
             if ok and competition != "MAIN TOURNAMENT" else
             (f"✅ Added this match's catches to the main fielding totals ({len(self.rows)} player(s))."

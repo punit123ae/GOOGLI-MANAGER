@@ -6,6 +6,9 @@ from discord.ext import commands
 
 MAIN = "MAIN TOURNAMENT"
 GATE = "THE LAST GATE"
+ALIASES = {"main": MAIN, "main tournament": MAIN, "kashmir titans s1": MAIN, "last gate": GATE, "the last gate": GATE}
+PAGE_PREV = "__competition_prev__"
+PAGE_NEXT = "__competition_next__"
 
 def norm(name):
     return " ".join(str(name or "").split()).casefold()
@@ -44,7 +47,7 @@ def resolve(db,gid,name="", *, archived=False):
     if name in entries:
         return name
     wanted = norm(name)
-    alias = {"main": MAIN, "main tournament": MAIN, "kashmir titans s1": MAIN, "last gate": GATE, "the last gate": GATE}.get(wanted)
+    alias = ALIASES.get(wanted)
     if alias in entries:
         return alias
     hits = [k for k,v in entries.items() if norm(v)==wanted or norm(k)==wanted]
@@ -55,7 +58,7 @@ def label(db,gid,key):
 
 def checked_name(name):
     name = " ".join(str(name).split())
-    if not name or len(name)>80 or "|" in name or name.startswith("comp:"):
+    if not name or len(name)>80 or "|" in name or norm(name).startswith("comp:") or norm(name) in (PAGE_PREV, PAGE_NEXT):
         raise ValueError("Use a name of 1–80 characters without |.")
     return name
 
@@ -63,7 +66,7 @@ def create(db,gid,name):
     name = checked_name(name)
     with db:
         entries = catalog(db,gid,archived=True)
-        if resolve(db,gid,name,archived=True) or norm(name) in ("main","main tournament"):
+        if resolve(db,gid,name,archived=True) or ALIASES.get(norm(name)) == MAIN:
             raise ValueError("That competition name is already reserved or in use.")
         key = GATE if norm(name) in ("last gate","the last gate") else "comp:"+uuid.uuid4().hex
         db.execute("INSERT INTO competition_catalog(guild_id,storage_key,label) VALUES(?,?,?)",(gid,key,name))
@@ -95,12 +98,42 @@ def restore(db,gid,key):
         if not db.execute("UPDATE competition_catalog SET archived=0 WHERE guild_id=? AND storage_key=? AND archived=1",(gid,key)).rowcount:
             raise ValueError("Archived competition not found.")
 
-def options(db,gid,selected=None):
-    entries = catalog(db,gid)
-    keys=list(entries)
-    if selected in keys and keys.index(selected)>=25:
-        keys=[selected]+[k for k in keys if k!=selected]
-    return [discord.SelectOption(label=entries[k][:100],value=k,default=k==selected) for k in keys[:25]]
+def options(db, gid, selected=None, page=None):
+    entries = catalog(db, gid)
+    keys = list(entries)
+    size = 23 if len(keys) > 25 else 25
+    pages = max(1, (len(keys) + size - 1) // size)
+    if page is None:
+        page = keys.index(selected) // size if selected in keys else 0
+    page = max(0, min(page, pages - 1))
+    result = [discord.SelectOption(label=entries[k][:100], value=k, default=k == selected)
+              for k in keys[page * size:(page + 1) * size]]
+    if page > 0:
+        result.append(discord.SelectOption(label=f"Previous competitions ({page}/{pages})", value=PAGE_PREV))
+    if page + 1 < pages:
+        result.append(discord.SelectOption(label=f"Next competitions ({page+2}/{pages})", value=PAGE_NEXT))
+    return result
+
+
+class CompetitionMenu(discord.ui.Select):
+    """Shared paginated menu; navigation changes options, never selects data."""
+    def __init__(self, db, gid, selected=None, **kwargs):
+        self.db, self.gid, self.selected = db, gid, selected
+        keys = list(catalog(db, gid))
+        self.competition_page = keys.index(selected) // (23 if len(keys)>25 else 25) if selected in keys else 0
+        super().__init__(min_values=1, max_values=1, options=options(db,gid,selected,self.competition_page), **kwargs)
+
+    async def navigate(self, interaction):
+        value = self.values[0]
+        if value not in (PAGE_PREV, PAGE_NEXT):
+            return False
+        keys = list(catalog(self.db, self.gid))
+        size = 23 if len(keys)>25 else 25
+        self.competition_page = max(0, min(self.competition_page + (1 if value==PAGE_NEXT else -1), (len(keys)-1)//size))
+        self.options = options(self.db,self.gid,self.selected,self.competition_page)
+        await interaction.response.edit_message(view=self.view)
+        return True
+
 
 class Competitions(commands.Cog):
     def __init__(self,bot):
@@ -123,7 +156,7 @@ class Competitions(commands.Cog):
                 active=catalog(db,gid)
                 lines=["**Competitions**"]
                 if len(active)>25:
-                    lines.append("For categories beyond the menu, type their name directly in +lb, +as or +stats.")
+                    lines.append("Use Previous/Next competitions in the dropdown to browse every active competition.")
                 for key,name in entries.items():
                     lines.append(f"• {discord.utils.escape_markdown(name)}"+(" (archived)" if key not in active else " (default)" if key==default(db,gid) else ""))
                 for line in lines[1:]:

@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch, AsyncMock, Mock
 from cogs import competitions as c, brand
-from cogs.lb import LeaderboardCog, new_fantasy_ranking
+from cogs.lb import LeaderboardCog
 
 class RegistryTests(unittest.TestCase):
     def setUp(self):
@@ -37,6 +37,13 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT competition FROM stats_imports WHERE source_message_id=4").fetchone()[0],k)
         c.restore(self.db,10,k)
         self.assertEqual(c.resolve(self.db,10,"Winter"),k)
+    def test_reserved_names(self):
+        key=c.create(self.db,20,"Summer")
+        for name in (" MAIN ","  Kashmir Titans S1  ","COMP:abc","__competition_next__"):
+            with self.assertRaises(ValueError): c.create(self.db,20,name)
+            with self.assertRaises(ValueError): c.rename(self.db,20,key,name)
+        c.archive(self.db,20,key)
+        with self.assertRaises(ValueError): c.create(self.db,20," summer ")
     def test_custom_fielding_isolation(self):
         k=c.create(self.db,10,"Cup")
         self.db.execute("INSERT INTO stats_imports VALUES(4,10,?,4)",(k,))
@@ -51,8 +58,15 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(len(c.options(self.db,20)),25)
         extra=c.create(self.db,20,"Another")
         self.assertEqual(c.resolve(self.db,20,"Another"),extra)
-        self.assertEqual(len(c.options(self.db,20,extra)),25)
+        self.assertLessEqual(len(c.options(self.db,20,extra)),25)
         self.assertIn(extra,[x.value for x in c.options(self.db,20,extra)])
+        for i in range(40): c.create(self.db,20,f"Extra {i}")
+        seen=set()
+        for page in range(3):
+            options=c.options(self.db,20,page=page)
+            self.assertLessEqual(len(options),25)
+            seen.update(x.value for x in options if x.value not in (c.PAGE_PREV,c.PAGE_NEXT))
+        self.assertEqual(seen,set(c.catalog(self.db,20)))
 
 class BrandTests(unittest.IsolatedAsyncioTestCase):
     async def test_persistence_and_concurrent_worker_context(self):
@@ -78,7 +92,7 @@ class BrandTests(unittest.IsolatedAsyncioTestCase):
 class RealImportTests(unittest.IsolatedAsyncioTestCase):
     async def test_custom_import_callback_and_two_leaderboard_views(self):
         from cogs.stats import Stats
-        from cogs.lb import LeaderboardView, NewFantasyView
+        from cogs.lb import LeaderboardView
         from cogs.fielding import CatchTracker
         db=sqlite3.connect(":memory:")
         db.row_factory=sqlite3.Row
@@ -97,8 +111,8 @@ class RealImportTests(unittest.IsolatedAsyncioTestCase):
         ctx=NS(guild=guild,author=NS(id=9),reply=AsyncMock(),send=AsyncMock())
         stats=NS(db=db,command_allowed=AsyncMock(return_value=True),replied_message=AsyncMock(return_value=NS(id=4,guild=guild,content="synthetic")),
                  _match_team_snapshot=Mock(return_value={}),send_raw_stats_report=AsyncMock())
-        with patch("cogs.stats.parse_raw_stats",return_value=[(5,44,6,0,0,0,0)]),patch("cogs.stats.CatchSyncView",return_value=NS(choice=False,wait=AsyncMock())):
-            await Stats.add_stats.callback(stats,ctx,category="Summer Cup")
+        with patch("cogs.stats.parse_raw_stats",return_value=[(5,44,6,0,0,0,0)]),patch("cogs.stats.CatchSyncView",return_value=NS(choice=False,wait=AsyncMock())),patch("cogs.stats.CompetitionImportView",return_value=NS(choice=key,wait=AsyncMock())):
+            await Stats.add_stats.callback(stats,ctx)
         self.assertEqual(db.execute("SELECT competition FROM stats_imports WHERE source_message_id=4").fetchone()[0],key)
         self.assertEqual(Stats.get_player_rows(stats,10,5,key)[0]["runs"],44)
         lb=LeaderboardCog(bot)
@@ -108,11 +122,9 @@ class RealImportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lb._rows(20,key),{})
         view=LeaderboardView(lb,ctx)
         other=LeaderboardView(lb,NS(guild=NS(id=20,name="League B"),author=NS(id=9)))
-        fantasy=NewFantasyView(lb,ctx,key,0)
         self.assertEqual(view.rows_by_user[5][0]["runs"],11)
         self.assertEqual(other.rows_by_user[5][0]["runs"],33)
-        self.assertEqual(fantasy.rows_by_user[5][0]["runs"],44)
-        for v in (view,other,fantasy):v.stop()
+        for v in (view,other):v.stop()
         tracker=NS(bot=bot)
         db.execute("INSERT INTO batter_catch_channel_competition VALUES(10,9,?)",(key,))
         CatchTracker._increment(tracker,10,5,"taken",9)
@@ -141,3 +153,32 @@ class RealImageTests(unittest.IsolatedAsyncioTestCase):
         b=await asyncio.to_thread(pt.make_table_image,"A",[],"Beta League")
         self.assertNotEqual(a.getvalue(),b.getvalue())
         self.assertEqual(Image.open(a).size,(1376,768))
+
+
+class StatsInteractionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_overlapping_stats_switch_is_rejected(self):
+        from cogs.stats import StatsCompetitionSelect
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        entered, release=asyncio.Event(),asyncio.Event()
+        async def render(*args):
+            entered.set()
+            await release.wait()
+            return True
+        view=NS(requester_id=9, member_id=5, cog=NS(db=db,_render_player_stats=AsyncMock(side_effect=render)),
+                ctx=NS(guild=NS(id=10)), is_finished=Mock(return_value=False),stop=Mock())
+        menu=NS(view=view,values=[c.MAIN],navigate=AsyncMock(return_value=False))
+        def interaction():
+            return NS(user=NS(id=9),response=NS(defer=AsyncMock(),send_message=AsyncMock()))
+        first,second=interaction(),interaction()
+        task=asyncio.create_task(StatsCompetitionSelect.callback(menu,first))
+        await asyncio.wait_for(entered.wait(),1)
+        try:
+            await StatsCompetitionSelect.callback(menu,second)
+            second.response.send_message.assert_awaited_once()
+        finally:
+            release.set()
+            await task
+        view.cog._render_player_stats.assert_awaited_once()
+        view.stop.assert_called_once()
+        self.assertFalse(view.busy)
