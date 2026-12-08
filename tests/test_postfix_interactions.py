@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from cogs.utility import Utility
 from cogs.h2h import ImagePager
+from cogs import teams1  # Load the team entry point before its mixins, as bot.py does.
 from cogs.teams3 import TestTeamInfoView, TeamInfoMixedView
 from cogs.custom_embeds import CustomEmbeds
 
