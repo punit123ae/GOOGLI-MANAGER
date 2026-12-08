@@ -25,6 +25,8 @@ GOLD, GREEN, RED, BLUE = 0xFFCE5A, 0x3EE0AC, 0xFF6470, 0x64B9FF
 # Seconds the bot still waits after the clock hits zero before it settles a player. A bid typed in the last moments
 # needs a moment to travel to the bot, so it must still be able to extend the clock.
 CLOSE_GRACE = 1.0
+BID_ANNOUNCE_WINDOW = 0.1  # only the latest accepted bid in a 100ms burst is announced
+BOARD_UPDATE_WINDOW = 2.5
 
 HELP = (
     "**Set up**\n"
@@ -39,7 +41,7 @@ HELP = (
     "`+auction team color <team> #hex` • `+auction team logo <team>` (attach image) • `+auction photo <player>` (attach image)\n\n"
     "**Queue**: `+queue` / `+q` 10 per page with buttons • `+add` • `+remove <player>` • `+first <player>` • `+shuffle` • `+now` player on the block\n"
     "**Unsold** players are stored, never auctioned again by themselves: `+startunsolds` brings them back and starts. **Trades**: captains use `+trade @captain` and pick players with menus; `+trades` history, `+settradelogs`, `+setmaxtrades`\n\n"
-    "**Run**: `+auction start` starts a session in your saved server auction. The server auction stays available after a session ends. Every accepted bid has a new message with its own closing time; Going Once and Going Twice are separate warnings. Player results are new messages and live log boards update automatically. Use `+auction sessions` to view sessions.\n"
+    "**Run**: `+auction start` starts a session in your saved server auction. The server auction stays available after a session ends. Normal bids have new messages with their own closing times; rapid simultaneous bids share the latest announcement. Invalid text bids are ignored. Going Once and Going Twice are separate warnings. Player results are new messages and live log boards update automatically. Use `+auction sessions` to view sessions.\n"
     "`pause` `resume` `skip` `sold [team]` `unsold` `unsell <player>` `next <player>` `undo` `undobid` `tradetoggle on|off` `reauction` `end`\n\n"
     "**Bid** (captains): the buttons, `+b` (next step) / `+b 300` / `+b 2.5m`, or just type `300` in the channel.\n\n"
     "**Look**: `status` `teams` `squad [team]` `purse [team]` `players [status]` `history [player]` `top` `export`"
@@ -318,6 +320,8 @@ class Auction(commands.Cog):
         self.warned, self.board_sig = {}, {}
         self.bid_announce_tasks, self.bid_announce_state = {}, {}
         self.active_bid_messages = {}
+        self.board_dirty = set()
+        self.channel_cache = {}
         self.posting = set()
 
     # ================================================================================================ plumbing
@@ -386,15 +390,7 @@ class Auction(commands.Cog):
 
     async def channel_of(self, a):
         cid = a["view_channel"]
-        if not cid:
-            return None
-        ch = self.bot.get_channel(cid)
-        if ch is None:
-            try:
-                ch = await self.bot.fetch_channel(cid)
-            except discord.HTTPException:
-                return None
-        return ch
+        return await self.get_channel_id(cid) if cid else None
 
     async def avatar_bytes(self, guild_id, user_id):
         if not user_id:
@@ -661,26 +657,52 @@ class Auction(commands.Cog):
 
     # ================================================================================================ live log boards
     def boards(self, aid):
-        """Refresh every configured log board soon (several changes in a row share one edit)."""
+        """Coalesce changes without losing changes made while a board is updating."""
+        self.board_dirty.add(aid)
         t = self.board_task.get(aid)
-        if t and not t.done():
-            return
-        self.board_task[aid] = self.bot.loop.create_task(self._boards_soon(aid))
+        if not t or t.done():
+            self.board_task[aid] = self.bot.loop.create_task(self._boards_soon(aid))
 
     async def _boards_soon(self, aid):
-        await asyncio.sleep(2.5)
         try:
-            await self._update_boards(aid)
-        except Exception:
-            log.exception("could not update auction boards")
+            while aid in self.board_dirty:
+                await asyncio.sleep(BOARD_UPDATE_WINDOW)
+                self.board_dirty.discard(aid)
+                try:
+                    await self._update_boards(aid)
+                except Exception:
+                    log.exception("could not update auction boards")
+        finally:
+            if self.board_task.get(aid) is asyncio.current_task():
+                self.board_task.pop(aid, None)
+
+    async def yield_to_bids(self, aid):
+        """Let pending public bids go first, without starving boards indefinitely."""
+        task = self.bid_announce_tasks.get(aid)
+        if task and not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=0.5)
+            except asyncio.TimeoutError:
+                pass
 
     async def get_channel_id(self, cid):
+        if not cid:
+            return None
         ch = self.bot.get_channel(cid)
-        if ch is None:
-            try:
-                ch = await self.bot.fetch_channel(cid)
-            except discord.HTTPException:
-                return None
+        if ch is not None:
+            return ch
+        now = time.monotonic()
+        entry = self.channel_cache.get(cid)
+        if entry and entry[0] > now:
+            return entry[1]
+        try:
+            ch = await self.bot.fetch_channel(cid)
+        except discord.HTTPException:
+            ch = None
+        # Cache fallback fetches briefly, including failures, and bound memory.
+        if len(self.channel_cache) >= 128:
+            self.channel_cache.pop(next(iter(self.channel_cache)))
+        self.channel_cache[cid] = (now + (60 if ch is not None else 10), ch)
         return ch
 
     async def _update_boards(self, aid):
@@ -697,6 +719,7 @@ class Auction(commands.Cog):
         row = self.eng.log_message(aid, kind, key)
         if row and row["channel_id"] == cid and self.board_sig.get((aid, kind, key)) == sig:
             return
+        await self.yield_to_bids(aid)
         ch = await self.get_channel_id(cid)
         if ch is None:
             return
@@ -706,8 +729,11 @@ class Auction(commands.Cog):
                     await ch.get_partial_message(row["message_id"]).edit(embed=embed)
                     self.board_sig[(aid, kind, key)] = sig
                     return
+                except discord.NotFound:
+                    pass  # recreate only if the old board really was deleted
                 except discord.HTTPException:
-                    pass
+                    log.warning("auction board %s edit failed; not creating a duplicate", kind)
+                    return
             msg = await ch.send(embed=embed)
             self.eng.save_log_message(aid, kind, key, cid, msg.id)
             self.board_sig[(aid, kind, key)] = sig
@@ -846,16 +872,22 @@ class Auction(commands.Cog):
         return due
 
     def _queue_bid_announce(self, aid, prev_team, snapshot):
-        """Queue every accepted bid in acceptance order, with its own snapshot."""
-        self.bid_announce_state.setdefault(aid, []).append((prev_team, snapshot))
+        """Keep the latest accepted bid; all bids are already recorded by Engine."""
+        self.bid_announce_state[aid] = (prev_team, snapshot)
         task = self.bid_announce_tasks.get(aid)
         if not task or task.done():
             self.bid_announce_tasks[aid] = self.bot.loop.create_task(self._flush_bid_announce(aid))
 
     async def _flush_bid_announce(self, aid):
         try:
-            while self.bid_announce_state.get(aid):
-                prev_team, snapshot = self.bid_announce_state[aid].pop(0)
+            while aid in self.bid_announce_state:
+                # Fixed window (not trailing debounce): continuous bids cannot
+                # postpone an announcement forever. Backlog is always one item.
+                await asyncio.sleep(BID_ANNOUNCE_WINDOW)
+                pending = self.bid_announce_state.pop(aid, None)
+                if pending is None:
+                    break
+                prev_team, snapshot = pending
                 try:
                     await self.announce_bid(aid, prev_team, snapshot)
                 except asyncio.CancelledError:
@@ -863,9 +895,8 @@ class Auction(commands.Cog):
                 except Exception:
                     log.exception("auction %s: bid announcement failed", aid)
         finally:
-            self.bid_announce_tasks.pop(aid, None)
-            if not self.bid_announce_state.get(aid):
-                self.bid_announce_state.pop(aid, None)
+            if self.bid_announce_tasks.get(aid) is asyncio.current_task():
+                self.bid_announce_tasks.pop(aid, None)
 
     async def drain_bids(self, aid):
         task = self.bid_announce_tasks.get(aid)
@@ -1243,53 +1274,56 @@ class Auction(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, m):
-        """A captain typing just `300` (or `2.5m`, `b 300`) in the auction channel is a bid."""
+        """Recognize numeric bids in the auction channel without replying to invalid ones."""
         if m.author.bot or not m.guild or not looks_like_bid(m.content):
             return
         a = self.eng.live(m.guild.id)
-        if a and a["status"] == "live" and not a["current_player"] and a["view_channel"] == m.channel.id and a["allow_num"] and self.late_text(m.guild.id):
-            if self.eng.team_of(a["id"], m.author.id):   # a captain bid right after the result: say why it did not count
-                try:
-                    await m.reply(self.late_text(m.guild.id), mention_author=False, delete_after=8)
-                except discord.HTTPException:
-                    pass
-            return
         if not a or a["status"] != "live" or not a["current_player"] or a["view_channel"] != m.channel.id or not a["allow_num"]:
-            return
-        if not self.eng.team_of(a["id"], m.author.id):
             return
         await self._message_bid(m, m.content, "num")
 
+    def text_bid_eligible(self, a, uid, source):
+        """Cheap read-only rejection before opening a write transaction."""
+        if not a or a["status"] != "live" or not a["current_player"] or a["id"] in self.posting:
+            return False
+        if not a["allow_num" if source == "num" else "allow_cmd"]:
+            return False
+        if time.time() >= self.close_stamp(a):
+            return False
+        team = self.eng.team_of(a["id"], uid)
+        return bool(team and team["id"] != a["current_team"])
+
     async def _message_bid(self, m, raw, source="cmd"):
-        latest = self.eng.latest(m.guild.id)
-        if not latest:
+        if m.author.bot or not m.guild:
             return
-        async with self._lock(latest["id"]):
+        before = self.eng.live(m.guild.id)
+        if not self.text_bid_eligible(before, m.author.id, source):
+            return
+        aid = before["id"]
+        player_id = before["current_player"]
+        async with self._lock(aid):
             before = self.eng.live(m.guild.id)
-            prev = before["current_team"] if before else None
-            if before and before["current_player"] and time.time() >= self.close_stamp(before):
-                ok, msg, aid = False, "The bidding window has closed.", before["id"]
-            else:
-                ok, msg, aid = self.eng.place_bid(m.guild.id, m.author.id, raw, source)
-            a = self.eng.get(aid) if aid else None
-            if ok:
-                # Keep the announcement state in the same serialization order
-                # as the bid writes, not in post-lock task scheduling order.
-                player = self.eng.current(a)
-                team = self.eng.team_by_id(a["current_team"])
-                snapshot = {"auction": dict(a), "player": dict(player), "team": dict(team),
-                            "next_bid": self.eng.min_bid(a, player)}
-                self._queue_bid_announce(aid, prev, snapshot)
-        if ok:
-            self._wake(aid)
-            return
-        if self.late_text(m.guild.id) and msg.startswith("No player is up"):
-            msg = self.late_text(m.guild.id)
-        try:
-            await m.add_reaction("❌")
-            await m.reply(msg, mention_author=False, delete_after=6)
-        except discord.HTTPException:
-            pass
+            # Never apply a queued command to a different player/session.
+            if not before or before["id"] != aid or before["current_player"] != player_id:
+                return
+            if not self.text_bid_eligible(before, m.author.id, source):
+                return
+            if source == "num" and before["view_channel"] != m.channel.id:
+                return
+            prev = before["current_team"]
+            ok, _, accepted_aid = self.eng.place_bid(m.guild.id, m.author.id, raw, source)
+            if not ok:
+                # Invalid bids are silent: no replies, reactions, log refreshes,
+                # countdown reset or announcement. Valid bids remain unrestricted.
+                return
+            a = self.eng.get(accepted_aid)
+            player = self.eng.current(a)
+            team = self.eng.team_by_id(a["current_team"])
+            snapshot = {"auction": dict(a), "player": dict(player), "team": dict(team),
+                        "next_bid": self.eng.min_bid(a, player)}
+            self._queue_bid_announce(accepted_aid, prev, snapshot)
+        self._wake(accepted_aid)
+        self.boards(accepted_aid)
 
     @commands.command(name="b", aliases=["bid"])
     async def b(self, ctx, *, amount_text: str = ""):
@@ -1657,6 +1691,10 @@ class Auction(commands.Cog):
             self.bid_announce_state.pop(aid, None)
             if task and not task.done():
                 task.cancel()
+            self.board_dirty.discard(aid)
+            board = self.board_task.pop(aid, None)
+            if board and not board.done():
+                board.cancel()
             await self.retire_bid(aid, "Auction reset")
             await self.clear_notices(aid)
             task = self.loops.pop(aid, None)
