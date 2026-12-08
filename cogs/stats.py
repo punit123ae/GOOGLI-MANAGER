@@ -1121,7 +1121,8 @@ def make_stats_image_experience(
     rating = overall_rating(bat_impact, bowl_impact)
     name = str(getattr(member, "name", "PLAYER"))[:32]
     team = str(get_player_team_name(member) or "NO TEAM CONNECTED").upper()[:38]
-    guild = str(getattr(getattr(member, "guild", None), "name", "KASHMIR TITANS")).upper()[:38]
+    from .brand import display_brand
+    guild = display_brand(getattr(member,"guild",None)).upper()[:40]
     role = classify_player(t, rows)
     ranks = dict(ranks or {})
     recent = list(recent_matches or [])[:10 if design == 6 else 5]
@@ -2082,17 +2083,12 @@ class StatsSelect(discord.ui.Select):
         await view.show(interaction, self.values[0])
 
 
+from . import competitions as comps
+
 class StatsCompetitionSelect(discord.ui.Select):
-    def __init__(self):
-        super().__init__(
-            placeholder="Switch competition stats...",
-            min_values=1, max_values=1,
-            options=[
-                discord.SelectOption(label="MAIN TOURNAMENT", value="MAIN TOURNAMENT"),
-                discord.SelectOption(label="THE LAST GATE", value="THE LAST GATE"),
-            ],
-            row=1,
-        )
+    def __init__(self,ctx,cog):
+        super().__init__(placeholder="Switch competition stats...",min_values=1,max_values=1,
+                         options=comps.options(cog.db,ctx.guild.id),row=1)
 
     async def callback(self, interaction: discord.Interaction):
         view = self.view
@@ -2102,6 +2098,8 @@ class StatsCompetitionSelect(discord.ui.Select):
             )
             return
         selected = self.values[0]
+        if selected not in comps.catalog(view.cog.db,view.ctx.guild.id):
+            return await interaction.response.send_message("Competition unavailable.",ephemeral=True)
         await interaction.response.defer()
         # Re-render into this same message instead of posting a second stats message.
         pending = getattr(view.cog, "_stats_switch_interactions", None)
@@ -2149,7 +2147,7 @@ class StatsView(discord.ui.View):
         self.has_graph = graph_rows is not None or bool(graph_image)
         self.add_item(StatsSelect(has_graph=self.has_graph))
         if has_last_gate and cog is not None and ctx is not None:
-            self.add_item(StatsCompetitionSelect())
+            self.add_item(StatsCompetitionSelect(ctx,cog))
         self.page_buttons = {}
         pages = [("image", "Player Card", "💎")]
         if self.has_graph:
@@ -2357,17 +2355,9 @@ class ResetServerStatsView(discord.ui.View):
 
 
 class CompetitionImportSelect(discord.ui.Select):
-    def __init__(self):
-        super().__init__(
-            placeholder="Choose which competition these stats belong to...",
-            min_values=1, max_values=1,
-            options=[
-                discord.SelectOption(label="MAIN TOURNAMENT", value="MAIN TOURNAMENT",
-                                     description="Import into the main tournament stats"),
-                discord.SelectOption(label="THE LAST GATE", value="THE LAST GATE",
-                                     description="Import only into The Last Gate stats"),
-            ],
-        )
+    def __init__(self,db,gid):
+        super().__init__(placeholder="Choose competition for these statistics",min_values=1,max_values=1,
+                         options=comps.options(db,gid))
 
     async def callback(self, interaction: discord.Interaction):
         view = self.view
@@ -2382,11 +2372,11 @@ class CompetitionImportSelect(discord.ui.Select):
 
 
 class CompetitionImportView(discord.ui.View):
-    def __init__(self, requester_id):
+    def __init__(self, requester_id, db, gid):
         super().__init__(timeout=60)
         self.requester_id = requester_id
         self.choice = None
-        self.add_item(CompetitionImportSelect())
+        self.add_item(CompetitionImportSelect(db,gid))
 
 
 class CatchSyncView(discord.ui.View):
@@ -2701,7 +2691,7 @@ class Stats(commands.Cog):
 
     def get_fielding_stats(self, guild_id, user_id, competition="MAIN TOURNAMENT"):
         """Return fielding totals for the selected competition."""
-        if competition == "THE LAST GATE":
+        if competition != comps.MAIN:
             try:
                 row = self.db.execute(
                     """SELECT SUM(f.catches_taken), SUM(f.catches_dropped)
@@ -2978,7 +2968,7 @@ class Stats(commands.Cog):
         )
 
     @commands.command(name="as", aliases=["addstats"])
-    async def add_stats(self, ctx):
+    async def add_stats(self, ctx, *, category: str = ""):
         if not await self.command_allowed(ctx, "as"):
             await ctx.reply(
                 "You are not allowed to use this command.",
@@ -3004,18 +2994,17 @@ class Stats(commands.Cog):
             await ctx.reply(f"❌ {exc}", mention_author=False)
             return
 
-        competition_view = CompetitionImportView(ctx.author.id)
-        competition_message = await ctx.reply(
-            "Choose the competition for this match's statistics:",
-            view=competition_view, mention_author=False,
-        )
-        await competition_view.wait()
-        if competition_view.choice is None:
-            await competition_message.edit(
-                content="⌛ Competition selection timed out. No stats were imported.", view=None
-            )
-            return
-        competition = competition_view.choice
+        if category.strip():
+            competition = comps.resolve(self.db,ctx.guild.id,category)
+        else:
+            competition_view = CompetitionImportView(ctx.author.id,self.db,ctx.guild.id)
+            competition_message = await ctx.reply("Choose the competition for this match's statistics:",view=competition_view,mention_author=False)
+            await competition_view.wait()
+            competition = competition_view.choice
+            if competition is None:
+                return await competition_message.edit(content="Competition selection timed out. No stats imported.",view=None)
+        if competition not in comps.catalog(self.db,ctx.guild.id):
+            return await ctx.reply("Competition unavailable. See +competition list.",mention_author=False)
 
         prompt = CatchSyncView(ctx.author.id)
         prompt_message = await ctx.reply(
@@ -3061,6 +3050,8 @@ class Stats(commands.Cog):
                 )
                 return
 
+        if competition not in comps.catalog(self.db,ctx.guild.id):
+            return await ctx.reply("Competition was archived; no statistics imported.",mention_author=False)
         team_snapshot = self._match_team_snapshot(ctx.guild.id, [row[0] for row in rows])
 
         try:
@@ -3162,7 +3153,7 @@ class Stats(commands.Cog):
                 f"`{dropped_total}` dropped (-{dropped_total * 10})."
             )
         await ctx.send(
-            f"✅ Imported **{competition}** statistics for **{len(rows)} players**.\n"
+            f"✅ Imported **{comps.label(self.db,ctx.guild.id,competition)}** statistics for **{len(rows)} players**.\n"
             f"Match record: `{source.id}`\n"
             f"🏆 **Highest fantasy points:** {', '.join(top_names)}"
             f"{catch_summary}",
@@ -3352,14 +3343,12 @@ class Stats(commands.Cog):
     @commands.guild_only()
     async def fantasy_new(self, ctx, *, player: str = ""):
         """Read-only per-match fantasy totals. +fantasynew [player] [| competition]."""
-        competition = "MAIN TOURNAMENT"
+        requested = ""
         if "|" in player:
             player, requested = player.rsplit("|", 1)
-            requested = requested.strip().upper()
-            if requested in ("LAST GATE", "THE LAST GATE"):
-                competition = "THE LAST GATE"
-            elif requested not in ("MAIN", "MAIN TOURNAMENT"):
-                return await ctx.reply("Use MAIN TOURNAMENT or THE LAST GATE after the |.", mention_author=False)
+        competition = comps.resolve(self.db,ctx.guild.id,requested.strip())
+        if competition is None:
+            return await ctx.reply("Unknown or archived competition. See +competition list.",mention_author=False)
         player = player.strip()
         if not player:
             uid, name = ctx.author.id, ctx.author.name
@@ -3395,15 +3384,16 @@ class Stats(commands.Cog):
     @commands.command(name="stats")
     async def player_stats(self, ctx, *, user_id: str = None):
         # Optional suffix: +stats @user | THE LAST GATE
-        competition = "MAIN TOURNAMENT"
+        if ctx.guild is None:
+            return await ctx.reply("Use this command in a server.",mention_author=False)
+        requested = ""
         if user_id and "|" in user_id:
-            user_id, requested_competition = user_id.rsplit("|", 1)
-            requested_competition = requested_competition.strip().upper()
-            if requested_competition in ("LAST GATE", "THE LAST GATE"):
-                competition = "THE LAST GATE"
-            elif requested_competition not in ("MAIN", "MAIN TOURNAMENT"):
-                await ctx.reply("Use MAIN TOURNAMENT or THE LAST GATE after the |.", mention_author=False)
-                return
+            user_id, requested = user_id.rsplit("|", 1)
+        competition = comps.resolve(self.db,ctx.guild.id,requested.strip())
+        if competition is None:
+            return await ctx.reply("Unknown or archived competition. See +competition list.",mention_author=False)
+        from .brand import use, display_brand
+        use(ctx.guild.id,ctx.guild.name)
         # Accept a server member, a mention, a numeric Discord user ID,
         # or a username / display name / nickname.
         if not user_id:
@@ -3455,7 +3445,7 @@ class Stats(commands.Cog):
                     )
 
         rows = self.get_player_rows(ctx.guild.id, member.id, competition)
-        if not rows and competition == "MAIN TOURNAMENT":
+        if not rows and not requested.strip() and competition == comps.MAIN and comps.GATE in comps.catalog(self.db,ctx.guild.id):
             last_gate_rows = self.get_player_rows(ctx.guild.id, member.id, "THE LAST GATE")
             if last_gate_rows:
                 competition = "THE LAST GATE"
@@ -3650,7 +3640,7 @@ class Stats(commands.Cog):
         )
         overview_best_bowling = f"{_best_bowl['wickets']}/{_best_bowl['runs_conceded']}" if _best_bowl else "0/0"
         embed = discord.Embed(
-            title=f"{member.display_name} stats for `KASHMIR TITANS S1` • {competition}",
+            title=f"{member.display_name} stats for `{display_brand(ctx.guild)}` • {comps.label(self.db,ctx.guild.id,competition)}",
             description=f"**MATCHES RECORDED:** `{t['matches']}`",
             colour=discord.Colour.blurple(),
         )
@@ -3790,7 +3780,7 @@ class Stats(commands.Cog):
             if best_bowling else "0/0"
         )
         deep_embed = discord.Embed(
-            title=f"{member.display_name} stats for `KASHMIR TITANS S1` • {competition} — Deep Stats",
+            title=f"{member.display_name} stats for `{display_brand(ctx.guild)}` • {comps.label(self.db,ctx.guild.id,competition)} — Deep Stats",
             description=(
                 f"**MATCHES RECORDED:** `{t['matches']}`\n"
                 + (f"🚪 **THE LAST GATE TEAM(S):** **{discord.utils.escape_markdown(last_gate_team_name)}**\n" if last_gate_team_name else "")
@@ -3859,12 +3849,7 @@ class Stats(commands.Cog):
             embed.add_field(name="TEAM TRANSFER HISTORY", value=transfer_text, inline=False)
             deep_embed.add_field(name="TEAM TRANSFER HISTORY", value=transfer_text, inline=False)
 
-        has_last_gate = self.db.execute(
-            """SELECT 1 FROM stats_imports i
-               JOIN player_match_stats p ON p.source_message_id=i.source_message_id
-               WHERE i.guild_id=? AND i.competition='THE LAST GATE' AND p.user_id=? LIMIT 1""",
-            (ctx.guild.id, member.id),
-        ).fetchone() is not None
+        has_last_gate = len(comps.catalog(self.db,ctx.guild.id)) > 1
         view = StatsView(
             ctx.author.id, member.id, overall_image, embed, deep_embed,
             cog=self, ctx=ctx, has_last_gate=has_last_gate,

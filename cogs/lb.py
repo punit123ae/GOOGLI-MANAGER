@@ -409,27 +409,30 @@ def _display_plain(key: str, value: Any) -> str:
     return _display(key, value)
 
 
+from . import competitions as comps
+
+def competition_title(view):
+    return comps.label(view.cog.bot.db,view.ctx.guild.id,view.competition)
+
+def rank_scope(key):
+    return "KASHMIR TITANS S1" if key==comps.MAIN else key
+
 class CompetitionSelect(discord.ui.Select):
     def __init__(self, view: "LeaderboardView"):
         self.parent_view = view
-        options = [
-            discord.SelectOption(label="KASHMIR TITANS S1", value="KASHMIR TITANS S1",
-                                 description="Main league statistics",
-                                 default=view.competition == "KASHMIR TITANS S1"),
-            discord.SelectOption(label="THE LAST GATE", value="THE LAST GATE",
-                                 description="Separate Last Gate competition statistics",
-                                 default=view.competition == "THE LAST GATE"),
-        ]
+        options = comps.options(view.cog.bot.db,view.ctx.guild.id,view.competition)
         super().__init__(placeholder="Choose competition", min_values=1, max_values=1,
                          options=options, row=0)
 
     async def callback(self, interaction: discord.Interaction):
         view = self.parent_view
+        if self.values[0] not in comps.catalog(view.cog.bot.db,view.ctx.guild.id):
+            return await interaction.response.send_message("Competition archived or unavailable. Open +lb again.",ephemeral=True)
         view.competition = self.values[0]
         view.metrics = LAST_GATE_METRICS if view.competition == "THE LAST GATE" else METRICS
         view.category = "Batting"
         view.metric_key, view.metric_label = view.metrics[view.category][0]
-        db_competition = COMPETITION_LABELS[view.competition]
+        db_competition = view.competition
         view.rows_by_user = view.cog._rows(view.ctx.guild.id, db_competition)
         view.fielding_by_user = view.cog._fielding_rows(view.ctx.guild.id, db_competition)
         view.batter_impact_by_user = view.cog._batter_impact_rows(view.ctx.guild.id, db_competition)
@@ -506,8 +509,8 @@ class LeaderboardView(discord.ui.View):
         self.modern_background = bool(modern_background)
         self.ctx = ctx
         self.owner_id = ctx.author.id
-        self.competition = "KASHMIR TITANS S1"
-        self.metrics = METRICS
+        self.competition = comps.default(cog.bot.db,ctx.guild.id)
+        self.metrics = LAST_GATE_METRICS if self.competition == comps.GATE else METRICS
         self.category = "Batting"
         self.metric_key, self.metric_label = self.metrics[self.category][0]
         self.page = 0
@@ -515,9 +518,9 @@ class LeaderboardView(discord.ui.View):
         self._rank_delta_cache: dict[tuple[str, str, str], dict[int, int | None]] = {}
         # Every +lb message owns its own competition data; one user's menu cannot
         # change the rows displayed by another user's leaderboard.
-        self.rows_by_user = dict(cog.rows_by_user)
-        self.fielding_by_user = dict(cog.fielding_by_user)
-        self.batter_impact_by_user = dict(cog.batter_impact_by_user)
+        self.rows_by_user = cog._rows(ctx.guild.id,self.competition)
+        self.fielding_by_user = cog._fielding_rows(ctx.guild.id,self.competition)
+        self.batter_impact_by_user = cog._batter_impact_rows(ctx.guild.id,self.competition)
         self._rebuild_items()
 
     def _rebuild_items(self):
@@ -529,6 +532,9 @@ class LeaderboardView(discord.ui.View):
             self.add_item(PageButton(kind))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if self.competition not in comps.catalog(self.cog.bot.db,self.ctx.guild.id):
+            await interaction.response.send_message("This competition is archived. Open a new leaderboard.",ephemeral=True)
+            return False
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
                 "Only the person who ran `+lb` can use these menus.", ephemeral=True)
@@ -545,7 +551,7 @@ class LeaderboardView(discord.ui.View):
 
         noun = "teams" if self.category == "Team Fielding" else "players"
         embed = discord.Embed(
-            title=f"# **`{self.competition}`**",
+            title=f"# **`{competition_title(self)}`**",
             description=f"**{self.category.upper()} LEADERBOARD — {self.metric_label.upper()}**\n"
                         f"**{total} {noun} in this category**\n\n",
             colour=BLUE,
@@ -559,7 +565,7 @@ class LeaderboardView(discord.ui.View):
                 username = member.name if member else f"Unknown player ({str(uid)[-4:]})"
             lines.append(f"`{index}.` **{discord.utils.escape_markdown(username)}** → `{_display(self.metric_key, value)}`")
         embed.description += "\n".join(lines) if lines else "No players qualify for this statistic yet."
-        embed.set_footer(text=f"{self.competition} • Page {self.page + 1}/{pages} • {EMBED_PAGE_SIZE} {noun} per page")
+        embed.set_footer(text=f"{competition_title(self)} • Page {self.page + 1}/{pages} • {EMBED_PAGE_SIZE} {noun} per page")
         for child in self.children:
             if isinstance(child, PageButton):
                 child.disabled = (self.page == 0) if child.kind in ("first", "prev") else (self.page >= pages - 1)
@@ -664,7 +670,7 @@ class LeaderboardView(discord.ui.View):
                         for uid in neutral
                     }
             else:
-                scope = (guild_id, f"{self.competition}:{self.category}", self.metric_key)
+                scope = (guild_id, f"{rank_scope(self.competition)}:{self.category}", self.metric_key)
                 state_row = db.execute(
                     "SELECT fingerprint FROM lb_rank_state "
                     "WHERE guild_id = ? AND category = ? AND metric_key = ?", scope
@@ -701,7 +707,7 @@ class LeaderboardView(discord.ui.View):
         computed = []
         if self.category == "Fielding":
             # Fielding data is loaded from the active competition's own records.
-            active_competition = COMPETITION_LABELS[self.competition]
+            active_competition = self.competition
             self.fielding_by_user = self.cog._fielding_rows(guild.id, active_competition)
             for uid, rec in self.fielding_by_user.items():
                 if not _fielding_eligible(self.metric_key, rec):
@@ -709,7 +715,7 @@ class LeaderboardView(discord.ui.View):
                 computed.append((uid, _fielding_value(self.metric_key, rec)))
         elif self.category == "Team Fielding":
             # Re-read both databases on every render so new catches and roster changes show up.
-            self.fielding_by_user = self.cog._fielding_rows(guild.id, COMPETITION_LABELS[self.competition])
+            self.fielding_by_user = self.cog._fielding_rows(guild.id, self.competition)
             teams = _team_fielding(guild.id, self.fielding_by_user)
             self.team_names = {team_id: t["name"] for team_id, t in teams.items()}
             for team_id, t in teams.items():
@@ -719,7 +725,7 @@ class LeaderboardView(discord.ui.View):
         elif self.metric_key in BATTER_IMPACT_KEYS:
             # Re-read the database on every render so owner edits/resets appear
             # when the leaderboard is refreshed, not only after a bot restart.
-            active_competition = COMPETITION_LABELS[self.competition]
+            active_competition = self.competition
             self.batter_impact_by_user = self.cog._batter_impact_rows(guild.id, active_competition)
             index = BATTER_IMPACT_KEYS[self.metric_key]
             for uid, rec in self.batter_impact_by_user.items():
@@ -729,7 +735,7 @@ class LeaderboardView(discord.ui.View):
         else:
             if self.metric_key == "fantasy":
                 # Re-read the fielding totals for the active competition.
-                active_competition = COMPETITION_LABELS[self.competition]
+                active_competition = self.competition
                 self.fielding_by_user = self.cog._fielding_rows(guild.id, active_competition)
             computed = self._generic_ranking(rows_by_user)
         computed.sort(key=lambda item: (_sort_key(self.metric_key, item[1]), item[0]))
@@ -801,8 +807,9 @@ class LeaderboardView(discord.ui.View):
         guild_icon = await self.cog.guild_icon_bytes(guild)
         page_text = f"PAGE {self.page + 1}/{pages}"
         from .h2h import render_png
-        png = await render_png(render_card, f"{self.competition} • {self.category}", self.metric_label,
-                               top, rows, you, page_text, guild_icon, watch_name, self.modern_background, guild.name)
+        from .brand import display_brand
+        png = await render_png(render_card, f"{competition_title(self)} • {self.category}", self.metric_label,
+                               top, rows, you, page_text, guild_icon, watch_name, self.modern_background, display_brand(guild))
         for child in self.children:
             if isinstance(child, PageButton):
                 child.disabled = (self.page == 0) if child.kind in ("first", "prev") else (self.page >= pages - 1)
@@ -828,6 +835,8 @@ class FantasyCompetitionSelect(CompetitionSelect):
         view = self.parent_view
         await interaction.response.defer()
         async with view.page_lock:
+            if self.values[0] not in comps.catalog(view.cog.bot.db,view.ctx.guild.id):
+                return await interaction.followup.send("Competition archived or unavailable.",ephemeral=True)
             view.load_competition(self.values[0])
             view.page = 0
             await view.update_card(interaction)
@@ -862,7 +871,7 @@ class NewFantasyView(LeaderboardView):
         self.category = "Fantasy Points"
         self.metric_key = "fantasy"
         self.metric_label = "Fantasy Points (New Formula)"
-        db_competition = COMPETITION_LABELS[competition]
+        db_competition = competition
         self.rows_by_user = self.cog._rows(self.ctx.guild.id, db_competition)
         self.fielding_by_user = self.cog._fielding_rows(self.ctx.guild.id, db_competition)
 
@@ -938,7 +947,7 @@ class LeaderboardCog(commands.Cog):
         if db is None:
             return {}
         try:
-            if competition == "THE LAST GATE":
+            if competition != comps.MAIN:
                 rows = db.execute(
                     """SELECT f.user_id, SUM(f.catches_taken), SUM(f.catches_dropped)
                        FROM player_match_fielding f
@@ -981,16 +990,16 @@ class LeaderboardCog(commands.Cog):
             # Batter-catch stats keep saved ranks: seed them with the current
             # positions and zero movement for both competitions independently.
             seeded = 0
-            reset_scopes = [
-                ("KASHMIR TITANS S1", METRICS),
-                ("THE LAST GATE", LAST_GATE_METRICS),
-            ]
-            for competition_label, metric_groups in reset_scopes:
-                competition_name = COMPETITION_LABELS[competition_label]
+            reset_scopes = [(key,LAST_GATE_METRICS if key==comps.GATE else METRICS) for key in comps.catalog(db,guild_id)]
+            for competition_name, metric_groups in reset_scopes:
+                competition_label = rank_scope(competition_name)
                 self.rows_by_user = self._rows(guild_id, competition_name)
                 self.fielding_by_user = self._fielding_rows(guild_id, competition_name)
                 self.batter_impact_by_user = self._batter_impact_rows(guild_id, competition_name)
-                day_token = LeaderboardView(self, ctx)._checkpoints(db, guild_id)[0]
+                reset_view = LeaderboardView(self,ctx)
+                reset_view.competition = competition_name
+                reset_view.rows_by_user = self.rows_by_user
+                day_token = reset_view._checkpoints(db, guild_id)[0]
                 competition_rows = self.batter_impact_by_user
                 for category, metrics in metric_groups.items():
                     if category in EMBED_CATEGORIES:
@@ -1095,20 +1104,15 @@ class LeaderboardCog(commands.Cog):
     @commands.guild_only()
     async def fantasy_leaderboard(self, ctx, *, arguments: str = ""):
         """New per-match fantasy leaderboard: +fantasylb [competition] [page]."""
-        parts = arguments.upper().split()
+        competition = comps.resolve(self.bot.db,ctx.guild.id,arguments.strip())
         page = 1
-        if parts and parts[-1].isdigit():
-            token = parts.pop()
-            if len(token) > 9 or int(token) < 1:
-                return await ctx.reply("Enter a positive page number.", mention_author=False)
-            page = int(token)
-        label = " ".join(parts).strip("| ")
-        if label in ("", "MAIN", "MAIN TOURNAMENT", "KASHMIR TITANS S1"):
-            competition = "KASHMIR TITANS S1"
-        elif label in ("LAST GATE", "THE LAST GATE"):
-            competition = "THE LAST GATE"
-        else:
-            return await ctx.reply("Use +fantasylb [THE LAST GATE] [page].", mention_author=False)
+        if competition is None:
+            parts = arguments.rsplit(maxsplit=1)
+            if parts and parts[-1].isdigit() and len(parts[-1])<=9:
+                page=int(parts[-1])
+                competition=comps.resolve(self.bot.db,ctx.guild.id,parts[0].strip(" |") if len(parts)==2 else "")
+        if competition is None or page<1:
+            return await ctx.reply("Use +fantasylb [competition] [page]. See +competition list.",mention_author=False)
         view = NewFantasyView(self, ctx, competition, page - 1)
         async with ctx.typing():
             embed, card = await view.make_payload()
@@ -1116,12 +1120,21 @@ class LeaderboardCog(commands.Cog):
 
     @commands.command(name="lb", aliases=["leaderboard", "leaderboards"])
     @commands.guild_only()
-    async def leaderboard(self, ctx: commands.Context):
+    async def leaderboard(self, ctx: commands.Context, *, competition: str = ""):
         try:
             self.rows_by_user = self._rows(ctx.guild.id, "MAIN TOURNAMENT")
             self.fielding_by_user = self._fielding_rows(ctx.guild.id, "MAIN TOURNAMENT")
             self.batter_impact_by_user = self._batter_impact_rows(ctx.guild.id, "MAIN TOURNAMENT")
             view = LeaderboardView(self, ctx)
+            key = comps.resolve(self.bot.db,ctx.guild.id,competition)
+            if key is None:
+                return await ctx.reply("Unknown or archived competition. See +competition list.",mention_author=False)
+            view.competition=key
+            view.metrics=LAST_GATE_METRICS if key==comps.GATE else METRICS
+            view.rows_by_user=self._rows(ctx.guild.id,key)
+            view.fielding_by_user=self._fielding_rows(ctx.guild.id,key)
+            view.batter_impact_by_user=self._batter_impact_rows(ctx.guild.id,key)
+            view._rebuild_items()
             async with ctx.typing():
                 embed, card = await view.make_payload()
             message = await ctx.send(embed=embed, file=card, view=view)
@@ -1132,13 +1145,22 @@ class LeaderboardCog(commands.Cog):
 
     @commands.command(name="testlb")
     @commands.guild_only()
-    async def test_leaderboard(self, ctx: commands.Context):
+    async def test_leaderboard(self, ctx: commands.Context, *, competition: str = ""):
         """Preview the experimental glass background without changing +lb."""
         try:
             self.rows_by_user = self._rows(ctx.guild.id, "MAIN TOURNAMENT")
             self.fielding_by_user = self._fielding_rows(ctx.guild.id, "MAIN TOURNAMENT")
             self.batter_impact_by_user = self._batter_impact_rows(ctx.guild.id, "MAIN TOURNAMENT")
             view = LeaderboardView(self, ctx, modern_background=True)
+            key = comps.resolve(self.bot.db,ctx.guild.id,competition)
+            if key is None:
+                return await ctx.reply("Unknown or archived competition. See +competition list.",mention_author=False)
+            view.competition=key
+            view.metrics=LAST_GATE_METRICS if key==comps.GATE else METRICS
+            view.rows_by_user=self._rows(ctx.guild.id,key)
+            view.fielding_by_user=self._fielding_rows(ctx.guild.id,key)
+            view.batter_impact_by_user=self._batter_impact_rows(ctx.guild.id,key)
+            view._rebuild_items()
             async with ctx.typing():
                 embed, card = await view.make_payload()
             message = await ctx.send(embed=embed, file=card, view=view)
