@@ -76,9 +76,43 @@ class StorageTests(unittest.TestCase):
         with self.assertRaises(ValueError):storage.restore_offline(self.root,self.archive,confirmed_stopped=True)
         self.assertEqual(self.value('matches.db'),42)
 
-    def test_custom_noteam_config_refuses_incomplete_backup(self):
-        with patch.dict(os.environ,{'NOTEAM_STATE_FILE':'other_state.json'}):
-            with self.assertRaises(ValueError):storage.create_backup(self.root,self.archive)
-        self.assertFalse(self.archive.exists())
+    def test_retired_storage_is_excluded_and_purged_only_offline(self):
+        for name in ('custom_image_commands.db', 'custom_embeds.db'):
+            with closing(sqlite3.connect(self.root/name)) as db:
+                db.execute('CREATE TABLE sample(x)'); db.commit()
+        (self.root/'noteam_state.json').write_text('{}')
+        (self.root/'custom_embeds.db-wal').touch()
+        self.assertFalse(set(storage.inventory(self.root)) & storage.RETIRED_STORAGE)
+        with self.assertRaises(RuntimeError):
+            storage.purge_retired(self.root)
+        self.assertTrue((self.root/'custom_embeds.db').exists())
+        removed = storage.purge_retired(self.root, confirmed_stopped=True)
+        self.assertEqual(set(removed), set(storage.RETIRED_STORAGE) | {'custom_embeds.db-wal'})
+        self.assertEqual(self.value('matches.db'), 1)
+        self.assertEqual(storage.purge_retired(self.root, confirmed_stopped=True), [])
+
+    def test_retired_storage_does_not_follow_symlinks(self):
+        (self.root/'custom_embeds.db').symlink_to(self.root/'matches.db')
+        with self.assertRaises(ValueError):
+            storage.purge_retired(self.root, confirmed_stopped=True)
+        self.assertEqual(self.value('matches.db'), 1)
+
+    def test_old_manifest_restores_only_active_storage(self):
+        import hashlib, json
+        storage.create_backup(self.root, self.archive)
+        old = self.root/'backups/old.zip'
+        data = b'{}'
+        with zipfile.ZipFile(self.archive) as src, zipfile.ZipFile(old, 'w') as dst:
+            manifest = json.loads(src.read(storage.MANIFEST))
+            for name in src.namelist():
+                if name != storage.MANIFEST:
+                    dst.writestr(name, src.read(name))
+            dst.writestr('noteam_state.json', data)
+            manifest['files'].append({'path':'noteam_state.json', 'size':len(data), 'sha256':hashlib.sha256(data).hexdigest()})
+            dst.writestr(storage.MANIFEST, json.dumps(manifest))
+        self.assertIn('noteam_state.json', storage.validate_backup(self.root, old))
+        restored = storage.restore_offline(self.root, old, confirmed_stopped=True)
+        self.assertNotIn('noteam_state.json', restored)
+        self.assertFalse((self.root/'noteam_state.json').exists())
 
 if __name__=='__main__':unittest.main(verbosity=2)

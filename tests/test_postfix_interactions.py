@@ -9,7 +9,6 @@ from cogs.utility import Utility
 from cogs.h2h import ImagePager
 from cogs import teams1  # Load the team entry point before its mixins, as bot.py does.
 from cogs.teams3 import TestTeamInfoView, TeamInfoMixedView
-from cogs.custom_embeds import CustomEmbeds
 
 class Permissions(unittest.IsolatedAsyncioTestCase):
     async def test_shared_gate(self):
@@ -75,10 +74,3 @@ class Pagination(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(v._show(self.interaction(),1,relative=True),v._show(self.interaction(),1,relative=True))
         self.assertEqual(v.index,2)
         v.stop()
-
-class EmbedLimits(unittest.TestCase):
-    def test_combined_limit(self):
-        payload=dict(title="t"*256,description="d"*4000,footer="f"*1744)
-        self.assertEqual(len(CustomEmbeds.build_embed(payload)),6000)
-        payload["footer"]+="x"
-        self.assertGreater(len(CustomEmbeds.build_embed(payload)),6000)

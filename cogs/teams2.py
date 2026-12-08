@@ -433,68 +433,6 @@ class TeamCommandsA:
             )
             await ctx.reply(embed=embed, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
 
-    @commands.command(name="stopteamroles")
-    @commands.guild_only()
-    async def stop_team_roles(self, ctx, *, team_name: str):
-        if not await self._command_allowed(ctx, "stopteamroles"):
-            await ctx.reply("You are not allowed to use this command.", mention_author=False)
-            return
-        team = self._team(ctx.guild.id, team_name)
-        if not team or team["status"] != "approved":
-            await ctx.reply("I couldn't find an approved team.", mention_author=False)
-            return
-        row = self.db.execute("SELECT role_id FROM team_role_settings WHERE team_id=?", (team["id"],)).fetchone()
-        if not row:
-            await ctx.reply("No team role has been configured. Use `+setteamrole` first.", mention_author=False)
-            return
-        self.db.execute("UPDATE team_role_settings SET enabled=0 WHERE team_id=?", (team["id"],))
-        self.db.commit()
-        await ctx.reply(f"Automatic role assignment is disabled for **{team['name']}**.", mention_author=False)
-
-    @commands.command(name="startteamroles")
-    @commands.guild_only()
-    async def start_team_roles(self, ctx, *, team_name: str):
-        if not await self._command_allowed(ctx, "startteamroles"):
-            await ctx.reply("You are not allowed to use this command.", mention_author=False)
-            return
-        team = self._team(ctx.guild.id, team_name)
-        if not team or team["status"] != "approved":
-            await ctx.reply("I couldn't find an approved team.", mention_author=False)
-            return
-        row = self.db.execute("SELECT role_id FROM team_role_settings WHERE team_id=?", (team["id"],)).fetchone()
-        if not row:
-            await ctx.reply("No team role has been configured. Use `+setteamrole` first.", mention_author=False)
-            return
-        self.db.execute("UPDATE team_role_settings SET enabled=1 WHERE team_id=?", (team["id"],))
-        self.db.commit()
-        await ctx.reply(f"Automatic role assignment is enabled for **{team['name']}**.", mention_author=False)
-
-    @commands.command(name="stopallteamroles")
-    @commands.guild_only()
-    async def stop_all_team_roles(self, ctx):
-        if not await self._command_allowed(ctx, "stopallteamroles"):
-            await ctx.reply("You are not allowed to use this command.", mention_author=False)
-            return
-        self.db.execute(
-            "INSERT INTO server_team_role_settings(guild_id,enabled) VALUES(?,0) "
-            "ON CONFLICT(guild_id) DO UPDATE SET enabled=0", (ctx.guild.id,)
-        )
-        self.db.commit()
-        await ctx.reply("Automatic team-role assignment is now disabled server-wide.", mention_author=False)
-
-    @commands.command(name="startallteamroles")
-    @commands.guild_only()
-    async def start_all_team_roles(self, ctx):
-        if not await self._command_allowed(ctx, "startallteamroles"):
-            await ctx.reply("You are not allowed to use this command.", mention_author=False)
-            return
-        self.db.execute(
-            "INSERT INTO server_team_role_settings(guild_id,enabled) VALUES(?,1) "
-            "ON CONFLICT(guild_id) DO UPDATE SET enabled=1", (ctx.guild.id,)
-        )
-        self.db.commit()
-        await ctx.reply("Server-wide automatic team-role assignment is enabled. Team-specific settings still apply.", mention_author=False)
-
     @commands.command(name="syncteamroles", aliases=["syncteamrole", "syncroles"])
     @commands.guild_only()
     async def sync_team_roles(self, ctx):
@@ -508,7 +446,7 @@ class TeamCommandsA:
         ).fetchone()
         if global_setting and not global_setting["enabled"]:
             await ctx.reply(
-                "Server-wide automatic team roles are still disabled. Run `+startallteamroles` first, then retry `+syncteamroles`.",
+                "Server-wide automatic team roles are disabled by an existing saved setting. Contact the bot administrator to review that setting.",
                 mention_author=False,
             )
             return

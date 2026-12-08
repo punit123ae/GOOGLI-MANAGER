@@ -16,7 +16,6 @@ Commands:
 - +stats @player (switch with the dropdown)
 - +lb, +testlb (switch with the dropdown)
 - +setcatchcompetition #channel Winter Cup
-- +setnoteamrole @Participants
 
 Menus provide Previous/Next competition options when there are more than 25 active competitions. Custom competitions use the existing main metric thresholds and the match-scoped catch totals, as Last Gate does; existing Main and Last Gate scoring is unchanged. Main-only team analytics remain main-only; the competition registry does not merge or reassign their data. Archive protects stored data, rather than deleting it; already sent Discord messages cannot be revoked automatically. Older commands cannot interpret new custom keys after a code rollback, so back up before and after deploying and do not roll back by deleting the new tables or their stats rows.
 

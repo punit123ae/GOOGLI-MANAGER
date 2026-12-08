@@ -21,7 +21,22 @@ async def main():
     try:
         async with bot:
             await bot.setup_hook()
-            assert bot.get_cog('BatterFieldingDropStats') is not None, 'Batter impact cog missing'
+            assert bot.get_cog('BatterCatches') is not None, 'Batter catch tracking missing'
+            assert bot.get_cog('CatchTracker') is not None, 'Fielder tracking missing'
+            retired = ('custom_image_commands', 'custom_embeds', 'noteam', 'fielderlines', 'batfds', 'potd', 'mvp')
+            assert all('cogs.' + name not in bot.extensions for name in retired)
+            removed = ('createimagecommand', 'addimagecommand', 'setimagecommand', 'editimagecommand',
+                       'changeimagecommand', 'deleteimagecommand', 'removeimagecommand', 'listimagecommands',
+                       'imagecommands', 'embedcreate', 'makeembed', 'createembed', 'embedpost', 'postembed',
+                       'sendembed', 'embedlist', 'listembeds', 'embeddelete', 'deleteembed', 'noteam',
+                       'stopnoteam', 'setnoteamrole', 'startteamroles', 'startallteamroles', 'stopteamroles',
+                       'stopallteamroles', 'setceleb', 'resetceleb', 'previewlb', 'commitlb', 'recoverlb',
+                       'auditbattingimpact', 'auditbatterimpact', 'audittbattingimpact', 'fixbatterimpact',
+                       'fixallbatterimpact', 'correctbatterimpact', 'removerep', 'rescanlb', 'setbatterimpact',
+                       'resetbatterimpact', 'potd', 'playeroftheday', 'randompotd', 'rpotd',
+                       'randomplayeroftheday', 'setmvp')
+            assert all(bot.get_command(name) is None for name in removed), 'Retired command still registered'
+            assert all(bot.get_command(name) is not None for name in ('as', 'stats', 'lb', 'scanbatcatches', 'syncteamroles', 'setteamrole')), 'Retained command missing'
             assert bot.get_cog('BallTrack') is not None, 'Ball tracking cog missing'
             assert bot.get_cog('Predictions') is not None, 'Predictions cog missing'
             print(f'Loaded {len(bot.extensions)} extensions and {len(list(bot.walk_commands()))} commands')

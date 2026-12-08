@@ -31,16 +31,14 @@ CATEGORY_ORDER = [
     "Groups & Schedules",
     "Predictions",
     "Draws",
-    "MVP",
     "AutoLock",
     "Messaging",
-    "Custom Image Commands",
     "Utility & Administration",
     "Stock Market",
     "Odds & Betting",
     "Playing XI",
     "Compare & Insights",
-    "Awards & POTD",
+    "Awards",
     "Match Day",
     "Points & Qualify",
     "Moderation",
@@ -50,10 +48,10 @@ CATEGORY_EMOJI = {
     INTERFACE: "📖", "Match Management": "🗓️", "Team Management": "🏏",
     "Team Administration": "🛠️", "Statistics": "📊", "Leaderboards": "🏆",
     "Fielding": "🧤", "Results": "📢", "Reserves": "📅", "Groups & Schedules": "🧩",
-    "Predictions": "🔮", "Draws": "🎲", "MVP": "⭐", "AutoLock": "🔒",
-    "Messaging": "✉️", "Custom Image Commands": "🖼️", "Utility & Administration": "⚙️",
+    "Predictions": "🔮", "Draws": "🎲", "AutoLock": "🔒",
+    "Messaging": "✉️", "Utility & Administration": "⚙️",
     "Stock Market": "📈", "Odds & Betting": "🎟️", "Playing XI": "🧢", "Compare & Insights": "🔍",
-    "Awards & POTD": "🏅", "Match Day": "📣", "Points & Qualify": "🧮", "Moderation": "🛡️",
+    "Awards": "🏅", "Match Day": "📣", "Points & Qualify": "🧮", "Moderation": "🛡️",
 }
 
 # Who can use a command (plain words).
@@ -148,23 +146,10 @@ CURATED = {
                   "+teamroles", WHITELIST),
     "syncteamroles": ("Team Administration", "Give existing team members their configured team roles when missing.",
                       "+syncteamroles", WHITELIST),
-    "stopteamroles": ("Team Administration", "Stop automatic role assignment for one team.",
-                      "+stopteamroles <team name>", WHITELIST),
-    "startteamroles": ("Team Administration", "Resume automatic role assignment for one team.",
-                       "+startteamroles <team name>", WHITELIST),
-    "stopallteamroles": ("Team Administration", "Stop automatic team-role assignment for all teams.",
-                         "+stopallteamroles", WHITELIST),
-    "startallteamroles": ("Team Administration", "Resume automatic team-role assignment for all teams.",
-                          "+startallteamroles", WHITELIST),
     "toggle": ("Team Administration", "Turn a team feature on or off for the server.",
                "+toggle <jointeam|leaveteam|createteam>", WHITELIST),
     "deleteallteams": ("Team Administration", "Delete every team in the server (asks for confirmation).",
                        "+deleteallteams", WHITELIST),
-    "noteam": ("Team Administration", "Create (or refresh) the live list of members who are not on any team. "
-                                      "It keeps updating automatically.",
-               "+noteam", WHITELIST),
-    "stopnoteam": ("Team Administration", "Stop the automatic updates of the no-team list. The current list stays.",
-                   "+stopnoteam", WHITELIST),
     # ---------------------------------------------------------------- Results
     "setresultchannel": ("Results", "Set the channel where match results are posted.",
                          "+setresultchannel #channel", WHITELIST),
@@ -218,9 +203,6 @@ CURATED = {
                       "+startlivedraw <setting name>", WHITELIST),
     "deletelivedraw": ("Draws", "Delete one saved live-draw setup and its secret assignments.",
                        "+deletelivedraw <setting name>", WHITELIST),
-    # ---------------------------------------------------------------- MVP
-    "setmvp": ("MVP", "Create an MVP image. The bot asks for the player name, stats and avatar.",
-               "+setmvp", WHITELIST),
     # ---------------------------------------------------------------- AutoLock
     "autolock": ("AutoLock", "Turn on raw-statistics auto-locking for a channel (this channel by default).",
                  "+autolock [#channel]", WHITELIST),
@@ -233,15 +215,6 @@ CURATED = {
            "+dm <user ID | username | role ID> <text or image URL>", WHITELIST),
     "echo": ("Messaging", "Make the bot send a message in a channel.",
              "+echo <message> <#channel>", WHITELIST),
-    # ---------------------------------------------------------------- Custom Image Commands
-    "createimagecommand": ("Custom Image Commands", "Create a custom command that replies with an image (interactive).",
-                           "+createimagecommand", WHITELIST),
-    "editimagecommand": ("Custom Image Commands", "Change a custom command's image or colour.",
-                         "+editimagecommand", WHITELIST),
-    "deleteimagecommand": ("Custom Image Commands", "Delete a custom image command.",
-                           "+deleteimagecommand <name>", WHITELIST),
-    "listimagecommands": ("Custom Image Commands", "List all custom image commands in this server.",
-                          "+listimagecommands", EVERYONE),
     # ---------------------------------------------------------------- Utility & Administration
     "whitelist": ("Utility & Administration", "Let a role use one specific command.",
                   "+whitelist <@Role | ROLE_ID> <command name>", OWNER),
@@ -300,17 +273,17 @@ COG_CATEGORIES = {
     "teamregistration": "Team Management",
     "stats": "Statistics", "leaderboardcog": "Leaderboards", "catchtracker": "Fielding",
     "resultscog": "Results", "reserves": "Reserves", "groups": "Groups & Schedules",
-    "predictions": "Predictions", "livedraws": "Draws", "mvp": "MVP", "autolock": "AutoLock",
-    "dmextension": "Messaging", "customimagecommands": "Custom Image Commands",
-    "utility": "Utility & Administration", "noteam": "Team Administration",
+    "predictions": "Predictions", "livedraws": "Draws", "autolock": "AutoLock",
+    "dmextension": "Messaging",
+    "utility": "Utility & Administration",
     "stocks": "Stock Market", "stocktools": "Stock Market", "balltrack": "Fielding", "betting": "Odds & Betting", "playingxi": "Playing XI",
     "playerh2h": "Compare & Insights", "compareteams": "Compare & Insights", "testversus": "Compare & Insights",
     "similar": "Compare & Insights", "strengths": "Compare & Insights", "insights": "Compare & Insights",
     "streaks": "Compare & Insights", "teamleaders": "Compare & Insights",
-    "awards": "Awards & POTD", "playeroftheday": "Awards & POTD",
+    "awards": "Awards",
     "matchday": "Match Day", "reschedule": "Match Day", "matchnumbers": "Match Day", "matchpreview": "Match Day",
     "pointstable": "Points & Qualify", "qualify": "Points & Qualify",
-    "batterfieldingdropstats": "Fielding", "battercatches": "Fielding", "fielderlines": "Fielding",
+    "battercatches": "Fielding",
     "autoresults": "Results", "reservenumbering": "Reserves", "moderation": "Moderation",
 }
 
@@ -396,25 +369,8 @@ def build_entries(bot, guild=None):
     for command in bot.tree.get_commands():
         add_slash_command(entries, command)
 
-    # Saved custom image commands for this server (created with +createimagecommand).
-    cog = bot.get_cog("CustomImageCommands")
-    if cog is not None and guild is not None:
-        try:
-            rows = cog.db.execute(
-                "SELECT trigger FROM custom_image_commands WHERE guild_id=? ORDER BY trigger", (guild.id,)
-            ).fetchall()
-            triggers = [f"`+{r['trigger']}`" for r in rows]
-        except Exception:
-            triggers = []
-        if triggers:
-            text = ", ".join(triggers)
-            if len(text) > 800:
-                text = text[:800].rsplit(", ", 1)[0] + ", …"
-            entries.setdefault("Custom Image Commands", []).insert(0, make_entry(
-                "Saved image commands", f"Created in this server: {text}", "+<name>", "None", EVERYONE
-            ))
     for cat, items in entries.items():
-        items.sort(key=lambda item: (item["name"] != "Saved image commands", item["name"].lower()))
+        items.sort(key=lambda item: item["name"].lower())
     return entries
 
 

@@ -16,11 +16,12 @@ from pathlib import Path, PurePosixPath
 
 KNOWN_DB = frozenset({
     'matches.db', 'team_registration.db', 'auction.db', 'auto_results.db',
-    'betting.db', 'custom_embeds.db', 'custom_image_commands.db',
+    'betting.db',
     'groups_schedule.db', 'moderation.db', 'points_table.db',
     'reserve_matches.db', 'livedraw_settings.db',
 })
-CONFIG = frozenset({'brand_names.json', 'noteam_state.json', 'cogs/results_config.json'})
+CONFIG = frozenset({'brand_names.json', 'cogs/results_config.json'})
+RETIRED_STORAGE = frozenset({'custom_embeds.db', 'custom_image_commands.db', 'noteam_state.json'})
 SUFFIXES = {'.db', '.sqlite', '.sqlite3'}
 MANIFEST = 'manifest.json'
 MAX_FILE = 512 * 1024 * 1024
@@ -29,7 +30,7 @@ MAX_TOTAL = 2 * 1024 * 1024 * 1024
 
 def _allowed(name: str) -> bool:
     p = PurePosixPath(name)
-    return (name in CONFIG or (p.name == name and not name.startswith('.') and p.suffix in SUFFIXES))
+    return (name in CONFIG or name in RETIRED_STORAGE or (p.name == name and not name.startswith('.') and p.suffix in SUFFIXES))
 
 
 def _path(root: Path, name: str) -> Path:
@@ -45,12 +46,8 @@ def _path(root: Path, name: str) -> Path:
 
 def inventory(root: Path) -> list[str]:
     root = root.resolve()
-    configured = Path(os.getenv('NOTEAM_STATE_FILE', 'noteam_state.json'))
-    configured = configured if configured.is_absolute() else root / configured
-    if configured.resolve() != (root / 'noteam_state.json').resolve():
-        raise ValueError('Custom NOTEAM_STATE_FILE requires an explicit offline backup; refusing an incomplete snapshot')
     names = KNOWN_DB | CONFIG | {p.name for p in root.iterdir() if p.suffix in SUFFIXES and p.is_file()}
-    return sorted(name for name in names if _path(root, name).is_file())
+    return sorted(name for name in names - RETIRED_STORAGE if _path(root, name).is_file())
 
 
 def _digest(path: Path) -> str:
@@ -265,7 +262,10 @@ def restore_offline(root: Path, archive_path: Path, *, confirmed_stopped: bool =
     recovery.mkdir(exist_ok=False)  # existing marker means recovery is required
     journal = recovery / 'journal.json'
     try:
-        names = stage_backup(root, archive_path, recovery / 'staged')
+        names = [name for name in stage_backup(root, archive_path, recovery / 'staged')
+                 if name not in RETIRED_STORAGE]
+        if not names:
+            raise ValueError('Backup contains only retired features; nothing to restore.')
         missing = set(inventory(root)) - set(names)
         if missing:
             raise ValueError('Backup omits current persistent files: ' + ', '.join(sorted(missing)))
@@ -306,15 +306,38 @@ def restore_offline(root: Path, archive_path: Path, *, confirmed_stopped: bool =
         raise
 
 
+def purge_retired(root: Path, *, confirmed_stopped: bool = False) -> list[str]:
+    """Remove only the retired standalone stores, never tables in shared databases."""
+    if not confirmed_stopped:
+        raise RuntimeError('Explicit confirmation that the bot is stopped is required.')
+    root = root.resolve()
+    if (root / RECOVERY_DIR).exists():
+        raise RuntimeError('Resolve the pending restore before purging retired storage.')
+    names = set(RETIRED_STORAGE) | {'noteam_state.json.tmp'}
+    for name in RETIRED_STORAGE:
+        if Path(name).suffix in SUFFIXES:
+            names.update(name + suffix for suffix in ('-wal', '-shm', '-journal'))
+    targets = []
+    for name in sorted(names):
+        path = root / name
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(f'Not a regular retired storage file: {name}')
+        if path.exists():
+            targets.append(path)
+    for path in targets:
+        path.unlink()
+    return [path.name for path in targets]
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['backup', 'validate', 'restore', 'rollback'])
+    parser.add_argument('operation', choices=['backup', 'validate', 'restore', 'rollback', 'purge-retired'])
     parser.add_argument('archive', type=Path, nargs='?')
     parser.add_argument('--root', type=Path, default=Path.cwd())
     parser.add_argument('--confirm-stopped', action='store_true')
     args = parser.parse_args()
-    if args.operation != 'rollback' and args.archive is None:
+    if args.operation in ('backup', 'validate', 'restore') and args.archive is None:
         parser.error('archive path is required')
     if args.operation == 'backup':
         print(create_backup(args.root, args.archive))
@@ -322,6 +345,8 @@ def main():
         print(validate_backup(args.root, args.archive))
     elif args.operation == 'restore':
         print(restore_offline(args.root, args.archive, confirmed_stopped=args.confirm_stopped))
+    elif args.operation == 'purge-retired':
+        print(purge_retired(args.root, confirmed_stopped=args.confirm_stopped))
     else:
         rollback_offline(args.root, confirmed_stopped=args.confirm_stopped)
         print('Rollback verified; original files restored or preserved.')

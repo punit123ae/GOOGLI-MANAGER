@@ -2791,17 +2791,6 @@ class Stats(commands.Cog):
             })
         return graph_rows
 
-    def get_batter_drops(self, guild_id, user_id):
-        """How many of this batter's catches were dropped (batter_drop_lb.drops)."""
-        try:
-            row = self.db.execute(
-                "SELECT drops FROM batter_drop_lb WHERE guild_id=? AND user_id=?",
-                (int(guild_id), int(user_id)),
-            ).fetchone()
-        except Exception:
-            return 0
-        return int(row[0]) if row else 0
-
     def get_batter_catches(self, guild_id, user_id, competition="MAIN TOURNAMENT"):
         """(catches_dropped, catches_taken) as a batter, scoped to a competition."""
         try:
@@ -2814,23 +2803,6 @@ class Stats(commands.Cog):
             # batcatches may not have created its table yet.
             return 0, 0
         return (int(row[0] or 0), int(row[1] or 0)) if row else (0, 0)
-
-    def get_batter_impact(self, guild_id, user_id):
-        """Return (runs_after_catch_drops, runs_without_catch_drops) for this server/player.
-
-        Same table and columns the +lb "Batter Impact" category used to read
-        (batter_drop_lb.runs_affected / runs_without_drops). No longer shown in +stats.
-        """
-        try:
-            row = self.db.execute(
-                "SELECT runs_affected, runs_without_drops FROM batter_drop_lb "
-                "WHERE guild_id=? AND user_id=?",
-                (int(guild_id), int(user_id)),
-            ).fetchone()
-        except Exception:
-            # batfds may not have created its table yet.
-            return 0, 0
-        return (int(row[0]), int(row[1])) if row else (0, 0)
 
     async def find_member_by_name(self, guild, query):
         """Resolve a username, display name or nickname to a server member.

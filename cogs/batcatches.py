@@ -8,8 +8,7 @@ and whether it was TAKEN (batter out) or DROPPED (batter survived). +lb and +sta
   tracked channels. Events are keyed by the result message id, so scanning twice, or
   scanning messages the live tracker already saw, never double counts.
 
-It does not touch batfds.py, fielding.py or any existing table. New table: batter_catch_events.
-Add "cogs.batcatches" to the extension list in bot.py (right after "cogs.batfds").
+This tracker stores its events in batter_catch_events, independently of fielder tracking.
 """
 from __future__ import annotations
 
@@ -24,8 +23,7 @@ from discord.ext import commands
 
 from .utility import is_bot_owner_id
 
-from .batfds import (
-    BOT_OWNER_ID,
+from .catch_parsing import (
     HANDCRICKET_BOT_ID,
     PENDING_TTL_SECONDS,
     _clean_discord_name,
@@ -43,8 +41,7 @@ _QUERY_TRIED: dict = {}
 async def _resolve_missing(guild: discord.Guild, names) -> None:
     """Ask Discord for members whose names are not cached, then rebuild the name table.
 
-    Standalone copy of the lookup that used to live in the batfds cog, so batter-catch
-    tracking keeps working with that cog unloaded.
+    This refreshes the shared member-name lookup when Discord returns a member.
     """
     now = time.monotonic()
     asked = False
@@ -216,6 +213,26 @@ class BatterCatches(commands.Cog):
         if ts - pend[1] > PENDING_TTL_SECONDS:
             return
         self._save(message.guild.id, cid, message.id, pend[0], kind, ts)
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member: discord.Member):
+        invalidate_name_index(member.guild.id)
+
+    @commands.Cog.listener()
+    async def on_member_remove(self, member: discord.Member):
+        invalidate_name_index(member.guild.id)
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member):
+        # Fires for role changes too, so only react to name changes.
+        if before.name != after.name or before.display_name != after.display_name:
+            invalidate_name_index(after.guild.id)
+
+    @commands.Cog.listener()
+    async def on_user_update(self, before: discord.User, after: discord.User):
+        # A global username change affects every server the person is in.
+        if before.name != after.name:
+            invalidate_name_index()
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
