@@ -109,12 +109,21 @@ class BallTrack(commands.Cog):
             return
         data = payload.data or {}
         author = (data.get("author") or {}).get("id")
-        if author is None or int(author) != HANDCRICKET_BOT_ID:
+        if author is not None and int(author) != HANDCRICKET_BOT_ID:
             return
-        guild_id = payload.guild_id or int(data.get("guild_id") or 0)
-        self._save(guild_id, payload.channel_id, payload.message_id, "edit", data.get("content"),
-                   data.get("embeds") or [], data.get("components") or [])
-        self._arm_if_end(payload.channel_id, data.get("content"), data.get("embeds") or [])
+        last = self.bot.db.execute(
+            "SELECT guild_id,content,embeds,components FROM ball_raw WHERE channel_id=? AND message_id=? ORDER BY id DESC LIMIT 1",
+            (payload.channel_id, payload.message_id)).fetchone()
+        if author is None and last is None:
+            return
+        guild_id = payload.guild_id or int(data.get("guild_id") or 0) or (last["guild_id"] if last else 0)
+        if not guild_id or (last and last["guild_id"] != guild_id):
+            return
+        content = data.get("content") if "content" in data else (last["content"] if last else "")
+        embeds = data.get("embeds") if "embeds" in data else (json.loads(last["embeds"] or "[]") if last else [])
+        components = data.get("components") if "components" in data else (json.loads(last["components"] or "[]") if last else [])
+        if self._save(guild_id, payload.channel_id, payload.message_id, "edit", content or "", embeds or [], components or []):
+            self._arm_if_end(payload.channel_id, content, embeds or [])
 
     # ------------------------------------------------------------------ automatic post at the end of a match
     def _auto_settings(self, channel_id):
@@ -683,7 +692,9 @@ class BallTrack(commands.Cog):
 
     def _result_info(self, channel_id, match, guild):
         """(analyse() result, match_info) of one match; the result is cached until the match gets new messages."""
-        key = (channel_id, match["message_id"], match["versions"])
+        emoji_revision = tuple(tuple(r) for r in self.bot.db.execute(
+            "SELECT emoji_id,kind,value,label FROM ball_emoji ORDER BY emoji_id"))
+        key = (channel_id, match["message_id"], match["versions"], emoji_revision)
         result = self._results.get(key)
         if result is None:
             result = ballparse.analyse(self._versions(channel_id, match), resolver=self._resolver(guild), fixed=self._fixed())

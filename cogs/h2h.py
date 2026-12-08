@@ -89,6 +89,7 @@ class ImagePager(discord.ui.View):
         super().__init__(timeout=180)
         self.owner_id = ctx.author.id
         self.pages = [first_png] + [None] * (count - 1)
+        self._page_lock = asyncio.Lock()
         self.render_page = render_page
         self.filename = filename
         self.index = 0
@@ -127,18 +128,22 @@ class ImagePager(discord.ui.View):
         return True
 
     async def _show(self, interaction, index):
-        self.index = max(0, min(index, len(self.pages) - 1))
-        self._sync()
         await interaction.response.defer()
-        if self.pages[self.index] is None:
-            try:
-                self.pages[self.index] = await render_png(self.render_page, self.index)
-            except Exception as exc:
-                print(f"[pager] page render failed: {type(exc).__name__}: {exc}", flush=True)
-                await interaction.followup.send("I couldn't draw that page. Check the bot logs.", ephemeral=True)
+        async with self._page_lock:
+            if not self.pages:
                 return
-        file = discord.File(io.BytesIO(self.pages[self.index]), filename=self.filename)
-        await interaction.edit_original_response(attachments=[file], view=self)
+            page = max(0, min(index, len(self.pages) - 1))
+            if self.pages[page] is None:
+                try:
+                    self.pages[page] = await render_png(self.render_page, page)
+                except Exception as exc:
+                    print(f"[pager] page render failed: {type(exc).__name__}: {exc}", flush=True)
+                    await interaction.followup.send("I couldn't draw that page. Check the bot logs.", ephemeral=True)
+                    return
+            self.index = page
+            self._sync()
+            file = discord.File(io.BytesIO(self.pages[page]), filename=self.filename)
+            await interaction.edit_original_response(attachments=[file], view=self)
 
     async def _previous(self, interaction):
         await self._show(interaction, self.index - 1)
@@ -155,13 +160,14 @@ class ImagePager(discord.ui.View):
         return callback
 
     async def on_timeout(self):
-        self.clear_items()
-        self.pages = []
-        if self.message is not None:
-            try:
-                await self.message.edit(view=None)
-            except discord.HTTPException:
-                pass
+        async with self._page_lock:
+            self.clear_items()
+            self.pages = []
+            if self.message is not None:
+                try:
+                    await self.message.edit(view=None)
+                except discord.HTTPException:
+                    pass
 
 
 def team_role_color(core, guild, team):

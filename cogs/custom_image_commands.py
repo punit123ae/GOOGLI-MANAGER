@@ -18,7 +18,7 @@ from pathlib import Path
 import discord
 from discord.ext import commands
 
-from .utility import owner_or_whitelisted
+from .utility import owner_or_whitelisted, has_command_whitelist, is_bot_owner_id
 
 BOT_OWNER_ID = 1014568928682459198
 DB_PATH = Path("custom_image_commands.db")
@@ -187,6 +187,19 @@ class CustomImageCommands(commands.Cog):
             return
         await ctx.reply("**Custom image commands**\n" + "\n".join(f"`+{row['trigger']}`" for row in rows), mention_author=False)
 
+    def _trigger_ready(self, user_id, guild_id):
+        import time
+        now = time.monotonic()
+        recent = self.__dict__.setdefault("_trigger_cooldowns", {})
+        for key, expires in list(recent.items()):
+            if expires <= now:
+                recent.pop(key, None)
+        key = (guild_id, user_id)
+        if key in recent or len(recent) >= 4096:
+            return False
+        recent[key] = now + 3.0
+        return True
+
     @commands.Cog.listener()
     async def on_message(self, message):
         """Respond to saved triggers like +points A with an image-only embed."""
@@ -200,6 +213,16 @@ class CustomImageCommands(commands.Cog):
             (message.guild.id, trigger),
         ).fetchone()
         if row is None:
+            return
+        utility = self.bot.get_cog("Utility")
+        if utility is None:
+            return
+        if not is_bot_owner_id(self.bot, message.author.id):
+            if utility.is_bot_banned(message.author.id) or utility.is_channel_disabled(message.guild.id, message.channel.id):
+                return
+            if utility.is_locked(message.guild.id) and not has_command_whitelist(self.bot, message.guild.id, message.author, trigger):
+                return
+        if not self._trigger_ready(message.author.id, message.guild.id):
             return
         embed = discord.Embed(colour=discord.Colour(int(row["embed_colour"])))
         embed.set_image(url=row["image_url"])

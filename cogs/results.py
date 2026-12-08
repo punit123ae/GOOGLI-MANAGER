@@ -38,8 +38,20 @@ def _load_config() -> dict[str, int]:
 
 
 def _save_config(config: dict[str, int]) -> None:
-    with CONFIG_PATH.open("w", encoding="utf-8") as file:
-        json.dump(config, file, indent=2)
+    import os
+    import tempfile
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=CONFIG_PATH.parent,
+                                         prefix=".results-config-", delete=False) as file:
+            tmp = Path(file.name)
+            json.dump(config, file, indent=2)
+            file.flush()
+            os.fsync(file.fileno())
+        tmp.replace(CONFIG_PATH)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def _scorecard_image_candidates(message: discord.Message) -> list[tuple[str, str]]:
