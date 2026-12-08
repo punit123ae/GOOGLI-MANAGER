@@ -434,43 +434,20 @@ class Utility(commands.Cog):
     @commands.command(name="backupdata")
     @commands.guild_only()
     async def backupdata(self, ctx):
-        """Owner-only backup of both bot databases."""
+        """Owner-only verified snapshot of persistent bot files."""
         if not await self._require_bot_owner(ctx):
             return
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        import asyncio
+        from .storage_safety import create_backup
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
         backup_name = f"backup_{stamp}.zip"
         backup_path = self._backup_dir() / backup_name
-        temp_paths = []
         try:
-            with zipfile.ZipFile(backup_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                for db_path in self._database_paths():
-                    if not db_path.exists():
-                        continue
-                    snapshot = self._backup_dir() / f".{db_path.name}.{stamp}.snapshot"
-                    temp_paths.append(snapshot)
-                    source = sqlite3.connect(str(db_path))
-                    target = sqlite3.connect(str(snapshot))
-                    try:
-                        source.backup(target)
-                    finally:
-                        target.close()
-                        source.close()
-                    archive.write(snapshot, arcname=db_path.name)
-            if not zipfile.is_zipfile(backup_path):
-                raise RuntimeError("Backup archive validation failed")
-            await ctx.reply(f"✅ Backup created: `{backup_name}`\nIncluded available database files. Use `+backuplist` to view backups.", mention_author=False)
+            names = await asyncio.to_thread(create_backup, Path.cwd(), backup_path)
         except Exception as exc:
-            try:
-                backup_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-            await ctx.reply(f"❌ Backup failed ({type(exc).__name__}). No backup was reported as successful.", mention_author=False)
-        finally:
-            for path in temp_paths:
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            print(f"[backup] {type(exc).__name__}: {exc}", flush=True)
+            return await ctx.reply(f"Backup failed ({type(exc).__name__}). No successful snapshot was reported.", mention_author=False)
+        await ctx.reply(f"Backup created: `{backup_name}` ({len(names)} files). Individual files were verified; stop the bot for cross-database point-in-time consistency.", mention_author=False)
 
     @commands.command(name="backuplist")
     @commands.guild_only()
@@ -488,70 +465,21 @@ class Utility(commands.Cog):
     @commands.command(name="restoredata")
     @commands.guild_only()
     async def restoredata(self, ctx, backup_name: str, confirmation: str = ""):
-        """Owner-only restore. Requires explicit CONFIRM and a prior backup name."""
+        """Validate a backup without changing active databases."""
         if not await self._require_bot_owner(ctx):
             return
-        if confirmation.upper() != "CONFIRM":
-            await ctx.reply(
-                "⚠️ Restore replaces current database contents and may discard newer data.\n"
-                f"To proceed, run `+restoredata {backup_name} CONFIRM`. Make a fresh `+backupdata` first if needed.",
-                mention_author=False,
-            )
-            return
         if Path(backup_name).name != backup_name or not backup_name.startswith("backup_") or not backup_name.endswith(".zip"):
-            await ctx.reply("Invalid backup name. Use an exact filename from `+backuplist`.", mention_author=False)
-            return
+            return await ctx.reply("Invalid backup name. Use +backuplist.", mention_author=False)
         archive_path = self._backup_dir() / backup_name
-        if not archive_path.is_file() or not zipfile.is_zipfile(archive_path):
-            await ctx.reply("Backup not found or invalid. Check `+backuplist`.", mention_author=False)
-            return
-        expected = {p.name for p in self._database_paths()}
+        if not archive_path.is_file():
+            return await ctx.reply("Backup not found.", mention_author=False)
+        import asyncio
+        from .storage_safety import validate_backup
         try:
-            with zipfile.ZipFile(archive_path, "r") as archive:
-                names = set(archive.namelist())
-                if not names or not names.issubset(expected) or any("/" in n or "\\" in n for n in names):
-                    raise ValueError("Unexpected files in backup")
-                for name in names:
-                    if not archive.getinfo(name).file_size or archive.getinfo(name).file_size > 200_000_000:
-                        raise ValueError("Invalid database size")
-                # Validate every database before touching current files.
-                staged = {}
-                for name in names:
-                    temp = self._backup_dir() / f".restore_{name}"
-                    with archive.open(name) as src, open(temp, "wb") as dst:
-                        dst.write(src.read())
-                    check = sqlite3.connect(str(temp))
-                    try:
-                        result = check.execute("PRAGMA integrity_check").fetchone()[0]
-                        if result != "ok":
-                            raise ValueError(f"Database integrity check failed for {name}")
-                    finally:
-                        check.close()
-                    staged[name] = temp
-            # Use SQLite's online backup API to restore into the existing database files.
-            # This avoids replacing file handles used by the running bot and team cogs.
-            restored = []
-            for name, temp in staged.items():
-                source = sqlite3.connect(str(temp))
-                target = sqlite3.connect(name, timeout=30)
-                try:
-                    source.backup(target)
-                    target.commit()
-                    check = target.execute("PRAGMA integrity_check").fetchone()[0]
-                    if check != "ok":
-                        raise ValueError(f"Restored database integrity check failed for {name}")
-                    restored.append(name)
-                finally:
-                    target.close()
-                    source.close()
-            for temp in staged.values():
-                temp.unlink(missing_ok=True)
-            await ctx.reply("✅ Restored database(s): " + ", ".join(f"`{n}`" for n in restored) + ". The bot may need a restart if any cog cached data in memory.", mention_author=False)
+            names = await asyncio.to_thread(validate_backup, Path.cwd(), archive_path)
         except Exception as exc:
-            await ctx.reply(f"❌ Restore validation failed ({type(exc).__name__}). Current databases were not intentionally changed.", mention_author=False)
-            for temp in (self._backup_dir()).glob(".restore_*"):
-                try: temp.unlink(missing_ok=True)
-                except OSError: pass
+            return await ctx.reply(f"Backup validation failed ({type(exc).__name__}). No data was changed.", mention_author=False)
+        await ctx.reply(f"Validated {len(names)} storage files. Online restore is blocked to avoid partial restores and stale caches. Stop the bot and run the offline storage helper from the project directory. No data was changed.", mention_author=False)
 
     async def _audit_team_db(self):
         """Return team tables and columns needed by the audit/resolve commands."""

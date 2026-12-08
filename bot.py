@@ -20,6 +20,8 @@ except Exception:
     pass
 
 BASE_DIR = Path(__file__).resolve().parent
+if (BASE_DIR / ".restore-in-progress").exists():
+    raise RuntimeError("Offline restore recovery incomplete; resolve the recovery directory before startup.")
 load_dotenv(BASE_DIR / ".env")
 
 TOKEN = os.getenv("DISCORD_TOKEN")
