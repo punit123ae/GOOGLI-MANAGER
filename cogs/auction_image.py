@@ -143,7 +143,7 @@ def render_lot(data):
     cur = data.get("currency_display", "HCG")
     boxes = [(50, TOP, 900, BOTTOM), (920, TOP, 1550, 560), (920, 580, 1550, BOTTOM)]
     badge = f"LOT {data['lot']} / {data['total']}"
-    sub = "Live auction"
+    sub = "Now on the block"
     c, d = _page(data["auction"], sub, badge, boxes, [color, GOLD, EMERALD])
     _avatar(c, data.get("avatar"), 250, 330, 140, data["name"], color)
     name = data["name"]
@@ -162,27 +162,14 @@ def render_lot(data):
     _text(d, (90, 646), _clip(d, data.get("methods") or "Bidding is closed", 760, 24), 24, WHITE, "lm")
     _text(d, (90, 800), f"Player {data['lot']} of {data['total']}", 17, DIM, "lm")
 
-    bid = data.get("bid") or 0
-    _text(d, (954, 198), "CURRENT BID" if bid else "OPENING PRICE", 18, GOLD, "lm")
-    _title(d, (954, 280), short(bid or data["base"]), 112, GOLD if bid else WHITE, "lm", "head")
-    _text(d, (956, 352), f"{(bid or data['base']):,} {cur}", 18, DIM, "lm")
-    if data.get("leader"):
-        lc = tuple(data.get("leader_color") or EMERALD)
-        px = 954
-        if data.get("leader_logo"):
-            _avatar(c, data["leader_logo"], 954 + 30, 408, 26, data["leader"], lc)
-            px = 954 + 72
-        _pill(d, px, 384, "LEADING: " + str(data["leader"]).upper()[:24], 22, fill=_mix(lc, _INK, 0.82), fg=lc, outline=_mix(lc, _INK, 0.35), pad=20, h=48)
-    else:
-        _text(d, (956, 408), "Waiting for the first bid", 22, MUTED, "lm")
-    _text(d, (1520, 200), "NEXT BID", 16, MUTED, "rm")
-    _text(d, (1520, 236), short(data.get("next_bid") or 0), 34, WHITE, "rm", "head")
-    recent = (data.get("recent") or [])[:3]
-    for i, r in enumerate(recent):
-        y = 470 + i * 28
-        _text(d, (956, y), _clip(d, r["team"], 300, 19), 19, WHITE if i == 0 else MUTED, "lm")
-        _text(d, (1520, y), short(r["amount"]), 19, GOLD if i == 0 else MUTED, "rm", "head")
-
+    # Right-hand panel is static on purpose: this card is posted once when the player comes up and is never
+    # redrawn during bidding (live bids go in their own messages), so it shows nothing that can go stale.
+    _text(d, (954, 198), "OPENING PRICE", 18, GOLD, "lm")
+    _title(d, (954, 280), short(data["base"]), 112, WHITE, "lm", "head")
+    _text(d, (956, 352), f"{data['base']:,} {cur}", 18, DIM, "lm")
+    _stat(d, 954, 385, 190, "Bid step", short(data.get("step") or 0), EMERALD, 30)
+    _stat(d, 1170, 385, 190, "Clock", str(data.get("clock") or "15s"), BLUE, 30)
+    _text(d, (954, 532), _clip(d, "Every bid restarts the clock. Sold when it runs out.", 590, 17), 17, MUTED, "lm")
     _text(d, (954, 622), "UP NEXT", 16, BLUE, "lm")
     nxt = (data.get("upcoming") or [])[:5]
     for i, p in enumerate(nxt):

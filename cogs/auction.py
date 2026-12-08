@@ -23,7 +23,7 @@ DB = Path(__file__).resolve().parent.parent / "auction.db"
 GOLD, GREEN, RED, BLUE = 0xFFCE5A, 0x3EE0AC, 0xFF6470, 0x64B9FF
 # Seconds the bot still waits after the clock hits zero before it settles a player. A bid typed in the last moments
 # needs a moment to travel to the bot, so it must still be able to extend the clock.
-CLOSE_GRACE = 0.2
+CLOSE_GRACE = 1.0
 
 HELP = (
     "**Set up**\n"
@@ -485,7 +485,7 @@ class Auction(commands.Cog):
         data = {"auction": a["name"], "guild_id": a["guild_id"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "name": p["name"], "category": "", "pos": p["pos"], "base": p["base"], "prev_team": p["prev_team"],
                 "lot": n, "total": total, "round": 1, "rounds": 1, "avatar": p["photo"] or await self.avatar_bytes(a["guild_id"], p["user_id"]),
                 "upcoming": [{"name": r["name"], "base": r["base"]} for r in self.eng.upcoming(a["id"], 5)], "teams": self.team_rows(a), "guild": self.guild_name(a["guild_id"]),
-                "bid": a["current_bid"] if a["current_team"] else 0, "leader": leader["name"] if leader else None, "leader_color": self.team_rgb(leader) if leader else None, "leader_logo": leader["logo"] if leader else None, "next_bid": self.eng.min_bid(a, p),
+                "bid": a["current_bid"] if a["current_team"] else 0, "leader": leader["name"] if leader else None, "leader_color": self.team_rgb(leader) if leader else None, "leader_logo": leader["logo"] if leader else None, "next_bid": self.eng.min_bid(a, p), "step": a["increment"], "clock": f"{a['bid_timer'] or 15}s",
                 "recent": [{"team": r["team"], "amount": r["amount"]} for r in self.eng.bids_for(a["id"], p["id"], 3)], "methods": self.methods_text(a)}
         return await self.render("render_lot", data)
 
@@ -548,35 +548,52 @@ class Auction(commands.Cog):
         return e
 
     # ================================================================================================ the live lot message
-    def lot_embed(self, a, p):
+    def close_stamp(self, a):
+        """The moment the player is really settled (clock end + grace), rounded down to a whole second.
+
+        Discord's relative timestamp (<t:..:R>) counts down by itself in every client, so showing this value means
+        the "sold" message arrives only after the countdown has reached zero."""
+        return int((a["deadline"] or 0) + CLOSE_GRACE)
+
+    def lot_embed(self, a, p, result=None, live=False):
+        """The message posted when a player comes up.
+
+        It is posted ONCE and is not edited while bidding runs (every bid has its own message), so it never goes stale
+        and never causes rate limits. At the end it is edited once: same image, new text (result = ('sold', team, price)
+        or ('unsold',))."""
         eng = self.eng
+        n, total = eng.lot_number(a["id"], p)
         paused = a["status"] == "paused"
-        lead_rgb = self.team_rgb(eng.team_by_id(a["current_team"])) if a["current_team"] else None
-        e = discord.Embed(title=f"{'⏸️' if paused else '🔨'} {p['name']}", color=0xAAAAAA if paused else (discord.Colour.from_rgb(*lead_rgb) if lead_rgb else GOLD))
-        minimum = eng.min_bid(a, p)
-        if a["current_team"]:
-            t = eng.team_by_id(a["current_team"])
-            e.add_field(name="Current bid", value=f"**{self.money(a, a['current_bid'])}**")
-            e.add_field(name="Leading", value=f"**{t['name']}**")
+        if result and result[0] == "sold":
+            t = result[1]
+            rgb = self.team_rgb(t)
+            e = discord.Embed(title=f"✅ SOLD — {p['name']}", color=discord.Colour.from_rgb(*rgb) if rgb else GREEN,
+                              description=f"**{t['name']}** won **{p['name']}** for **{self.money(a, result[2])}**.")
+        elif result:
+            e = discord.Embed(title=f"⏱️ UNSOLD — {p['name']}", color=RED, description=f"**{p['name']}** got no bids and was stored as unsold.")
         else:
-            e.add_field(name="Opening price", value=f"**{self.money(a, p['base'])}**")
-            e.add_field(name="Leading", value="No bids yet")
-        e.add_field(name="Next bid", value=self.money(a, minimum))
-        if paused:
-            e.add_field(name="Clock", value="Paused", inline=False)
-        elif a["deadline"]:
-            e.add_field(name="Closes", value=f"<t:{int(a['deadline'])}:R>", inline=False)
-        recent = eng.bids_for(a["id"], p["id"], 4)
-        if recent:
-            e.add_field(name="Recent bids", value="\n".join(f"{r['team']} — {self.money(a, r['amount'])}" for r in recent), inline=False)
-        if a["display"] == "embed":
+            lead_rgb = self.team_rgb(eng.team_by_id(a["current_team"])) if live and a["current_team"] else None
+            e = discord.Embed(title=f"{'⏸️' if paused else '🔨'} {p['name']} is on the block",
+                              color=0xAAAAAA if paused else (discord.Colour.from_rgb(*lead_rgb) if lead_rgb else GOLD))
+            if live and a["current_team"]:
+                t = eng.team_by_id(a["current_team"])
+                e.add_field(name="Current bid", value=f"**{self.money(a, a['current_bid'])}**")
+                e.add_field(name="Leading", value=f"**{t['name']}**")
+                e.add_field(name="Next bid", value=self.money(a, eng.min_bid(a, p)))
+                if a["deadline"] and not paused:
+                    e.add_field(name="Closes", value=f"<t:{self.close_stamp(a)}:R>", inline=False)
+            else:
+                e.add_field(name="Opening price", value=f"**{self.money(a, p['base'])}**")
+                e.add_field(name="Bid step", value=self.money(a, a["increment"]))
+                e.add_field(name="Clock", value=f"**{a['bid_timer'] or 15}s** after every bid")
+        if a["display"] == "embed" and not result:
             e.description = self.player_line(a, p)
             nxt = eng.upcoming(a["id"], 3)
             if nxt:
                 e.add_field(name="Up next", value=" • ".join(f"{r['name']} ({self.short_money(a, r['base'])})" for r in nxt), inline=False)
-        else:
+        elif a["display"] != "embed":
             e.set_image(url="attachment://lot.png")
-        e.set_footer(text="Bid: " + (" • ".join(eng.methods_on(a)) or "closed") + " — " + self.methods_text(a))
+        e.set_footer(text=f"Player {n}/{total}" + ("" if result else " • Bid: " + (" • ".join(eng.methods_on(a)) or "closed") + " — " + self.methods_text(a)))
         return e
 
     def player_line(self, a, p):
@@ -769,11 +786,11 @@ class Auction(commands.Cog):
 
     # ================================================================================================ bid and countdown messages
     def milestones(self, a):
+        """When the warnings fire, in seconds left on the clock: going once at 40%, going twice at 20%.
+        (15s clock: once at 6s, twice at 3s, sold when the shown countdown reaches 0.)"""
         bt = max(1, a["bid_timer"] or 15)
-        # Give captains a real final-bid window. For a 10-second clock this
-        # announces once at ~7s and twice at ~5s, not at the last 3 seconds.
-        t1 = max(2, round(bt * 0.7))
-        t2 = max(1, round(bt * 0.5))
+        t1 = max(2, round(bt * 0.4))
+        t2 = max(1, round(bt * 0.2))
         if t2 >= t1:
             t2 = max(1, t1 - 1)
         return [(t1, "once"), (t2, "twice")]
@@ -897,13 +914,12 @@ class Auction(commands.Cog):
                           description=f"**{p['name']}**" + (f" • outbid **{prev['name']}**" if prev else " • opening bid"))
         e.add_field(name="Next bid", value=self.money(a, next_bid))
         if a["deadline"]:
-            e.add_field(name="Closes", value=f"<t:{int(a['deadline'])}:R>")
+            e.add_field(name="Sold in", value=f"<t:{self.close_stamp(a)}:R>")
         # Send the accepted bid first. Clearing the old countdown notice can require
         # another Discord API request, so do that after the public bid is visible.
         await self.say(a, embed=e)
         self.bot.loop.create_task(self._bid_housekeeping(aid))
         self.boards(aid)
-        self.bot.loop.create_task(self.refresh_lot_soon(aid))
 
     async def _bid_housekeeping(self, aid):
         try:
@@ -932,6 +948,35 @@ class Auction(commands.Cog):
         finally:
             pending.pop(aid, None)
 
+    def result_embed(self, a, p, t, rtm=False, note=None, as_image=False):
+        """The SOLD / UNSOLD message: clear headline, the key numbers in a tidy grid, team colour on the side."""
+        n, total = self.eng.lot_number(a["id"], p)
+        base = p["base"] or 0
+        if t:
+            rgb = self.team_rgb(t)
+            e = discord.Embed(color=discord.Colour.from_rgb(*rgb) if rgb else GREEN,
+                              title="🔨  SOLD!" + ("  (retained)" if rtm else ""),
+                              description=note or f"### {p['name']}\n➜ **{t['name']}** for **{self.money(a, p['price'])}**")
+            over = (p["price"] / base) if base else 0
+            e.add_field(name="💰 Final price", value=f"**{self.money(a, p['price'])}**" + (f"\n{over:.1f}× base" if over else ""))
+            e.add_field(name="🏏 Bought by", value=f"**{t['name']}**")
+            e.add_field(name="🔁 Bids", value=str(p["bids"] or 0))
+            e.add_field(name="👛 Purse left", value=self.money(a, self.eng.remaining(t)))
+            e.add_field(name="👥 Squad", value=f"{self.eng.count(a['id'], t['id'])}/{a['max_squad']}")
+            if p["prev_team"]:
+                e.add_field(name="⏮️ Previous team", value=p["prev_team"])
+        else:
+            e = discord.Embed(color=RED, title="⏱️  UNSOLD",
+                              description=note or f"### {p['name']}\nNo bids at **{self.money(a, base)}**. Stored as unsold — `+startunsolds` brings unsold players back.")
+            e.add_field(name="💰 Base price", value=self.money(a, base))
+            e.add_field(name="🔁 Bids", value=str(p["bids"] or 0))
+        if p["pos"] and not as_image:
+            e.add_field(name="🎯 Role", value=str(p["pos"]))
+        if as_image:
+            e.set_image(url="attachment://result.png")
+        e.set_footer(text=f"Player {n}/{total} • {a['name']}")
+        return e
+
     async def finish_lot_message(self, a_before, p, team=None, rtm=False, note=None):
         """Post a fresh per-player result; never reuse the live lot or bid messages."""
         a = self.eng.get(a_before["id"])
@@ -945,25 +990,8 @@ class Auction(commands.Cog):
         t = self.eng.team_by_id(team) if team else None
         as_image = a["display"] != "embed"
         card = await self.result_card(a, p, team, rtm) if as_image else None
-        if t:
-            title, color = f"✅ SOLD — {p['name']}", GREEN
-            text = note or f"**{p['name']}** goes to **{t['name']}** for **{self.money(a, p['price'])}**" + "" + "."
-        else:
-            title, color = f"⏱️ UNSOLD — {p['name']}", RED
-            text = note or "No bids. The player is stored as unsold; `+startunsolds` brings unsold players back."
-        embed = discord.Embed(title=title, description=text, color=color)
-        if as_image:
-            embed.set_image(url="attachment://result.png")
-        else:
-            embed.add_field(name="Player", value=self.player_line(a, p), inline=False)
-            if t:
-                embed.add_field(name="Team purse left", value=f"{self.money(a, self.eng.remaining(t))} • squad {self.eng.count(a['id'], t['id'])}/{a['max_squad']}")
+        embed = self.result_embed(a, p, t, rtm, note, as_image)
         mid = a_before["view_message"]
-        if mid:
-            try:
-                await auction_ch.get_partial_message(mid).edit(view=None)
-            except discord.HTTPException:
-                pass
         targets = [ch]
         if configured:
             extra = await self.get_channel_id(configured)
@@ -974,17 +1002,12 @@ class Auction(commands.Cog):
                 await dest.send(embed=embed, **({"file": self.png(card, "result.png")} if as_image else {}))
             except discord.HTTPException:
                 pass
-        # Replace the stale live player card immediately; don't leave the old lot
-        # visible during the auto-next delay after the result has been posted.
+        # One final edit of the player's main message: the card image stays, the text says SOLD / UNSOLD and the
+        # buttons go away. (This is the only edit that message gets after it is posted.)
         if mid:
             try:
-                result_embed = discord.Embed(
-                    title=f"✅ SOLD — {p['name']}" if t else f"⏱️ UNSOLD — {p['name']}",
-                    description=(f"Sold to **{t['name']}** for **{self.money(a, p['price'])}**."
-                                if t else "This player is unsold and stored for a later round."),
-                    color=GREEN if t else RED,
-                )
-                await auction_ch.get_partial_message(mid).edit(embed=result_embed, attachments=[], view=None)
+                result = ("sold", t, p["price"]) if t else ("unsold",)
+                await auction_ch.get_partial_message(mid).edit(embed=self.lot_embed(a, p, result), view=None)
             except discord.HTTPException:
                 pass
         await self.clear_notices(a["id"])
@@ -1116,23 +1139,8 @@ class Auction(commands.Cog):
         return None
 
     async def _freeze_lot_clock(self, a, p):
-        """Set the live lot's visible countdown to zero at settlement time."""
-        mid = a["view_message"]
-        if not mid:
-            return
-        ch = await self.channel_of(a)
-        if not ch:
-            return
-        try:
-            msg = ch.get_partial_message(mid)
-            embed = self.lot_embed(a, p)
-            for index, field in enumerate(embed.fields):
-                if field.name.lower() in ("closes", "clock", "countdown"):
-                    embed.set_field_at(index, name=field.name, value="**0 seconds — bidding closed**", inline=field.inline)
-                    break
-            await msg.edit(embed=embed, view=None)
-        except discord.HTTPException:
-            log.exception("could not freeze auction lot countdown at zero")
+        """Kept for compatibility: the posted card no longer shows a clock, so there is nothing to freeze."""
+        return
 
     async def _close_locked(self, aid):
         a = self.eng.get(aid)
@@ -1861,7 +1869,10 @@ class Auction(commands.Cog):
         ch = await self.channel_of(a)
         if ch and a["view_message"]:
             try:
-                await ch.get_partial_message(a["view_message"]).edit(embed=discord.Embed(description=text, color=0xAAAAAA), attachments=[], view=None)
+                e = discord.Embed(description=text, color=0xAAAAAA)
+                if a["display"] != "embed":
+                    e.set_image(url="attachment://lot.png")  # the card image stays; only the text changes
+                await ch.get_partial_message(a["view_message"]).edit(embed=e, view=None)
             except discord.HTTPException:
                 pass
 
@@ -2295,7 +2306,7 @@ class Auction(commands.Cog):
         p = self.eng.current(a) if a else None
         if not p:
             return await ctx.send("Nobody is on the block right now. `+queue` shows who is next.")
-        embed = self.lot_embed(a, p)
+        embed = self.lot_embed(a, p, live=True)
         if a["display"] == "embed":
             return await ctx.send(embed=embed)
         card = await self.lot_card(a, p)
