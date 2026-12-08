@@ -82,4 +82,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
                 for key in ("stage_1","stagex1"):
                     db.execute("INSERT INTO generated_fixtures(guild_id,group_key,round_no,day_no,team_one,team_two,generated_at) VALUES(10,?,1,1,'A','B','2026-01-01')",(key+"::a",))
             with closing(groups.connect_group_db()) as db:
-                self.assertEqual([block[3] for block in matchnumbers.stage_blocks(db,10)],[1,1])
+                blocks={block[0]:block[3] for block in matchnumbers.stage_blocks(db,10)}
+                self.assertEqual(blocks["stage_1"],1)
+                self.assertEqual(blocks["stagex1"],1)
+                self.assertEqual(blocks.get("stage 1",0),0)
