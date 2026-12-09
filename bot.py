@@ -137,6 +137,7 @@ class GoogIManagerBot(commands.Bot):
             "cogs.strengths",
             "cogs.streaks",
             "cogs.qualify",
+            "cogs.website_sync",
         ):
             await self.load_extension(extension)
 
