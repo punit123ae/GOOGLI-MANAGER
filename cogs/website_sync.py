@@ -10,6 +10,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlparse
+from .website_data import enrich
 
 import aiohttp
 from discord.ext import commands, tasks
@@ -25,15 +26,18 @@ def read_db(path):
 def has(db, table):
     return bool(db.execute('SELECT 1 FROM sqlite_master WHERE type=? AND name=?', ('table', table)).fetchone())
 
-def extract(root, gid):
+def extract(root, gid, include_archived=False):
     """Repository schema: matches.db and team_registration.db. No writes."""
     with closing(read_db(root / 'matches.db')) as db:
         db.execute('BEGIN')
+        archived_keys=set()
         comps = {r[0]: r[0] for r in db.execute('SELECT DISTINCT competition FROM stats_imports WHERE guild_id=?', (gid,))}
         if has(db, 'competition_catalog'):
             for key, label, archived in db.execute('SELECT storage_key,label,archived FROM competition_catalog WHERE guild_id=?', (gid,)):
-                if archived: comps.pop(key, None)
-                else: comps[key] = label
+                if archived and not include_archived: comps.pop(key, None)
+                else:
+                    comps[key] = label
+                    if archived: archived_keys.add(key)
         field = has(db, 'player_match_fielding')
         join = 'LEFT JOIN player_match_fielding f ON f.source_message_id=p.source_message_id AND f.user_id=p.user_id' if field else ''
         catches = 'COALESCE(f.catches_taken,0)' if field else '0'
@@ -48,8 +52,9 @@ def extract(root, gid):
             p=grouped[key]
             for a,b in [('runs','runs'),('balls','balls_faced'),('wickets','wickets'),('bowled','balls_bowled'),('catches','catches'),('conceded','runs_conceded')]: p[a]+=int(r[b] or 0)
             p['matches']+=1
-            p['dismissals']+=int(r['balls_faced']>0 and not r['not_out'])
-            p['trend'].append(int(r['runs'])); p['trend']=p['trend'][-20:]
+            p['dismissals']+=int(not r['not_out'])
+            if r['balls_faced']>0 or r['runs']>0:
+                p['trend'].append(int(r['runs'])); p['trend']=p['trend'][-20:]
         matches=[dict(r) for r in db.execute('SELECT id,team_a_id,team_b_id,status,start_time FROM matches WHERE guild_id=? ORDER BY start_time DESC LIMIT 1000',(gid,))]
     teams=[]
     if (root/'team_registration.db').exists():
@@ -58,7 +63,7 @@ def extract(root, gid):
             for r in db.execute("SELECT id,name,captain_id,vice_captain_id FROM registered_teams WHERE guild_id=? AND status='approved' ORDER BY name",(gid,)):
                 members={r['captain_id'],r['vice_captain_id']};members.update(x[0] for x in db.execute('SELECT user_id FROM team_players WHERE team_id=?',(r['id'],)))
                 teams.append(dict(id=str(r['id']),name=r['name'],members=sorted(str(x) for x in members if x)))
-    return {'competitions':[dict(key=k,label=v) for k,v in sorted(comps.items())],'players':list(grouped.values()),'teams':teams,'matches':matches}
+    return {'competitions':[dict(key=k,label=v,**({'archived':True} if k in archived_keys else {})) for k,v in sorted(comps.items())],'players':list(grouped.values()),'teams':teams,'matches':matches}
 
 def sync_keys(guilds, single, raw):
     """Single guild can keep its existing key; multiple guilds need distinct keys."""
@@ -96,6 +101,11 @@ class WebsiteSync(commands.Cog):
         self.secret=os.getenv('WEBSITE_SYNC_SECRET','')
         self.guilds={int(x) for x in os.getenv('WEBSITE_SYNC_GUILDS','').split(',') if x.strip().isdigit()}
         self.keys=sync_keys(self.guilds,self.secret,os.getenv('WEBSITE_SYNC_KEYS',''))
+        self.archives={int(x.strip()) for x in os.getenv('WEBSITE_SYNC_ARCHIVE_GUILDS','').split(',') if x.strip().isdigit()}
+        self.track_channels={int(x.strip()) for x in os.getenv('WEBSITE_SYNC_TRACK_CHANNELS','').split(',') if x.strip().isdigit()}
+        try: interval=max(60,min(300,int(os.getenv('WEBSITE_SYNC_INTERVAL_SECONDS','300'))))
+        except ValueError: interval=300
+        self.sync.change_interval(seconds=interval)
         u=urlparse(self.url)
         if self.guilds and self.keys and u.scheme=='https' and u.netloc and not u.username and not u.password and u.path=='/api/sync' and not u.query and not u.fragment:
             self.sync.start()
@@ -108,7 +118,7 @@ class WebsiteSync(commands.Cog):
                 guild=self.bot.get_guild(gid)
                 if not guild: continue
                 try:
-                    d=await asyncio.to_thread(extract,ROOT,gid)
+                    d=await asyncio.to_thread(extract,ROOT,gid,gid in self.archives)
                     key=self.keys[gid]
                     def name(uid):
                         member=guild.get_member(int(uid)); return str(member.name)[:120] if member else 'Unknown player '+private_player_id(key,gid,uid)[-8:]
@@ -123,7 +133,28 @@ class WebsiteSync(commands.Cog):
                     names=['stats','teaminfo','lb','h2h','compareteams','qualify','xi','awards','insights','similarplayer','points','scout']
                     d['commands']=[dict(name='+'+n,description=str(c.short_doc or 'Read-only reference')[:300]) for n in names if (c:=self.bot.get_command(n))]
                     d.update(guild=str(gid),name=guild.name[:120])
-                    payload=json.dumps(d,ensure_ascii=False).encode()
+                    # Only explicitly approved channels readable by the default role can be mirrored.
+                    channels=[]
+                    for cid in sorted(self.track_channels)[:20]:
+                        channel=guild.get_channel(cid)
+                        if channel is None or not hasattr(channel,'permissions_for'): continue
+                        perms=channel.permissions_for(guild.default_role)
+                        if perms.view_channel and perms.read_message_history and not any(ow.view_channel is False or ow.read_message_history is False for ow in channel.overwrites.values()): channels.append(cid)
+                    aliases={}
+                    if channels:
+                        for member in guild.members:
+                            for label in {member.name,getattr(member,'global_name',None),member.display_name}:
+                                if label:
+                                    k=label.strip().casefold();aliases[k]=member.id if aliases.get(k,member.id)==member.id else 0
+                    from .brand import display_brand
+                    pid=lambda uid: private_player_id(key,gid,uid)
+                    resolver=lambda label: aliases.get((label or '').strip().casefold()) or None
+                    try:
+                        d=await asyncio.to_thread(enrich,ROOT,gid,pid,d,channels,resolver,display_brand(guild),'')
+                    except Exception:
+                        d.pop('details',None)
+                        log.warning('Detailed export unavailable; syncing established statistics only')
+                    payload=json.dumps(d,ensure_ascii=False,separators=(',',':')).encode()
                     if len(payload)>800000: raise ValueError('Snapshot exceeds upload limit')
                     async with session.post(self.url,data=payload,headers=signing_headers(gid,key,payload),allow_redirects=False) as resp:
                         if resp.status!=200: log.warning('Website sync failed for enabled guild: HTTP %s',resp.status)

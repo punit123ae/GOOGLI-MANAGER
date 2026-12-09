@@ -1,0 +1,36 @@
+# Googli Manager V13 — Performance Workspace
+
+This release retains the V12 opening film and all established statistical views, adding a signed, typed detailed-data mirror and server-scoped workspace services. The bot remains the source of truth. It does not write to bot SQLite files.
+
+## Deploy in this order
+
+1. Keep the existing working Cloudflare deployment available. Back up D1 and the bot databases before upgrading. Do not delete or replace database files.
+2. In the existing D1 database `googli-web`, execute `v13-migration.sql` (all statements, including both triggers). This is additive and repeatable. Use the Cloudflare D1 console or execute the SQL file with Wrangler using your already-authenticated account: `npx wrangler d1 execute googli-web --remote --file=v13-migration.sql`. Verify five new tables and two triggers exist. Do not paste any credentials into the chat or repo.
+3. Deploy only the contents of `site/` or the deployment ZIP to the existing Cloudflare Pages project. Preserve the `DB` binding and current OAuth, encryption, sync and admin settings. The previous exporter remains accepted.
+4. Update the bot from the matching main commit, or copy the two Python files from `bot/cogs/` into the bot's `cogs/` directory. Restart normally. Existing sync settings remain unchanged. No existing bot database schema is modified. Wait for a normal sync, then check freshness and new sections in the authenticated website. Check the owner control room at `/admin`.
+5. The default sync interval is five minutes. Optional bot environment settings:
+   - `WEBSITE_SYNC_ARCHIVE_GUILDS`: comma-separated IDs of explicitly approved servers whose archived competition records may be shown. Empty means no archived competitions are exported.
+   - `WEBSITE_SYNC_TRACK_CHANNELS`: comma-separated IDs of explicitly approved tracked channels. The exporter rejects channels whose default role cannot view history, or where an explicit permission overwrite denies view/history. No raw messages or private hand-cricket number choices are exported. Remove a channel from this list and restart/resync to remove its history from the mirror.
+   - `WEBSITE_SYNC_INTERVAL_SECONDS`: integer 60–300; default 300. Use the default for large datasets or multiple guilds. Monitor bot CPU, D1 operations and Discord rate limits before lowering the interval. Match data is periodically synchronized, not a true push stream.
+6. Optional AI interpretation: create a Workers AI binding named `AI` on the Pages project and set `WEB_AI_ENABLED=1` only if you want to enable the model and understand Cloudflare usage charges. Redeploy. Each user explicitly opts in for a question, the model sees only the entered question, not the database, and only a validated intent is returned. The global limit is 20 model calls per UTC day; Cloudflare may have separate quotas/charges. Without the binding, direct factual query remains functional. See [Pages bindings](https://developers.cloudflare.com/pages/functions/bindings/) and [Workers AI JSON mode](https://developers.cloudflare.com/workers-ai/features/json-mode/).
+
+## Data contract and limits
+
+The detailed payload reuses the bot's Design 6 rating and fantasy helpers. Aggregate fantasy can differ from summed individual-match fantasy. Imported scorecards report historical team attribution, not a reconstructed official result. Recorded standings use the bot's two-point win rule; ties are explicitly unresolved. Match replay and heatmaps include only captured deliveries, with parser warnings and truncation indicated. Actual secretly selected numbers are not available. The match-centre freshness label uses the observed time, not the upload time. Imported time is not asserted to be match time.
+
+Archives, match tracking and optional AI are opt-in. New server enrolment still requires the platform owner to configure separate per-guild signing keys and allowlists on the bot and Cloudflare. No automatic permission grants. Public anonymous sharing is deliberately not enabled; member-only profile URLs retain server-side membership, role and masking checks. The current bot data does not persist authoritative award declarations/champions, so the hall displays statistical leaders and recorded results, and trophies display earned milestones. No claim of official awards. Auction display is historical roster assignment only, not a market or betting feature. Notifications are in-app, not push delivery. No private API responses are cached by the service worker.
+
+The exporter uses explicit source tables and bounded collections, rejects or marks individual unavailable data sources, and excludes raw logs. A single detailed upload is capped below the existing 800 KB input limit. Older report history may be truncated, with counts displayed. New fields do not require any new Discord permissions. The new website accepts older payloads and shows a real unavailable-data state. New data is only available after successful bot synchronization; it is not fabricated.
+
+## Security and operations
+
+Existing encrypted sessions, HMAC upload verification, replay protection, per-guild keys, live Discord membership/role checks and strict privacy policies remain. Preferences are scoped by server and pseudonymous user key. Mutations require same-origin POST and appropriate user/owner authorization. Admin configuration is audited by database triggers. Feedback uses plain text, length limits and rate limits. The owner can restrict detailed datasets and pause the workspace without removing the bot. Existing snapshots and sessions are preserved. Page-load counters are anonymous request totals, not unique users or a full forensic audit. Sync history retains roughly 30 days. Monitoring is application-level, not exact Cloudflare usage or Katabump CPU/RAM. For errors see Cloudflare logs and bot console; do not expose private configuration.
+
+## Tests
+
+- Node 22+: `node tests/security.test.mjs`, `node tests/v13_security.test.mjs` (SQLite + mocked Discord, no live credentials).
+- Python: `python tests/test_v13_export.py` in the source bundle uses independent known-value formula fixtures and stub Discord decorators. In the bot checkout, the same test imports the real `cogs.stats` functions. Actual production data/parser and live bot startup are separate checks.
+- Browser: `python tests/v13_browser_check.py`, `python tests/v13_admin_check.py`, `python tests/v10_studio_check.py`; requires Playwright and Chromium. The browser harness mocks API responses rather than logging into Discord. `GM_CHROMIUM_PATH` may override the browser executable; `GM_TEST_ARTIFACTS` chooses screenshot output.
+- `node --check site/{app,fx,admin,_worker,sw}.js` individually, and `python -m py_compile bot/cogs/website_data.py bot/cogs/website_sync.py`.
+
+Live Discord, Katabump, Cloudflare, hardware GPU, physical Safari, free-tier resource usage, model service and full production dataset coverage are not established by local tests. Check GitHub Actions and perform a staging/production smoke test before relying on new data. If rolling back the site, revert to the prior Pages deployment; it will not enforce newly added V13 workspace restrictions. Keep the D1 additions. Revert both bot files together if reverting the exporter.

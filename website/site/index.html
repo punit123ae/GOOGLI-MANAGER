@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#090e18">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="Googli Manager turns your Discord hand-cricket matches into player stats, team squads, rankings and competition views.">
+<title>Googli Manager — The First Ball</title>
+<link rel="icon" href="/logo.png">
+<link rel="stylesheet" href="style.css">
+<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icon-192.png">
+<script defer src="fx.js"></script>
+<script defer src="app.js"></script>
+</head>
+<body>
+<div id="brandIntro" class="brandIntro arrivalFilm" role="dialog" aria-modal="true" aria-label="Googli Manager opening film" hidden>
+  <canvas id="arrivalWorld" aria-hidden="true"></canvas>
+  <div class="arrivalMist" aria-hidden="true"></div><div class="arrivalVignette" aria-hidden="true"></div>
+  <div class="arrivalHeader" aria-hidden="true"><span>GOOGLI MANAGER</span><span>THE FIRST BALL</span></div>
+  <div class="introCenter arrivalCenter"><div class="introEmblem"><img src="/logo.png" width="768" height="768" alt="Googli Manager"></div><div class="introName" aria-hidden="true"><span>GOOGLI</span><span>MANAGER</span></div><p>Every match starts somewhere.</p></div>
+  <div class="arrivalFinal" aria-hidden="true"><span>THE GAME IS YOURS</span><strong>Step onto the field.</strong></div>
+  <div class="arrivalFooter"><div class="arrivalProgress" aria-hidden="true"><span>OPENING FILM</span><i><b></b></i><span id="arrivalTime">00 / 06</span></div><button id="introSkip" type="button">Skip intro <span aria-hidden="true">↗</span></button></div>
+</div>
+<a class="skip" href="#main">Skip to content</a>
+
+<div id="landing">
+  <div class="scrollbar" id="progress" aria-hidden="true"></div>
+
+  <header class="nav" id="topnav">
+    <a class="brand" href="/" aria-label="Googli Manager home">
+      <img class="logo" src="/logo.png" alt="" width="768" height="768">
+      <span>Googli <b>Manager</b></span>
+    </a>
+    <nav class="navlinks" aria-label="Page sections"><a href="#sequence">Experience</a><a href="#modules">Modules</a><a href="#insight">Insight</a></nav>
+    <div class="navActions">
+      <button class="btn ghost magnetic" id="loginHero" type="button">Discord login</button>
+      <button class="btn solid magnetic" type="button" data-open>Open dashboard</button>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="opening" id="opening" aria-labelledby="openingTitle">
+      <div class="openingGrid" aria-hidden="true"></div><div class="heroLight" aria-hidden="true"></div><div class="heroFloor" aria-hidden="true"></div><div class="heroType" aria-hidden="true">06</div>
+      <div class="openingCopy">
+        <div class="openingTag"><span></span> The hand-cricket intelligence platform</div>
+        <h1 class="arenaTitle" id="openingTitle"><span>EVERY</span><span class="outlineWord">BALL.</span><span class="copper">EVERY DETAIL.</span></h1>
+        <p class="openingLede">From the first delivery to the final standings. Your Discord cricket, brought into focus.</p>
+        <div class="arenaActions"><button class="btn solid big magnetic" type="button" data-open>Open dashboard <span aria-hidden="true">↗</span></button><button class="btn ghost big" type="button" id="discover">Explore modules <span aria-hidden="true">↓</span></button></div>
+        <a class="openingScroll" href="#sequence"><i></i> Scroll to explore</a>
+      </div>
+      <div class="ballStage" id="ballStage" aria-label="Interactive cricket ball illustration">
+        <div class="stageLightBand" aria-hidden="true"></div><div class="stageHud" aria-hidden="true"><span>01—06</span><span>THE ART OF HAND CRICKET</span></div><div class="stageScan" aria-hidden="true"></div><div class="ballOrbit orbitOne" aria-hidden="true"></div><div class="ballOrbit orbitTwo" aria-hidden="true"></div><div class="ballOrbit orbitThree" aria-hidden="true"></div>
+        <svg class="ballPoster" viewBox="0 0 500 500" aria-hidden="true"><defs><radialGradient id="ballLeather" cx="29%" cy="24%" r="75%"><stop stop-color="#b8edff"/><stop offset=".22" stop-color="#2563b1"/><stop offset=".64" stop-color="#102c65"/><stop offset="1" stop-color="#030713"/></radialGradient><radialGradient id="ballShine" cx="28%" cy="20%" r="65%"><stop stop-color="#e2f9ff" stop-opacity=".65"/><stop offset=".27" stop-color="#81ccff" stop-opacity=".12"/><stop offset="1" stop-color="#81ccff" stop-opacity="0"/></radialGradient><clipPath id="ballClip"><circle cx="250" cy="250" r="174"/></clipPath><filter id="leatherGrain"><feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="3" seed="8"/><feColorMatrix type="saturate" values="0"/><feComponentTransfer><feFuncA type="linear" slope=".18"/></feComponentTransfer><feBlend in="SourceGraphic" mode="multiply"/></filter></defs><circle cx="250" cy="250" r="174" fill="url(#ballLeather)" stroke="#79c8ff" stroke-width="1.4"/><g clip-path="url(#ballClip)"><rect x="76" y="76" width="348" height="348" fill="transparent" filter="url(#leatherGrain)" opacity=".25"/><g transform="rotate(-34 250 250)"><path d="M250 66C161 147 161 353 250 434" fill="none" stroke="#031126" stroke-width="17"/><path d="M239 65C150 147 150 353 239 435M261 65C172 147 172 353 261 435" fill="none" stroke="#c6eaff" stroke-width="3" stroke-dasharray="3 7"/><path d="M250 66C161 147 161 353 250 434" fill="none" stroke="#e1f6ff" stroke-width="2.5" stroke-dasharray="4 5"/></g><circle cx="250" cy="250" r="174" fill="url(#ballShine)"/></g></svg>
+        <canvas id="ballGL" aria-hidden="true"></canvas><canvas id="ballCPU" aria-hidden="true"></canvas>
+        <div class="orbitHud" aria-hidden="true"><div class="hudChip hudA"><small>Data / 01</small><strong>BAT</strong><span>Player intelligence</span><i></i></div><div class="hudChip hudB"><small>Data / 02</small><strong>FIELD</strong><span>Match perspective</span><i></i></div><div class="hudChip hudC"><small>Data / 03</small><strong>FORM</strong><span>Season analysis</span><i></i></div></div><div class="ballIndex"><span>THE GAME OBJECT</span><b>01 / 03</b></div><div class="ballCaption"><span>LEATHER / SEAM / SPIN</span><b>Rotate the ball</b><small>Drag or use the controls</small></div>
+        <div class="ballButtons"><button type="button" id="ballLeft" aria-label="Rotate cricket ball left">←</button><button type="button" id="ballRight" aria-label="Rotate cricket ball right">→</button><button type="button" id="openingMotion" aria-pressed="false">Pause motion</button></div>
+      </div>
+      <div class="openingBottom"><span>GOOGLI MANAGER / V11</span><span>PLAYER INTELLIGENCE &nbsp; / &nbsp; TOURNAMENTS</span></div>
+    </section>
+    <div class="kineticStrip" aria-label="Explore player statistics, competitions and team analytics"><div class="kineticTrack" aria-hidden="true"><span>PLAYER INTELLIGENCE</span><i></i><span>MATCH CENTRE</span><i></i><span>TEAM ANALYTICS</span><i></i><span>TOURNAMENTS</span><i></i><span>RANKINGS</span><i></i><span>DISCOVER THE GAME</span><i></i><span>PLAYER INTELLIGENCE</span><i></i><span>MATCH CENTRE</span><i></i><span>TEAM ANALYTICS</span><i></i><span>TOURNAMENTS</span><i></i><span>RANKINGS</span><i></i><span>DISCOVER THE GAME</span><i></i></div></div>
+    <section class="sequence" id="sequence" aria-labelledby="sequenceTitle">
+      <div class="sequenceLead"><p class="openingTag">From the pitch to the numbers</p><h2 id="sequenceTitle">From the first ball<br>to the final number.</h2></div>
+      <div class="sequenceGrid">
+        <div class="sequenceVisual" id="sequenceVisual" data-phase="0" aria-hidden="true">
+          <div class="storySweep" aria-hidden="true"></div><div class="seqSpace" aria-hidden="true"><div class="seqPlane planeBack"></div><div class="seqPlane planeMid"></div><div class="seqPlane planeFront"></div><div class="seqNodes"><i></i><i></i><i></i><i></i><i></i><i></i></div></div><div class="seqLabel"><span>ANATOMY OF THE GAME</span><b id="seqNo">01</b></div>
+          <svg class="seqArt" viewBox="0 0 600 600"><defs><radialGradient id="seqGlow"><stop stop-color="#319dff40"/><stop offset="1" stop-color="#319dff00"/></radialGradient><linearGradient id="seqArea" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#71d5ff" stop-opacity=".35"/><stop offset="1" stop-color="#71d5ff" stop-opacity="0"/></linearGradient></defs><circle cx="300" cy="300" r="255" fill="url(#seqGlow)"/><g class="seqGrid" fill="none" stroke="#9bafbc" stroke-opacity=".2"><circle cx="300" cy="300" r="230"/><circle cx="300" cy="300" r="175" stroke-dasharray="3 8"/><circle cx="300" cy="300" r="110"/><path d="M45 300H555M300 45V555" stroke-dasharray="3 8"/></g><g class="seqObject" fill="none" stroke="#95ddff"><circle cx="300" cy="300" r="118" fill="#123c89" fill-opacity=".3" stroke-width="2"/><path d="M300 182C226 237 226 363 300 418M318 184C244 240 244 360 318 416" stroke-width="3" stroke-dasharray="4 6"/><path d="M180 300H420M300 180V420" stroke-opacity=".4"/><circle cx="300" cy="300" r="145" stroke-dasharray="1 9"/></g><g class="seqPitch" fill="none" stroke="#71d5ff"><ellipse cx="300" cy="300" rx="206" ry="156" stroke-width="2"/><ellipse cx="300" cy="300" rx="118" ry="91" stroke-dasharray="5 9"/><rect x="283" y="246" width="34" height="108" fill="#b6a37c" fill-opacity=".25"/><path d="M277 255H323M277 345H323"/><path class="seqTrace" pathLength="1" d="M300 340Q414 160 490 240M300 340Q190 112 125 260M300 340Q380 270 440 390" stroke="#d1eaff" stroke-width="3"/><circle cx="490" cy="240" r="6" fill="#d1eaff"/><circle cx="125" cy="260" r="6" fill="#d1eaff"/></g><g class="seqChart"><path d="M85 450H520M85 150V450M85 350H520M85 250H520M85 150H520" fill="none" stroke="#a6b9c8" stroke-opacity=".25"/><path d="M90 412L145 360 200 381 255 282 310 315 365 218 420 249 475 152 520 118V450H90Z" fill="url(#seqArea)"/><path class="seqTrace" pathLength="1" d="M90 412L145 360 200 381 255 282 310 315 365 218 420 249 475 152 520 118" stroke="#71d5ff" stroke-width="5" fill="none" stroke-linejoin="round"/><g fill="#d1eaff"><circle cx="255" cy="282" r="6"/><circle cx="365" cy="218" r="6"/><circle cx="520" cy="118" r="6"/></g></g></svg>
+          <canvas id="seqCanvas" aria-hidden="true"></canvas><div class="seqSignal" aria-hidden="true"><span>GAME DATA / PREVIEW</span><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="seqRead"><span id="seqMode">THE DELIVERY</span><b id="seqValue">01—06</b><small>Illustrative visual · not live data</small></div><div class="seqProgress"><i></i></div>
+        </div>
+        <div class="sequenceSteps">
+          <article data-chapter="0"><span class="chapterNo">01 / Delivery</span><h3>One choice.<br>One outcome.</h3><p>In hand cricket, every number matters. Follow the individual decisions that make an innings.</p></article>
+          <article data-chapter="1"><span class="chapterNo">02 / Match</span><h3>See the<br>whole field.</h3><p>Explore fixtures and squads, then compare performances across your competitions.</p><button class="btn ghost" type="button" data-open="Matches">Explore matches ↗</button></article>
+          <article data-chapter="2"><span class="chapterNo">03 / Analysis</span><h3>Turn the game<br>into insight.</h3><p>Actual synchronized statistics reveal batting, bowling and fielding performance. Compare players and track their form.</p><button class="btn solid" type="button" data-open="Analytics">Open analytics ↗</button></article>
+        </div>
+      </div>
+    </section>
+    <section class="arenaHero stadiumChapter" id="hero" aria-label="Interactive stadium">
+      <div class="arenaIntro"><p class="arenaKicker"><span></span> A different angle</p><h2 class="stadiumTitle">Inside the<br>arena.</h2><p class="arenaLede">Rotate the stadium and explore the illustrated trajectories. Your actual statistics are one click away.</p><div class="arenaActions"><button class="btn solid big magnetic" type="button" data-open>Enter dashboard ↗</button></div></div>
+      <div class="arenaScene" id="arenaScene">
+        <div class="sceneLabel"><span class="sceneDot"></span> ARENA / INTERACTIVE PREVIEW</div>
+        <canvas id="arenaCanvas" aria-hidden="true"></canvas>
+        <div class="arenaFallback" aria-hidden="true"><svg viewBox="0 0 600 460"><defs><radialGradient id="arenaGrass"><stop stop-color="#397c69"/><stop offset="1" stop-color="#14362e"/></radialGradient></defs><ellipse cx="300" cy="255" rx="285" ry="140" fill="#1a2838" stroke="#41566a" stroke-width="20"/><ellipse cx="300" cy="249" rx="247" ry="112" fill="url(#arenaGrass)" stroke="#b1d2ba" stroke-width="2"/><path d="M259 218h83l18 64H240z" fill="#ad9672"/><path d="M255 226h91M243 273h114" stroke="#f1e9d7" stroke-width="2"/><path d="M300 265Q420 104 510 220M300 265Q207 128 110 224" fill="none" stroke="#ecca81" stroke-width="2"/></svg></div>
+        <div class="sceneReadout"><div><small>EXPERIENCE</small><strong>360<span>°</span></strong></div><p>Cricket, from every angle.</p></div>
+        <div class="sceneControl"><button id="orbitLeft" type="button" aria-label="Rotate stadium left">←</button><button id="orbitRight" type="button" aria-label="Rotate stadium right">→</button><button id="motionToggle" type="button" aria-pressed="false">Pause motion</button></div>
+        <p class="sceneHint">Drag to rotate the stadium. Preview only.</p>
+      </div>
+    </section>
+    <div class="arenaStrip kineticReveal"><span>Built for Discord cricket</span><span>Player intelligence</span><span>Competition analytics</span><span>Secure workspace</span></div>
+
+    <section class="modules" id="modules" aria-labelledby="modTitle">
+      <div class="galleryShell" id="pin"><div class="galleryDepth" aria-hidden="true"></div>
+        <div class="modHead">
+          <h2 id="modTitle">Your game. <em>Every angle.</em></h2>
+          <p>Drag the deck, swipe or use the arrows. Each module opens its dashboard section.</p>
+          <div class="galleryControls"><button type="button" id="galleryPrev" aria-label="Previous module">←</button><output id="galleryIndex" aria-live="polite">01 / 09</output><button type="button" id="galleryNext" aria-label="Next module">→</button></div>
+        </div>
+        <div class="orbitDeck" id="rail" aria-label="Website modules">
+          <article class="mcard">
+            <svg class="mart" viewBox="0 0 120 72" aria-hidden="true"><circle class="g" cx="60" cy="38" r="26"/><circle class="a draw" pathLength="1" cx="60" cy="38" r="26" transform="rotate(-90 60 38)"/><path class="g" d="M60 24v14l9 6"/></svg>
+            <h3>Player intelligence</h3><p>Batting, bowling, fielding and performance comparisons.</p>
+            <button class="btn link" type="button" data-open="Players">Open players</button>
+          </article>
+          <article class="mcard">
+            <svg class="mart" viewBox="0 0 120 72" aria-hidden="true"><path class="g" d="M44 14v44M60 14v44M76 14v44"/><path class="a" d="M44 14h16M60 14h16"/><path class="g" d="M28 58h64M20 66h80"/></svg>
+            <h3>Match centre</h3><p>Fixtures, results and a dedicated space for ball-by-ball data.</p>
+            <button class="btn link" type="button" data-open="Matches">Open matches</button>
+          </article>
+          <article class="mcard">
+            <svg class="mart" viewBox="0 0 120 72" aria-hidden="true"><circle class="g" cx="44" cy="38" r="20"/><circle class="a" cx="76" cy="38" r="20"/><circle class="g" cx="60" cy="24" r="20"/></svg>
+            <h3>Team headquarters</h3><p>Explore teams and squad profiles.</p>
+            <button class="btn link" type="button" data-open="Teams">Open teams</button>
+          </article>
+          <article class="mcard">
+            <svg class="mart" viewBox="0 0 120 72" aria-hidden="true"><path class="g" d="M14 12h22v14H14M14 46h22v14H14M36 19h14v34H36M50 36h20"/><path class="a" d="M70 36h36"/><circle class="a" cx="108" cy="36" r="4"/></svg>
+            <h3>Tournament hub</h3><p>Explore competition records and imported player counts.</p>
+            <button class="btn link" type="button" data-open="Tournaments">Open tournaments</button>
+          </article>
+          <article class="mcard">
+            <svg class="mart" viewBox="0 0 120 72" aria-hidden="true"><path class="a" d="M12 14h92"/><path class="g" d="M12 30h74M12 46h54M12 62h34"/></svg>
+            <h3>Rank the best</h3><p>Interactive rankings across multiple performance metrics.</p>
+            <button class="btn link" type="button" data-open="Leaderboards">Open leaderboards</button>
+          </article>
+          <article class="mcard">
+            <svg class="mart" viewBox="0 0 120 72" aria-hidden="true"><path class="g" d="M10 60h100M10 14v46"/><path class="a draw" pathLength="1" d="M10 52L32 40 52 46 74 22 96 28 112 10"/><circle class="a" cx="74" cy="22" r="3"/></svg>
+            <h3>The deeper game</h3><p>Compare players and explore performance trends.</p>
+            <button class="btn link" type="button" data-open="Analytics">Open analytics</button>
+          </article>
+          <article class="mcard">
+            <svg class="mart" viewBox="0 0 120 72" aria-hidden="true"><rect class="g" x="16" y="40" width="88" height="18" rx="2"/><rect class="g" x="24" y="24" width="72" height="14" rx="2"/><rect class="a" x="32" y="10" width="56" height="12" rx="2"/></svg>
+            <h3>Auction archive</h3><p>Current squads, with an archive view reserved for future imports.</p>
+            <button class="btn link" type="button" data-open="Auctions">Open auctions</button>
+          </article>
+          <article class="mcard">
+            <svg class="mart" viewBox="0 0 120 72" aria-hidden="true"><path class="a" d="M22 20l22 16-22 16"/><path class="g" d="M54 54h40"/></svg>
+            <h3>Command library</h3><p>Search the selected bot command directory.</p>
+            <button class="btn link" type="button" data-open="Commands">Open commands</button>
+          </article>
+          <article class="mcard">
+            <svg class="mart" viewBox="0 0 120 72" aria-hidden="true"><path class="g" d="M14 20h92M14 52h92"/><circle class="a" cx="42" cy="20" r="7"/><circle class="a" cx="80" cy="52" r="7"/></svg>
+            <h3>Your workspace</h3><p>Preview server selection and connection status.</p>
+            <button class="btn link" type="button" data-open="Settings">Open settings</button>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="insight" id="insight" aria-labelledby="insTitle">
+      
+      <div class="insHead">
+        <h2 id="insTitle">Find the story<br>behind the score.</h2>
+        <p>Competition-specific analytics, synced from your Discord bot. The charts below use demo numbers to show what each view looks like.</p>
+      </div>
+      <div class="bento">
+        <figure class="panel wide" id="lineChart">
+          <figcaption><b>Runs per innings</b><small>Demo data</small></figcaption>
+          <svg viewBox="0 0 600 220" role="img" aria-label="Line chart of runs per innings rising across ten innings">
+            <defs><linearGradient id="lcFade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#66d9ff" stop-opacity=".28"/><stop offset="1" stop-color="#66d9ff" stop-opacity="0"/></linearGradient></defs>
+            <g class="grid"><path d="M0 40h600M0 90h600M0 140h600M0 190h600"/></g>
+            <path class="area" d="M0 170L66 140 133 152 200 96 266 118 333 70 400 92 466 40 533 56 600 22V220H0Z" fill="url(#lcFade)"/>
+            <path class="scrub" id="scrubLine" pathLength="1" d="M0 170L66 140 133 152 200 96 266 118 333 70 400 92 466 40 533 56 600 22" fill="none" stroke="#66d9ff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+            <g class="dots" fill="#0b1322" stroke="#66d9ff" stroke-width="2.5"><circle cx="66" cy="140" r="5"/><circle cx="200" cy="96" r="5"/><circle cx="333" cy="70" r="5"/><circle cx="466" cy="40" r="5"/><circle cx="600" cy="22" r="5"/></g>
+          </svg>
+        </figure>
+        <figure class="panel" id="radarChart">
+          <figcaption><b>Compare players</b><small>Demo data</small></figcaption>
+          <svg viewBox="0 0 200 200" role="img" aria-label="Radar chart comparing two players on runs, wickets, catches and matches">
+            <g class="grid"><path d="M100 20L180 100 100 180 20 100Z"/><path d="M100 60L140 100 100 140 60 100Z"/><path d="M100 20v160M20 100h160"/></g>
+            <polygon class="ra" points="100,24 148,100 100,160 28,100"/>
+            <polygon class="rb" points="100,52 172,100 100,144 60,100"/>
+          </svg>
+          <div class="legend"><span class="k a"></span>Player One<span class="k b"></span>Player Two</div>
+        </figure>
+        <figure class="panel" id="barChart">
+          <figcaption><b>Run distribution</b><small>Demo data</small></figcaption>
+          <div class="hbars">
+            <div><span>Player One</span><i style="--w:100%"></i></div>
+            <div><span>Player Two</span><i style="--w:92%"></i></div>
+            <div><span>Player Three</span><i style="--w:83%"></i></div>
+            <div><span>Player Four</span><i style="--w:75%"></i></div>
+          </div>
+        </figure>
+        <figure class="panel" id="donutChart">
+          <figcaption><b>Where the runs come from</b><small>Demo data</small></figcaption>
+          <div class="donutWrap">
+            <svg viewBox="0 0 140 140" role="img" aria-label="Donut chart of runs by scoring shot: ones, twos, threes, fours and sixes (illustrative distribution)">
+              <g transform="rotate(-90 70 70)" fill="none" stroke-width="16">
+                <circle class="seg" pathLength="100" cx="70" cy="70" r="52" stroke="#66d9ff" style="--d:30;--o:0"/>
+                <circle class="seg" pathLength="100" cx="70" cy="70" r="52" stroke="#3d9cfb" style="--d:22;--o:-30"/>
+                <circle class="seg" pathLength="100" cx="70" cy="70" r="52" stroke="#efe9da" style="--d:8;--o:-52"/>
+                <circle class="seg" pathLength="100" cx="70" cy="70" r="52" stroke="#d2eaff" style="--d:28;--o:-60"/>
+                <circle class="seg" pathLength="100" cx="70" cy="70" r="52" stroke="#4977ff" style="--d:12;--o:-88"/>
+              </g>
+            </svg>
+            <div class="donutNum"><strong class="disp" data-count="384">384</strong><small>runs</small></div>
+          </div>
+          <div class="legend wrap"><span class="k c1"></span>1s<span class="k c2"></span>2s<span class="k c3"></span>3s<span class="k c4"></span>4s<span class="k c6"></span>6s</div>
+        </figure>
+      </div>
+    </section>
+
+    <section class="closing" id="closing">
+      <div class="beams" aria-hidden="true"></div><div class="closingOrbit" aria-hidden="true"><i></i><i></i><i></i></div><div class="closingLogo" aria-hidden="true"><img src="/logo.png" width="768" height="768" alt="" loading="lazy"></div>
+      <h2 class="disp">Your next<br>innings awaits.</h2>
+      <p>Sign in to see your own server. No bot credentials or raw messages ever leave Katabump.</p>
+      <button class="btn solid big magnetic" type="button" data-open>Open dashboard</button>
+    </section>
+  </main>
+
+  <footer class="landingFoot"><span>© Googli Manager · Independent hand-cricket platform</span><button class="arrivalReplay" id="replayIntro" type="button">Replay opening film ↗</button><span>Demo preview · Sign in for your workspace</span></footer>
+</div>
+
+<div class="dashboard" id="dashboard" hidden><div class="dashAtmosphere" aria-hidden="true"></div>
+  <aside>
+    <div class="brand"><img class="logo" src="/logo.png" alt="" width="768" height="768"><span>Googli <b>Manager</b></span></div>
+    <p class="muted tiny">Performance Workspace / V13</p>
+    <button id="mobileMenu" class="mobileMenu" type="button" aria-expanded="false" aria-controls="asideMenu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg> <span>Menu</span></button>
+    <div id="asideMenu" class="asideMenu"><nav id="nav" aria-label="Dashboard sections"></nav>
+    <button class="backHome" id="backHome" type="button">Back to landing page</button>
+    <button class="backHome motionButton" id="dashMotion" type="button" aria-pressed="false">Pause motion</button><p class="muted tiny asideNote">Authorized cricket workspace</p></div>
+  </aside>
+  <main id="dmain">
+    <header class="dhead">
+      <div class="dtitle"><small>Workspace / <span id="crumb"></span></small><h2 class="disp" id="heading"></h2></div>
+      <div class="controls"><button type="button" id="quickLaunch" class="quickLaunch" aria-label="Find a dashboard page"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg><span>Find a page</span><kbd>Ctrl K</kbd></button>
+        <select id="server" aria-label="Server"><option value="demo">Demo workspace</option></select>
+        <select id="competition" aria-label="Competition"></select>
+        <span id="mode" class="pill">DEMO</span>
+        <button id="auth" type="button">Sign in with Discord</button>
+      </div>
+    </header>
+    <div id="view" role="region" aria-label="Dashboard content"></div>
+    <footer>Googli Manager · Performance Workspace · <span id="syncStatus">Demo data</span></footer>
+  </main>
+</div>
+<dialog id="quickPalette" aria-label="Find a dashboard page"><header><h2>Go to a page</h2><button type="button" id="quickClose" aria-label="Close search">×</button></header><input id="quickInput" aria-label="Search dashboard pages" placeholder="Type a page name…"><div id="quickResults"></div></dialog>
+</body>
+</html>
