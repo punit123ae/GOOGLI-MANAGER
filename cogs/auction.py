@@ -488,23 +488,6 @@ class Auction(commands.Cog):
             parts.append("type a number")
         return "  |  ".join(parts) if parts else "Bidding is closed"
 
-    def career_stats(self, guild_id, user_id):
-        """Up to four career tiles for a player from the imported match stats, or [] when there are none."""
-        if not user_id:
-            return []
-        try:
-            row = self.db.execute(
-                """SELECT COUNT(DISTINCT s.source_message_id) m, COALESCE(SUM(s.runs),0) r, COALESCE(SUM(s.wickets),0) w,
-                          COALESCE(MAX(s.runs),0) best
-                   FROM player_match_stats s JOIN stats_imports i ON i.source_message_id=s.source_message_id
-                   WHERE i.guild_id=? AND s.user_id=?""", (int(guild_id), int(user_id))).fetchone()
-        except Exception:
-            return []
-        if not row or not row[0]:
-            return []
-        return [{"label": "Matches", "value": f"{row[0]:,}"}, {"label": "Runs", "value": f"{row[1]:,}"},
-                {"label": "Wickets", "value": f"{row[2]:,}"}, {"label": "Best", "value": f"{row[3]:,}"}]
-
     async def lot_card(self, a, p):
         n, total = self.eng.lot_number(a["id"], p)
         leader = self.eng.team_by_id(a["current_team"]) if a["current_team"] else None
@@ -512,15 +495,15 @@ class Auction(commands.Cog):
                 "lot": n, "total": total, "round": 1, "rounds": 1, "avatar": p["photo"] or await self.avatar_bytes(a["guild_id"], p["user_id"]),
                 "upcoming": [{"name": r["name"], "base": r["base"]} for r in self.eng.upcoming(a["id"], 5)], "teams": self.team_rows(a), "guild": self.guild_name(a["guild_id"]),
                 "bid": a["current_bid"] if a["current_team"] else 0, "leader": leader["name"] if leader else None, "leader_color": self.team_rgb(leader) if leader else None, "leader_logo": leader["logo"] if leader else None, "next_bid": self.eng.min_bid(a, p), "step": a["increment"], "clock": f"{a['bid_timer'] or 15}s",
-                "recent": [{"team": r["team"], "amount": r["amount"]} for r in self.eng.bids_for(a["id"], p["id"], 3)], "methods": self.methods_text(a), "stats": self.career_stats(a["guild_id"], p["user_id"])}
+                "recent": [{"team": r["team"], "amount": r["amount"]} for r in self.eng.bids_for(a["id"], p["id"], 3)], "methods": self.methods_text(a)}
         return await self.render("render_lot", data)
 
     async def result_card(self, a, p, team=None, rtm=False):
         data = {"auction": a["name"], "guild_id": a["guild_id"], "theme": a["theme"] or 1, "currency_display": self.currency_label(a), "name": p["name"], "category": "", "base": p["base"], "bids": p["bids"],
-                "stats": self.career_stats(a["guild_id"], p["user_id"]), "status": "sold" if team else "unsold", "avatar": p["photo"] or await self.avatar_bytes(a["guild_id"], p["user_id"]), "guild": self.guild_name(a["guild_id"])}
+                "status": "sold" if team else "unsold", "avatar": p["photo"] or await self.avatar_bytes(a["guild_id"], p["user_id"]), "guild": self.guild_name(a["guild_id"])}
         if team:
             t = self.eng.team_by_id(team)
-            data.update(team_color=self.team_rgb(t), team_logo=t["logo"], team=t["name"], price=p["price"], left=self.eng.remaining(t), count=self.eng.count(a["id"], t["id"]), max=a["max_squad"], purse=t["purse"])
+            data.update(team_color=self.team_rgb(t), team_logo=t["logo"], team=t["name"], price=p["price"], left=self.eng.remaining(t), count=self.eng.count(a["id"], t["id"]), max=a["max_squad"])
         return await self.render("render_result", data)
 
     def summary_data(self, aid, final=False):
