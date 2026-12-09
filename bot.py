@@ -133,6 +133,7 @@ class GoogIManagerBot(commands.Bot):
             "cogs.testversus",
             "cogs.awards",
             "cogs.similar",
+            "cogs.chat_agent",
             "cogs.strengths",
             "cogs.streaks",
             "cogs.qualify",

@@ -713,7 +713,7 @@ class PointsTable(commands.Cog):
         if len(parts) != 3:
             await ctx.reply(
                 "Usage: `+setpt <team name> <matches won> <matches lost>`\n"
-                "Example: `+setpt Kashmir Titans 4 1`",
+                "Example: `+setpt Team Alpha 4 1`",
                 mention_author=False,
             )
             return
@@ -1746,7 +1746,7 @@ class PointsTable(commands.Cog):
         if result not in ("W", "L"):
             await ctx.reply(
                 "Usage: `+addresult <team name> <W/L>` or reply to a result post "
-                "with `+addresult`.\nExample: `+addresult Kashmir Titans W`",
+                "with `+addresult`.\nExample: `+addresult Team Alpha W`",
                 mention_author=False,
             )
             return

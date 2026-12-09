@@ -134,51 +134,138 @@ def _stat(d, x, y, w, label, value, color, size=40):
     _text(d, (x + 20, y + 64), _clip(d, value, w - 40, _fit(d, value, w - 40, size, 20), "head"), _fit(d, value, w - 40, size, 20), color, "lm", "head")
 
 
+def _glow(c, cx, cy, radius, color, strength=0.55):
+    """Soft coloured light behind something (a player picture, a price)."""
+    layer = Image.new("RGB", (W, H), (0, 0, 0))
+    ImageDraw.Draw(layer).ellipse((cx - radius, cy - radius, cx + radius, cy + radius), fill=_mix((0, 0, 0), color, strength))
+    c.image.paste(ImageChops.add(c.image, layer.filter(ImageFilter.GaussianBlur(radius // 2))))
+    c.d = ImageDraw.Draw(c.image)
+
+
+def _stamp(c, text, center, color, size=96, angle=-8):
+    """A rubber-stamp style word (SOLD / UNSOLD) drawn at a slant with a double border."""
+    f = font(size, "head")
+    tw = int(c.d.textlength(text, font=f))
+    pad = 26
+    layer = Image.new("RGBA", (tw + pad * 2 + 20, size + pad * 2 + 10), (0, 0, 0, 0))
+    ld = ImageDraw.Draw(layer)
+    box = (6, 6, layer.width - 7, layer.height - 7)
+    ld.rounded_rectangle(box, radius=16, outline=color + (255,), width=6)
+    ld.rounded_rectangle((box[0] + 12, box[1] + 12, box[2] - 12, box[3] - 12), radius=10, outline=color + (140,), width=2)
+    ld.text((layer.width // 2, layer.height // 2 + 2), text, font=f, fill=color + (255,), anchor="mm")
+    layer = layer.rotate(angle, expand=True, resample=Image.BICUBIC)
+    c.image.paste(layer, (center[0] - layer.width // 2, center[1] - layer.height // 2), layer)
+    c.d = ImageDraw.Draw(c.image)
+
+
+def _dots(d, x, y, filled, total, color, r=9, gap=8):
+    """Squad progress as a row of dots (filled = players already in the squad)."""
+    total = max(1, min(int(total), 25))
+    for i in range(total):
+        cx = x + i * (2 * r + gap) + r
+        if i < filled:
+            d.ellipse((cx - r, y - r, cx + r, y + r), fill=color)
+        else:
+            d.ellipse((cx - r, y - r, cx + r, y + r), outline=_mix(color, _INK, 0.55), width=2)
+
+
+def _confetti(c, seed, color, count=46):
+    import random
+    rnd = random.Random(seed)
+    palette = [color, GOLD, WHITE, _mix(color, WHITE, 0.5)]
+    for _ in range(count):
+        x, y = rnd.randint(820, 1530), rnd.randint(165, 560)
+        if 870 <= x <= 1500 and 330 <= y <= 560:   # keep the team name and price readable
+            continue
+        w, h = rnd.randint(5, 12), rnd.randint(8, 18)
+        col = _mix(_INK, rnd.choice(palette), rnd.uniform(0.45, 0.9))
+        piece = Image.new("RGBA", (h * 2, h * 2), (0, 0, 0, 0))
+        ImageDraw.Draw(piece).rectangle((h - w // 2, h // 2, h + w // 2, h + h // 2), fill=col + (255,))
+        piece = piece.rotate(rnd.randint(0, 180), resample=Image.BICUBIC)
+        c.image.paste(piece, (x, y), piece)
+    c.d = ImageDraw.Draw(c.image)
+
+
+def _stat_tiles(d, x, y, stats, color, w=190, gap=14, limit=4):
+    """A row of small career-stat tiles (label over value)."""
+    for i, row in enumerate((stats or [])[:limit]):
+        tx = x + i * (w + gap)
+        d.rounded_rectangle((tx, y, tx + w, y + 86), radius=16, fill=_mix(color, _INK, 0.88), outline=_mix(color, _INK, 0.6), width=2)
+        _text(d, (tx + 18, y + 24), str(row["label"]).upper(), 13, MUTED, "lm")
+        _text(d, (tx + 18, y + 58), _clip(d, str(row["value"]), w - 36, 30, "head"), 30, WHITE, "lm", "head")
+
+
 # ======================================================================================================== on the block
 @_themed
 def render_lot(data):
-    """data: auction, name, pos, base, prev_team, lot, total, round, rounds, avatar, upcoming[{name,base}], teams[...],
-    bid (current amount, 0 = none), leader (team name), next_bid, recent[{team,amount}], methods (text), currency_display"""
+    """The card posted when a player comes up (posted once, never redrawn: nothing on it can go stale).
+
+    data: auction, name, pos, base, prev_team, lot, total, avatar, upcoming[{name,base}], teams[{name,remaining,purse,color}],
+    step, clock, methods, stats[{label,value}] (optional career tiles), currency_display"""
     color = _player_color(data["name"])
     cur = data.get("currency_display", "HCG")
-    boxes = [(50, TOP, 900, BOTTOM), (920, TOP, 1550, 560), (920, 580, 1550, BOTTOM)]
+    boxes = [(50, TOP, 900, BOTTOM), (920, TOP, 1550, 520), (920, 540, 1550, BOTTOM)]
     badge = f"LOT {data['lot']} / {data['total']}"
-    sub = "Now on the block"
-    c, d = _page(data["auction"], sub, badge, boxes, [color, GOLD, EMERALD])
-    _avatar(c, data.get("avatar"), 250, 330, 140, data["name"], color)
-    name = data["name"]
-    size = _fit(d, name, 470, 70, 26, "head")
-    _title(d, (440, 290), _clip(d, name, 450, size, "head"), size, WHITE, "lm", "head")
-    x = 440
-    if data.get("pos"):
-        x += _pill(d, x, 345, str(data["pos"]).upper(), 20, fill=_mix(BLUE, _INK, 0.85), fg=BLUE, outline=_mix(BLUE, _INK, 0.4), pad=18, h=42) + 12
-    if data.get("prev_team"):
-        _pill(d, x, 345, "PREV " + str(data["prev_team"]).upper(), 18, fill=_mix(GOLD, _INK, 0.88), fg=GOLD, outline=_mix(GOLD, _INK, 0.45), pad=16, h=42)
-    _text(d, (440, 440), "BASE PRICE", 16, MUTED, "lm")
-    _title(d, (440, 490), short(data["base"]), 64, WHITE, "lm", "head")
-    _text(d, (440, 540), f"{data['base']:,} {cur}", 18, DIM, "lm")
-    d.line((90, 560, 860, 560), fill=_th()["edge"], width=2)
-    _text(d, (90, 604), "HOW TO BID", 16, EMERALD, "lm")
-    _text(d, (90, 646), _clip(d, data.get("methods") or "Bidding is closed", 760, 24), 24, WHITE, "lm")
-    _text(d, (90, 800), f"Player {data['lot']} of {data['total']}", 17, DIM, "lm")
+    c, d = _page(data["auction"], "Now on the block", badge, boxes, [color, GOLD, EMERALD])
+    # progress through the whole auction, under the header badge
+    d.rounded_rectangle((1250, 112, 1550, 120), radius=4, fill=_mix(_INK, WHITE, 0.14))
+    share = data["lot"] / max(1, data["total"])
+    d.rounded_rectangle((1250, 112, 1250 + max(10, int(300 * share)), 120), radius=4, fill=GOLD)
 
-    # Right-hand panel is static on purpose: this card is posted once when the player comes up and is never
-    # redrawn during bidding (live bids go in their own messages), so it shows nothing that can go stale.
-    _text(d, (954, 198), "OPENING PRICE", 18, GOLD, "lm")
-    _title(d, (954, 280), short(data["base"]), 112, WHITE, "lm", "head")
-    _text(d, (956, 352), f"{data['base']:,} {cur}", 18, DIM, "lm")
-    _stat(d, 954, 385, 190, "Bid step", short(data.get("step") or 0), EMERALD, 30)
-    _stat(d, 1170, 385, 190, "Clock", str(data.get("clock") or "15s"), BLUE, 30)
-    _text(d, (954, 532), _clip(d, "Every bid restarts the clock. Sold when it runs out.", 590, 17), 17, MUTED, "lm")
-    _text(d, (954, 622), "UP NEXT", 16, BLUE, "lm")
-    nxt = (data.get("upcoming") or [])[:5]
-    for i, p in enumerate(nxt):
-        y = 668 + i * 38
-        _text(d, (956, y), f"{i + 1}", 16, DIM, "lm")
-        _text(d, (990, y), _clip(d, p["name"], 360, 21), 21, WHITE, "lm")
-        _text(d, (1520, y), short(p["base"]), 21, MUTED, "rm", "head")
-    if not nxt:
-        _text(d, (956, 680), "Last player in the queue", 20, MUTED, "lm")
+    # ---- the player
+    _glow(c, 270, 350, 210, color, 0.55)
+    d = c.d
+    _avatar(c, data.get("avatar"), 270, 350, 150, data["name"], color)
+    name = data["name"]
+    size = _fit(d, name, 340, 76, 24, "head")
+    _title(d, (470, 292), _clip(d, name, 340, size, "head"), size, WHITE, "lm", "head")
+    x = 470
+    if data.get("pos"):
+        x += _pill(d, x, 352, str(data["pos"]).upper(), 22, fill=_mix(BLUE, _INK, 0.85), fg=BLUE, outline=_mix(BLUE, _INK, 0.4), pad=20, h=46) + 12
+    if data.get("prev_team"):
+        _pill(d, x, 352, "PREV  " + str(data["prev_team"]).upper(), 20, fill=_mix(GOLD, _INK, 0.88), fg=GOLD, outline=_mix(GOLD, _INK, 0.45), pad=18, h=46)
+    _text(d, (470, 440), "BASE PRICE", 17, MUTED, "lm")
+    _glow(c, 600, 500, 120, GOLD, 0.22)
+    d = c.d
+    _title(d, (470, 498), short(data["base"]), 78, GOLD, "lm", "head")
+    _text(d, (472, 556), f"{data['base']:,} {cur}", 20, DIM, "lm")
+    d.line((90, 598, 860, 598), fill=_th()["edge"], width=2)
+    if data.get("stats"):
+        _text(d, (90, 628), "CAREER", 15, EMERALD, "lm")
+        _stat_tiles(d, 90, 650, data["stats"], color, w=178, gap=12, limit=4)
+        d.line((90, 760, 860, 760), fill=_th()["edge"], width=1)
+    else:
+        _text(d, (90, 640), "HOW TO BID", 16, EMERALD, "lm")
+        _text(d, (90, 684), _clip(d, data.get("methods") or "Bidding is closed", 760, 26), 26, WHITE, "lm")
+    _text(d, (90, 806), _clip(d, data.get("methods") or "", 700, 20), 20, MUTED, "lm")
+    _text(d, (860, 806), f"Player {data['lot']} of {data['total']}", 17, DIM, "rm")
+
+    # ---- the rules of this lot
+    _text(d, (954, 196), "OPENING PRICE", 16, GOLD, "lm")
+    _title(d, (954, 262), short(data["base"]), 92, WHITE, "lm", "head")
+    _stat(d, 954, 336, 190, "Bid step", short(data.get("step") or 0), EMERALD, 30)
+    _stat(d, 1170, 336, 190, "Clock", str(data.get("clock") or "15s"), BLUE, 30)
+    _stat(d, 1386, 336, 134, "Lot", f"{data['lot']}", VIOLET, 30)
+    _text(d, (954, 470), _clip(d, "Every bid restarts the clock. Sold when it runs out.", 590, 17), 17, MUTED, "lm")
+    _text(d, (954, 496), "No bids: the player goes unsold.", 17, DIM, "lm")
+
+    # ---- who is in the room and what comes next
+    teams = list(data.get("teams") or [])[:6]
+    _text(d, (954, 578), "TEAM PURSES" if teams else "UP NEXT", 16, BLUE, "lm")
+    if teams:
+        top = max(1, max((t.get("purse") or t["remaining"]) for t in teams))
+        for i, t in enumerate(teams):
+            y = 618 + i * 33
+            _text(d, (956, y), _clip(d, t["name"], 190, 17), 17, WHITE, "lm")
+            _bar(d, 1160, 1420, y - 6, 12, t["remaining"] / top, UP)
+            _text(d, (1520, y), short(t["remaining"]), 17, GOLD, "rm", "head")
+    else:
+        nxt = (data.get("upcoming") or [])[:5]
+        for i, p in enumerate(nxt):
+            y = 622 + i * 40
+            _text(d, (956, y), f"{i + 1}", 16, DIM, "lm")
+            _text(d, (990, y), _clip(d, p["name"], 360, 21), 21, WHITE, "lm")
+            _text(d, (1520, y), short(p["base"]), 21, MUTED, "rm", "head")
     _footer(c, "Googli Manager auction", data.get("guild"))
     return _png(c.image)
 
@@ -186,42 +273,67 @@ def render_lot(data):
 # ======================================================================================================== sold / unsold
 @_themed
 def render_result(data):
-    """data: auction, name, category, status('sold'|'unsold'), team, price, base, bids, rtm, retained, left, count, max, avatar"""
+    """data: auction, name, category, status('sold'|'unsold'), team, team_color, team_logo, price, base, bids, retained,
+    left, purse, count, max, avatar, stats(optional), currency_display"""
     sold = data["status"] == "sold"
     team_color = tuple(data["team_color"]) if data.get("team_color") else None
     accent = (team_color or UP) if sold else DOWN
     color = _player_color(data["name"])
     boxes = [(50, TOP, 790, BOTTOM), (810, TOP, 1550, BOTTOM)]
-    c, d = _page(data["auction"], "Result", "SOLD" if sold else "UNSOLD", boxes, [color, accent], badge_color=accent)
-    _avatar(c, data.get("avatar"), 420, 330, 130, data["name"], color)
+    badge = ("RETAINED" if data.get("retained") else "SOLD") if sold else "UNSOLD"
+    c, d = _page(data["auction"], "Result", badge, boxes, [color if sold else _mix(color, (120, 120, 130), 0.6), accent], badge_color=accent)
+    cur = data.get("currency_display", "HCG")
+
+    # ---- the player (left)
+    _glow(c, 420, 330, 190, accent if sold else (90, 90, 100), 0.5 if sold else 0.25)
+    d = c.d
+    _avatar(c, data.get("avatar"), 420, 330, 130, data["name"], color if sold else _mix(color, (110, 110, 120), 0.6))
     size = _fit(d, data["name"], 640, 58, 26, "head")
     _title(d, (420, 530), _clip(d, data["name"], 660, size, "head"), size, WHITE, "mm", "head")
     if data.get("category"):
-        _pill(d, 420 - int((d.textlength(data["category"].upper(), font=font(20, "bold")) + 36) / 2), 585, data["category"].upper(), 20, fill=_mix(color, _INK, 0.8), fg=color, outline=_mix(color, _INK, 0.35), pad=18, h=42)
-    _text(d, (420, 700), f"Base price {short(data['base'])}", 22, MUTED, "mm")
-    if data.get("bids"):
-        _text(d, (420, 740), f"{data['bids']} bids", 20, DIM, "mm")
+        _pill(d, 420 - int((d.textlength(data["category"].upper(), font=font(20, "bold")) + 36) / 2), 585, data["category"].upper(), 20, fill=_mix(color, _INK, 0.8), fg=color, outline=_mix(color, _INK, 0.4), pad=18, h=40)
+    d.line((110, 660, 730, 660), fill=_th()["edge"], width=2)
+    _text(d, (140, 700), "BASE PRICE", 15, MUTED, "lm")
+    _title(d, (140, 745), short(data["base"]), 44, WHITE, "lm", "head")
+    _text(d, (700, 700), "BIDS", 15, MUTED, "rm")
+    _title(d, (700, 745), str(data.get("bids") or 0), 44, WHITE, "rm", "head")
+    if data.get("stats"):
+        _text(d, (420, 806), "  •  ".join(f"{r['label']} {r['value']}" for r in data["stats"][:3]), 16, DIM, "mm")
 
+    # ---- the result (right)
     if sold:
-        label = "RETAINED" if data.get("retained") else "SOLD"
-        _title(d, (1180, 232), label, 76, accent, "mm", "head")
-        _text(d, (1180, 312), "TO", 20, MUTED, "mm")
+        _confetti(c, data["name"], accent)
+        d = c.d
+        _stamp(c, "RETAINED" if data.get("retained") else "SOLD", (1180, 250), accent, 92, -6)
+        d = c.d
+        _text(d, (1180, 340), "TO", 20, MUTED, "mm")
         wide = 660
         if data.get("team_logo"):
-            _avatar(c, data["team_logo"], 862, 372, 38, data["team"], accent)
+            _avatar(c, data["team_logo"], 862, 400, 40, data["team"], accent)
             wide = 540
         tsize = _fit(d, data["team"], wide, 58, 26, "head")
-        _title(d, (1190 if data.get("team_logo") else 1180, 372), _clip(d, data["team"], wide + 20, tsize, "head"), tsize, WHITE, "mm", "head")
-        _title(d, (1180, 500), short(data["price"]), 100, GOLD, "mm", "head")
-        _text(d, (1180, 570), f"{data['price']:,} {data.get('currency_display', 'HCG')}", 22, MUTED, "mm")
+        _title(d, (1190 if data.get("team_logo") else 1180, 400), _clip(d, data["team"], wide + 20, tsize, "head"), tsize, WHITE, "mm", "head")
+        _glow(c, 1180, 510, 150, GOLD, 0.30)
+        d = c.d
+        _title(d, (1180, 510), short(data["price"]), 108, GOLD, "mm", "head")
+        _text(d, (1180, 580), f"{data['price']:,} {cur}", 22, MUTED, "mm")
         mult = data["price"] / max(1, data["base"])
-        _stat(d, 850, 640, 200, "Over base", f"{mult:.1f}x", accent, 36)
-        _stat(d, 1070, 640, 200, "Purse left", short(data["left"]), BLUE, 36)
-        _stat(d, 1290, 640, 220, "Squad", f"{data['count']}/{data['max']}", VIOLET, 36)
+        _stat(d, 850, 625, 200, "Over base", f"{mult:.1f}x", accent, 36)
+        _stat(d, 1070, 625, 200, "Purse left", short(data["left"]), BLUE, 36)
+        _stat(d, 1290, 625, 220, "Squad", f"{data['count']}/{data['max']}", VIOLET, 36)
+        # purse bar and squad dots under the tiles
+        purse = data.get("purse") or (data["left"] + data["price"])
+        _text(d, (850, 764), "PURSE", 13, MUTED, "lm")
+        _bar(d, 920, 1510, 758, 12, data["left"] / max(1, purse), BLUE)
+        _text(d, (850, 800), "SQUAD", 13, MUTED, "lm")
+        _dots(d, 920, 800, data["count"], data["max"], VIOLET, r=7, gap=6)
     else:
-        _title(d, (1180, 360), "UNSOLD", 92, DOWN, "mm", "head")
-        _text(d, (1180, 450), "No team could or would pay the base price.", 22, MUTED, "mm")
-        _text(d, (1180, 500), "Stored as unsold. Staff can bring them back later.", 20, DIM, "mm")
+        _stamp(c, "UNSOLD", (1180, 330), DOWN, 104, -6)
+        d = c.d
+        _text(d, (1180, 470), "No team could or would pay the base price.", 24, MUTED, "mm")
+        _text(d, (1180, 516), f"Base price  {data['base']:,} {cur}", 22, WHITE, "mm")
+        _text(d, (1180, 580), "Stored as unsold. Staff can bring them back later.", 20, DIM, "mm")
+        _text(d, (1180, 640), "+auction startunsolds", 22, EMERALD, "mm")
     _footer(c, "Googli Manager auction", data.get("guild"))
     return _png(c.image)
 

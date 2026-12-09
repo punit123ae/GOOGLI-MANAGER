@@ -189,7 +189,7 @@ class LiveDraws(commands.Cog):
             await ctx.send(f"Choose a number from 1 to {len(teams)}. Run `+setuplivedraws` again.")
             return
 
-        await ctx.send("**4/4 — Setting name**\nWhat should this live-draw setting be called? Example: `KASHMIR TITANS S1`.")
+        await ctx.send("**4/4 — Setting name**\nWhat should this live-draw setting be called? Example: `MY TOURNAMENT S1`.")
         try:
             setting_name = (await self._wait_for_reply(ctx)).content.strip()
         except asyncio.TimeoutError:
@@ -242,7 +242,7 @@ class LiveDraws(commands.Cog):
         if len(parts) != 3 or not all(parts):
             await ctx.send(
                 "Usage: `+setdrawgroup SETTING NAME | TEAM NAME | GROUP`\n"
-                "Example: `+setdrawgroup KASHMIR TITANS S1 | Team Alpha | A`"
+                "Example: `+setdrawgroup MY TOURNAMENT S1 | Team Alpha | A`"
             )
             return
 
@@ -378,7 +378,7 @@ class LiveDraws(commands.Cog):
         if len(parts) != 2 or not all(parts):
             await ctx.send(
                 "Usage: `+deletegroupsetup SETTING NAME | TEAM NAME`\n"
-                "Example: `+deletegroupsetup KASHMIR TITANS S1 | Kashmir Titans`"
+                "Example: `+deletegroupsetup MY TOURNAMENT S1 | Team Alpha`"
             )
             return
 
