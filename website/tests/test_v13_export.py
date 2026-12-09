@@ -60,7 +60,7 @@ class ExportTests(unittest.TestCase):
         for p in d['players']:p['id']=self.pid(p['id'])
         return d
     def test_extract_scope_and_archive(self):
-        a=self.base();self.assertEqual(len(a['players']),1);self.assertEqual(a['players'][0]['runs'],50);self.assertEqual(a['players'][0]['trend'],[50,0]);self.assertEqual(len(a['teams']),1);self.assertEqual(len(a['matches']),1);self.assertNotIn('PRIVATE',json.dumps(a));self.assertEqual(len(self.base(True)['players']),2);self.assertTrue(self.base(True)['competitions'][1]['archived'])
+        a=self.base();self.assertEqual(len(a['players']),1);self.assertEqual(a['players'][0]['runs'],50);self.assertEqual(a['players'][0]['catches'],3);self.assertEqual(a['players'][0]['trend'],[50,0]);self.assertEqual(len(a['teams']),1);self.assertEqual(len(a['matches']),1);self.assertNotIn('PRIVATE',json.dumps(a));self.assertEqual(len(self.base(True)['players']),2);self.assertTrue(self.base(True)['competitions'][1]['archived'])
     def test_real_scoring_and_history(self):
         ratings,reports=wd.score_rows(self.root,100,{'MAIN TOURNAMENT'},self.pid);r=ratings[0];self.assertEqual(r['player'],self.pid(9));self.assertEqual(r['bat_fantasy'],48.9);self.assertEqual(r['bowl_fantasy'],47.8);self.assertEqual(r['fantasy'],101.7);self.assertEqual(r['best_runs'],50);self.assertEqual(r['best_wickets'],3);self.assertEqual(r['fifties'],1);self.assertEqual(len(reports),2);self.assertNotEqual(sum(m['rows'][0][-1] for m in reports),r['fantasy']);self.assertTrue(all(m['rows'][0][1]=='Falcons' for m in reports))
     def test_standings_stage_and_scope(self):

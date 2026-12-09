@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def read_db(path):
     db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
     db.row_factory = sqlite3.Row
+    db.execute("PRAGMA query_only=ON")
     return db
 
 def has(db, table):
@@ -55,6 +56,12 @@ def extract(root, gid, include_archived=False):
             p['dismissals']+=int(not r['not_out'])
             if r['balls_faced']>0 or r['runs']>0:
                 p['trend'].append(int(r['runs'])); p['trend']=p['trend'][-20:]
+        # +stats uses the server's aggregate fielding table for the main competition.
+        # Side competitions use their per-import fielding rows.
+        main_catches = {str(r[0]): int(r[1] or 0) for r in db.execute('SELECT user_id,catches_caught FROM fielding_stats WHERE guild_id=?',(gid,))} if has(db,'fielding_stats') else {}
+        for (competition, uid), player in grouped.items():
+            if competition == 'MAIN TOURNAMENT':
+                player['catches'] = main_catches.get(uid,0)
         matches=[dict(r) for r in db.execute('SELECT id,team_a_id,team_b_id,status,start_time FROM matches WHERE guild_id=? ORDER BY start_time DESC LIMIT 1000',(gid,))]
     teams=[]
     if (root/'team_registration.db').exists():
@@ -154,11 +161,20 @@ class WebsiteSync(commands.Cog):
                     except Exception:
                         d.pop('details',None)
                         log.warning('Detailed export unavailable; syncing established statistics only')
-                    payload=json.dumps(d,ensure_ascii=False,separators=(',',':')).encode()
-                    if len(payload)>800000: raise ValueError('Snapshot exceeds upload limit')
-                    async with session.post(self.url,data=payload,headers=signing_headers(gid,key,payload),allow_redirects=False) as resp:
-                        if resp.status!=200: log.warning('Website sync failed for enabled guild: HTTP %s',resp.status)
-                        else: log.info('Website sync complete for enabled guild')
+                    async def send_snapshot(snapshot):
+                        payload=json.dumps(snapshot,ensure_ascii=False,separators=(',',':')).encode()
+                        if len(payload)>800000: raise ValueError('Snapshot exceeds upload limit')
+                        async with session.post(self.url,data=payload,headers=signing_headers(gid,key,payload),allow_redirects=False) as resp:
+                            return resp.status
+                    status=await send_snapshot(d)
+                    # A schema/size rejection of the optional enrichment must not interrupt the original mirror.
+                    # Never retry unauthorized, rate-limited, replayed or server-error requests.
+                    if status in (400,413) and 'details' in d:
+                        d.pop('details',None)
+                        log.warning('Detailed website snapshot rejected; retrying established statistics only')
+                        status=await send_snapshot(d)
+                    if status!=200: log.warning('Website sync failed for enabled guild: HTTP %s',status)
+                    else: log.info('Website sync complete for enabled guild')
                 except (sqlite3.Error,OSError,ValueError,aiohttp.ClientError,asyncio.TimeoutError): log.exception('Website sync failed for enabled guild')
     @sync.before_loop
     async def before_sync(self): await self.bot.wait_until_ready()
