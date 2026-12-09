@@ -1,5 +1,8 @@
 """Read-only website mirror. Explicit guild opt-in; no raw messages or private commands."""
 import asyncio
+import hashlib
+import hmac
+import time
 import json
 import logging
 import os
@@ -57,14 +60,44 @@ def extract(root, gid):
                 teams.append(dict(id=str(r['id']),name=r['name'],members=sorted(str(x) for x in members if x)))
     return {'competitions':[dict(key=k,label=v) for k,v in sorted(comps.items())],'players':list(grouped.values()),'teams':teams,'matches':matches}
 
+def sync_keys(guilds, single, raw):
+    """Single guild can keep its existing key; multiple guilds need distinct keys."""
+    try:
+        keys = json.loads(raw) if raw else {}
+        if not isinstance(keys, dict):
+            return {}
+        result = {}
+        for gid in guilds:
+            key = keys.get(str(gid), single if len(guilds) == 1 else '')
+            if not isinstance(key, str) or not 32 <= len(key) <= 256:
+                return {}
+            result[gid] = key
+        if len(set(result.values())) != len(result):
+            return {}
+        return result
+    except (ValueError, TypeError):
+        return {}
+
+def signing_headers(gid, key, payload, timestamp=None):
+    ts = str(int(time.time()) if timestamp is None else int(timestamp))
+    prefix = f'{gid}\n{ts}\n'.encode()
+    signature = hmac.new(key.encode(), prefix + payload, hashlib.sha256).hexdigest()
+    return {'X-GM-Guild': str(gid), 'X-GM-Time': ts, 'X-GM-Signature': signature,
+            'Content-Type': 'application/json'}
+
+def private_player_id(key, gid, uid):
+    digest = hmac.new(key.encode(), f'player|{gid}|{uid}'.encode(), hashlib.sha256).digest()
+    return str(int.from_bytes(digest[:8], 'big'))
+
 class WebsiteSync(commands.Cog):
     def __init__(self,bot):
         self.bot=bot
         self.url=os.getenv('WEBSITE_SYNC_URL','').strip()
         self.secret=os.getenv('WEBSITE_SYNC_SECRET','')
         self.guilds={int(x) for x in os.getenv('WEBSITE_SYNC_GUILDS','').split(',') if x.strip().isdigit()}
+        self.keys=sync_keys(self.guilds,self.secret,os.getenv('WEBSITE_SYNC_KEYS',''))
         u=urlparse(self.url)
-        if self.guilds and len(self.secret)>=32 and u.scheme=='https' and u.netloc and not u.username and not u.password and u.path=='/api/sync' and not u.query and not u.fragment:
+        if self.guilds and self.keys and u.scheme=='https' and u.netloc and not u.username and not u.password and u.path=='/api/sync' and not u.query and not u.fragment:
             self.sync.start()
         else: log.info('Website sync disabled: configure HTTPS endpoint, secret and explicit guild IDs')
     def cog_unload(self): self.sync.cancel()
@@ -76,11 +109,14 @@ class WebsiteSync(commands.Cog):
                 if not guild: continue
                 try:
                     d=await asyncio.to_thread(extract,ROOT,gid)
+                    key=self.keys[gid]
                     def name(uid):
-                        member=guild.get_member(int(uid)); return str(member.name)[:120] if member else 'Unknown player '+str(uid)[-4:]
+                        member=guild.get_member(int(uid)); return str(member.name)[:120] if member else 'Unknown player '+private_player_id(key,gid,uid)[-8:]
                     def role(rid):
                         r=guild.get_role(int(rid));return str(r.name)[:120] if r else 'Team unavailable'
-                    for p in d['players']: p['name']=name(p['id'])
+                    for p in d['players']:
+                        p['name']=name(p['id'])
+                        p['id']=private_player_id(key,gid,p['id'])
                     for t in d['teams']: t['members']=[name(uid) for uid in t['members']]
                     d['matches']=[dict(id=str(m['id']),a=role(m['team_a_id']),b=role(m['team_b_id']),status=m['status'],start=m['start_time']) for m in d['matches']]
                     # Explicit read-only command list; no staff commands or command execution.
@@ -89,7 +125,7 @@ class WebsiteSync(commands.Cog):
                     d.update(guild=str(gid),name=guild.name[:120])
                     payload=json.dumps(d,ensure_ascii=False).encode()
                     if len(payload)>800000: raise ValueError('Snapshot exceeds upload limit')
-                    async with session.post(self.url,data=payload,headers={'Authorization':'Bearer '+self.secret,'Content-Type':'application/json'},allow_redirects=False) as resp:
+                    async with session.post(self.url,data=payload,headers=signing_headers(gid,key,payload),allow_redirects=False) as resp:
                         if resp.status!=200: log.warning('Website sync failed for enabled guild: HTTP %s',resp.status)
                         else: log.info('Website sync complete for enabled guild')
                 except (sqlite3.Error,OSError,ValueError,aiohttp.ClientError,asyncio.TimeoutError): log.exception('Website sync failed for enabled guild')
