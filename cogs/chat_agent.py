@@ -4,7 +4,7 @@
 * Everything else goes to an AI model for a short answer. Abuse is refused in a playful way (see cogs/chat_guard.py).
 * The bot only ever replies. Replies cannot ping anyone (allowed_mentions is empty) and are limited in length.
 
-Setup: set ANTHROPIC_API_KEY on the host (never commit it). Optional: CHAT_MODEL (default claude-haiku-5-5).
+Setup: set GROQ_API_KEY on the host (never commit it). Model: openai/gpt-oss-20b (fixed; no automatic fallback).
 Staff switch it per server with +aichat on / off / status (Manage Server).
 """
 import asyncio
@@ -19,8 +19,8 @@ from . import chat_guard as guard
 
 log = logging.getLogger(__name__)
 
-API_URL = "https://api.anthropic.com/v1/messages"
-DEFAULT_MODEL = "claude-haiku-5-5"
+API_URL = "https://api.groq.com/openai/v1/chat/completions"
+DEFAULT_MODEL = "openai/gpt-oss-20b"
 CALL_TIMEOUT = 20
 MAX_PARALLEL = 3
 
@@ -49,7 +49,7 @@ class ChatAgent(commands.Cog):
 
     @staticmethod
     def api_key():
-        return os.getenv("ANTHROPIC_API_KEY", "").strip()
+        return os.getenv("GROQ_API_KEY", "").strip()
 
     @commands.command(name="aichat")
     @commands.guild_only()
@@ -65,7 +65,7 @@ class ChatAgent(commands.Cog):
                                     (ctx.guild.id, 1 if action == "on" else 0))
             return await ctx.reply(f"Chat agent is now **{action}** for this server.", mention_author=False)
         state = "on" if self.enabled(ctx.guild.id) else "off"
-        key = "configured" if self.api_key() else "NOT configured (ANTHROPIC_API_KEY missing)"
+        key = "configured" if self.api_key() else "NOT configured (GROQ_API_KEY missing)"
         await ctx.reply(f"Chat agent: **{state}** • AI key: {key}. Mention me or reply to me to chat.", mention_author=False)
 
     # ------------------------------------------------------------------------------------------------ trigger
@@ -190,22 +190,28 @@ class ChatAgent(commands.Cog):
         turns.append({"role": "user", "content": f"<user_message from=\"{name}\">{text}</user_message>"})
         if turns[0]["role"] == "assistant":
             turns.insert(0, {"role": "user", "content": "(earlier message)"})
-        body = {"model": os.getenv("CHAT_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL, "max_tokens": 350,
-                "temperature": 0.7, "system": system, "messages": turns}
-        headers = {"x-api-key": self.api_key(), "anthropic-version": "2023-06-01", "content-type": "application/json"}
+        body = {"model": DEFAULT_MODEL, "max_completion_tokens": 700,
+                "temperature": 0.7, "reasoning_effort": "low", "include_reasoning": False,
+                "messages": [{"role": "system", "content": system}, *turns]}
+        headers = {"Authorization": f"Bearer {self.api_key()}", "content-type": "application/json"}
         try:
             timeout = aiohttp.ClientTimeout(total=CALL_TIMEOUT, connect=8)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(API_URL, json=body, headers=headers) as resp:
+                    if resp.status == 429:
+                        return "My AI usage limit has been reached. Try again later. 🏏"
                     if resp.status != 200:
                         log.warning("chat model returned HTTP %s", resp.status)   # never log the key or the reply body
                         return "My brain hiccuped. Try again in a bit. 🤕"
                     data = await resp.json()
-        except (aiohttp.ClientError, asyncio.TimeoutError):
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             return "I'm a bit slow right now. Try again in a moment. 🐢"
-        parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
-        reply = "".join(parts).strip()
-        if data.get("stop_reason") == "refusal" or not reply:
+        choices = (data.get("choices") or []) if isinstance(data, dict) else []
+        choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+        response = choice.get("message") or {}
+        content = response.get("content") if isinstance(response, dict) else None
+        reply = content.strip() if isinstance(content, str) else ""
+        if choice.get("finish_reason") == "content_filter" or not reply:
             return "I'll pass on that one. Ask me something about cricket instead. 🏏"
         return reply
 
