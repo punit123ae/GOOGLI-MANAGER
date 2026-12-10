@@ -3112,8 +3112,9 @@ class Stats(commands.Cog):
         team_snapshot = self._match_team_snapshot(ctx.guild.id, [row[0] for row in rows])
 
         try:
-            self.store_import(source.id, ctx.guild.id, ctx.author.id, competition, rows,
-                              catch_counts, catch_opportunities, team_snapshot)
+            # Called through the class so the same code serves +as and the automation system.
+            Stats.store_import(self, source.id, ctx.guild.id, ctx.author.id, competition, rows,
+                               catch_counts, catch_opportunities, team_snapshot)
         except Exception as exc:
             if (
                 "UNIQUE constraint failed" in str(exc)
