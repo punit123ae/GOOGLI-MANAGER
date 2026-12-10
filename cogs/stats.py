@@ -2978,6 +2978,53 @@ class Stats(commands.Cog):
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
+    def store_import(self, source_id, guild_id, imported_by, competition, rows,
+                     catch_counts=None, catch_opportunities=None, team_snapshot=None):
+        """Save one imported match in a single transaction (shared by +as and the automation system)."""
+        catch_counts = catch_counts or {}
+        catch_opportunities = catch_opportunities or {}
+        with self.db:
+            self.db.execute(
+                """
+                INSERT INTO stats_imports
+                    (source_message_id, guild_id, imported_by, imported_at, competition)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (source_id, guild_id, imported_by, datetime.now(timezone.utc).timestamp(), competition),
+            )
+            self.db.executemany(
+                """
+                INSERT INTO player_match_stats
+                    (source_message_id, user_id, runs, balls_faced,
+                     runs_conceded, balls_bowled, wickets, not_out)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [(source_id, *row) for row in rows],
+            )
+            self.db.executemany(
+                """INSERT INTO player_match_fielding
+                   (source_message_id, user_id, opportunities, catches_taken, catches_dropped)
+                   VALUES (?, ?, ?, ?, ?)""",
+                [(source_id, int(uid), int(catch_opportunities.get(uid, 0)),
+                  int(catch_counts.get(uid, {}).get("taken", 0)),
+                  int(catch_counts.get(uid, {}).get("dropped", 0)))
+                 for uid in set(catch_opportunities) | set(catch_counts)]
+            )
+            if team_snapshot:
+                self.db.executemany(
+                    "INSERT OR REPLACE INTO match_teams (source_message_id, user_id, team_name) VALUES (?, ?, ?)",
+                    [(source_id, int(uid), name) for uid, name in team_snapshot.items()],
+                )
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS lb_stats_revision "
+                "(guild_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0)"
+            )
+            self.db.execute(
+                "INSERT INTO lb_stats_revision (guild_id, revision) VALUES (?, 1) "
+                "ON CONFLICT(guild_id) DO UPDATE SET revision = revision + 1",
+                (guild_id,),
+            )
+
     @commands.command(name="as", aliases=["addstats"])
     async def add_stats(self, ctx):
         if not await self.command_allowed(ctx, "as"):
@@ -3065,53 +3112,8 @@ class Stats(commands.Cog):
         team_snapshot = self._match_team_snapshot(ctx.guild.id, [row[0] for row in rows])
 
         try:
-            with self.db:
-                self.db.execute(
-                    """
-                    INSERT INTO stats_imports
-                        (source_message_id, guild_id, imported_by, imported_at, competition)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (
-                        source.id,
-                        ctx.guild.id,
-                        ctx.author.id,
-                        datetime.now(timezone.utc).timestamp(),
-                        competition,
-                    ),
-                )
-                self.db.executemany(
-                    """
-                    INSERT INTO player_match_stats
-                        (source_message_id, user_id, runs, balls_faced,
-                         runs_conceded, balls_bowled, wickets, not_out)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    [(source.id, *row) for row in rows],
-                )
-                self.db.executemany(
-                    """INSERT INTO player_match_fielding
-                       (source_message_id, user_id, opportunities, catches_taken, catches_dropped)
-                       VALUES (?, ?, ?, ?, ?)""",
-                    [(source.id, int(uid), int(catch_opportunities.get(uid, 0)),
-                      int(catch_counts.get(uid, {}).get("taken", 0)),
-                      int(catch_counts.get(uid, {}).get("dropped", 0)))
-                     for uid in set(catch_opportunities) | set(catch_counts)]
-                )
-                if team_snapshot:
-                    self.db.executemany(
-                        "INSERT OR REPLACE INTO match_teams (source_message_id, user_id, team_name) VALUES (?, ?, ?)",
-                        [(source.id, int(uid), name) for uid, name in team_snapshot.items()],
-                    )
-                self.db.execute(
-                    "CREATE TABLE IF NOT EXISTS lb_stats_revision "
-                    "(guild_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0)"
-                )
-                self.db.execute(
-                    "INSERT INTO lb_stats_revision (guild_id, revision) VALUES (?, 1) "
-                    "ON CONFLICT(guild_id) DO UPDATE SET revision = revision + 1",
-                    (ctx.guild.id,),
-                )
+            self.store_import(source.id, ctx.guild.id, ctx.author.id, competition, rows,
+                              catch_counts, catch_opportunities, team_snapshot)
         except Exception as exc:
             if (
                 "UNIQUE constraint failed" in str(exc)

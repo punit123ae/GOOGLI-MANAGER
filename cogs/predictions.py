@@ -885,6 +885,23 @@ class Predictions(commands.Cog):
             r["fantasy"] = fantasy_raw_points([r])[2]
         return chosen, g["rows"]
 
+    @staticmethod
+    def rank_tops(stats, ra, rb):
+        """({category: top player ids}, {category: [(id, value)] best first}) from one match's imported stats."""
+        value_of = {"runs": lambda r: r["runs"], "wickets": lambda r: r["wickets"], "fantasy": lambda r: r["fantasy"]}
+        tops, ranked_by = {}, {}
+        for cat, _t, _l in CATS:
+            ranked = sorted(((uid, value_of[cat](r)) for uid, r in stats.items() if value_of[cat](r) > 0),
+                            key=lambda item: (-item[1], item[0]))
+            ranked_by[cat] = ranked
+            top = [uid for uid, _v in ranked[:5]]
+            for roster in (ra, rb):          # each team's best is kept even when it is outside the overall top 5
+                best = next((uid for uid, _v in ranked if uid in roster), None)
+                if best is not None and best not in top:
+                    top.append(best)
+            tops[cat] = top
+        return tops, ranked_by
+
     async def _auto_setresult(self, ctx, row, team_a, team_b, number, rest, usage):
         roster_a, roster_b = self._roster(team_a), self._roster(team_b)
         source_id, winner_text = None, []
@@ -908,17 +925,7 @@ class Predictions(commands.Cog):
                 allowed_mentions=discord.AllowedMentions.none())
         ra, rb = set(roster_a), set(roster_b)
         value_of = {"runs": lambda r: r["runs"], "wickets": lambda r: r["wickets"], "fantasy": lambda r: r["fantasy"]}
-        tops, ranked_by = {}, {}
-        for cat, _t, _l in CATS:
-            ranked = sorted(((uid, value_of[cat](r)) for uid, r in stats.items() if value_of[cat](r) > 0),
-                            key=lambda item: (-item[1], item[0]))
-            ranked_by[cat] = ranked
-            top = [uid for uid, _v in ranked[:5]]
-            for roster in (ra, rb):          # each team's best is kept even when it is outside the overall top 5
-                best = next((uid for uid, _v in ranked if uid in roster), None)
-                if best is not None and best not in top:
-                    top.append(best)
-            tops[cat] = top
+        tops, ranked_by = self.rank_tops(stats, ra, rb)
         estimated = False
         score_text = ""
         if not found_winner:
@@ -957,34 +964,41 @@ class Predictions(commands.Cog):
         await ctx.reply("\n".join(lines), mention_author=False, allowed_mentions=discord.AllowedMentions.none())
         await self._apply_result(ctx, row, team_a, team_b, number, result)
 
-    async def _apply_result(self, ctx, row, team_a, team_b, number, result):
-        """Save the official result, score everybody's picks and post the result card."""
+    def store_result(self, guild_id, row, team_a, team_b, number, result, fallback_channel_id):
+        """Save the official result, score every pick and queue the result card. Returns (job, board).
+
+        Shared by +setresult and the automation system; safe to run again to correct a result."""
         roster_a, roster_b = self._roster(team_a), self._roster(team_b)
         db = self.bot.db
         with db:
             db.execute("INSERT INTO predict_results (guild_id, number, result) VALUES (?,?,?) "
                        "ON CONFLICT(guild_id, number) DO UPDATE SET result=excluded.result, updated_at=CURRENT_TIMESTAMP",
-                       (ctx.guild.id, number, json.dumps(result)))
-            db.execute("UPDATE predict_matches SET closed=1 WHERE guild_id=? AND number=?", (ctx.guild.id, number))
-            db.execute("DELETE FROM predict_scores WHERE guild_id=? AND number=?", (ctx.guild.id, number))
+                       (guild_id, number, json.dumps(result)))
+            db.execute("UPDATE predict_matches SET closed=1 WHERE guild_id=? AND number=?", (guild_id, number))
+            db.execute("DELETE FROM predict_scores WHERE guild_id=? AND number=?", (guild_id, number))
             board = []
             ra, rb = set(roster_a), set(roster_b)
             for saved in db.execute("SELECT user_id,picks FROM predict_picks WHERE guild_id=? AND number=?",
-                                    (ctx.guild.id, number)).fetchall():
+                                    (guild_id, number)).fetchall():
                 try:
                     picks = json.loads(saved["picks"] or "{}")
                 except (TypeError, ValueError):
                     picks = {}
                 points, details = grade_picks(picks, result, ra, rb)
                 db.execute("INSERT INTO predict_scores (guild_id,number,user_id,points,details) VALUES (?,?,?,?,?)",
-                           (ctx.guild.id, number, int(saved["user_id"]), points, json.dumps(details)))
+                           (guild_id, number, int(saved["user_id"]), points, json.dumps(details)))
                 board.append((int(saved["user_id"]), points))
             board.sort(key=lambda item: (-item[1], item[0]))
-            configured = db.execute("SELECT channel_id FROM predict_settings WHERE guild_id=?", (ctx.guild.id,)).fetchone()
-            fallback = ctx.channel.parent if isinstance(ctx.channel, discord.Thread) else ctx.channel
-            channel_id = int(configured[0]) if configured and configured[0] else fallback.id
-            job = self._delivery.enqueue_revision(row["id"], {"match_id": int(row["id"]), "guild_id": ctx.guild.id,
+            configured = db.execute("SELECT channel_id FROM predict_settings WHERE guild_id=?", (guild_id,)).fetchone()
+            channel_id = int(configured[0]) if configured and configured[0] else int(fallback_channel_id)
+            job = self._delivery.enqueue_revision(row["id"], {"match_id": int(row["id"]), "guild_id": guild_id,
                                                   "result": result, "board": board}, channel_id)
+        return job, board
+
+    async def _apply_result(self, ctx, row, team_a, team_b, number, result):
+        """Save the official result, score everybody's picks and post the result card."""
+        fallback = ctx.channel.parent if isinstance(ctx.channel, discord.Thread) else ctx.channel
+        job, board = self.store_result(ctx.guild.id, row, team_a, team_b, number, result, fallback.id)
         winner_name = "no winner (tie / no result)" if result.get("winner") is None else f"**{(team_a, team_b)[int(result['winner'])]['name']}**"
         state = self._delivery.get(job)["state"]
         await ctx.reply(f"✅ Result saved for match **#{number}**. Winner: {winner_name}. Predictions are closed and "

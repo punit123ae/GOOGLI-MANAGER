@@ -39,6 +39,8 @@ async def main():
             assert all(bot.get_command(name) is not None for name in ('as', 'stats', 'lb', 'scanbatcatches', 'syncteamroles', 'setteamrole')), 'Retained command missing'
             assert bot.get_cog('BallTrack') is not None, 'Ball tracking cog missing'
             assert bot.get_cog('Predictions') is not None, 'Predictions cog missing'
+            assert bot.get_cog('Automation') is not None, 'Automation cog missing'
+            assert all(bot.get_command(n) is not None for n in ('automation', 'automation sync', 'automation result', 'automation log', 'automation retry')), 'Automation commands missing'
             print(f'Loaded {len(bot.extensions)} extensions and {len(list(bot.walk_commands()))} commands')
     finally:
         bot.db.close()
