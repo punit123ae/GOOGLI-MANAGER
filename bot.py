@@ -142,6 +142,9 @@ class GoogIManagerBot(commands.Bot):
         ):
             await self.load_extension(extension)
 
+        if os.getenv("GOOGLI_TEST_DASHBOARD_TOKEN"):
+            await self.load_extension("cogs.test_dashboard")
+
         guild = discord.Object(id=GUILD_ID)
         self.tree.copy_global_to(guild=guild)
         await self._sync_slash_commands(guild)
