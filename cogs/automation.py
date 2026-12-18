@@ -837,15 +837,16 @@ class Automation(commands.Cog):
     def dashboard_embed(self, guild):
         modes = self.core.modes(guild.id)
         embed = discord.Embed(title="⚙️ Tournament automation", color=discord.Color.blurple(),
-                              description="Pick a feature, then choose **Disabled** (manual commands), "
-                                          "**Approval** (bot prepares, staff approve) or **Automatic**.")
+                              description="One dashboard for tournament automation. Choose a feature and set its mode. "
+                                          "Use **Matches** to handle results, status, approvals, retries and logs; "
+                                          "use **Settings** for channels, competition and catch scanning.")
         for feature, label in tc.FEATURES.items():
             embed.add_field(name=label, value=f"{MODE_ICON[modes[feature]]} {modes[feature].title()}", inline=True)
         counts = self.core.counts(guild.id)
         embed.set_footer(text="Queue: " + (", ".join(f"{n} {s}" for s, n in sorted(counts.items())) or "empty"))
         return embed
 
-    @commands.group(name="automation", invoke_without_command=True)
+    @commands.group(name="automation", aliases=["auto"], invoke_without_command=True)
     @commands.guild_only()
     async def automation(self, ctx):
         """Open the automation dashboard."""
@@ -854,7 +855,7 @@ class Automation(commands.Cog):
         view = DashboardView(self, ctx.author.id, ctx.guild.id)
         view.message = await ctx.reply(embed=self.dashboard_embed(ctx.guild), view=view, mention_author=False)
 
-    @automation.command(name="sync")
+    @automation.command(name="sync", hidden=True)
     async def automation_sync(self, ctx):
         """Register the generated schedule and reserved matches."""
         if not await self._guard(ctx):
@@ -864,7 +865,7 @@ class Automation(commands.Cog):
         await ctx.reply(f"✅ {len(result['created'])} new, {result['updated']} updated, {result['unchanged']} unchanged "
                         f"matches; {got} existing result(s) linked.", mention_author=False)
 
-    @automation.command(name="matches")
+    @automation.command(name="matches", hidden=True)
     async def automation_matches(self, ctx, status: str = ""):
         """List registered matches (optionally by status)."""
         if not await self._guard(ctx):
@@ -884,7 +885,7 @@ class Automation(commands.Cog):
             return None, f"No registered match #{number}."
         return None, "That number exists in several stages: add the stage, e.g. `+automation log 24 Stage 1`."
 
-    @automation.command(name="log")
+    @automation.command(name="log", hidden=True)
     async def automation_log(self, ctx, number: int, *, stage: str = ""):
         """Show what the automation did for one match."""
         if not await self._guard(ctx):
@@ -906,22 +907,22 @@ class Automation(commands.Cog):
         self.wake.set()
         await ctx.reply(f"{verb} {n} step(s) for match #{number}.", mention_author=False)
 
-    @automation.command(name="retry")
+    @automation.command(name="retry", hidden=True)
     async def automation_retry(self, ctx, number: int, *, stage: str = ""):
         """Retry failed or waiting steps (finished steps are never repeated)."""
         await self._bulk(ctx, number, stage, ("failed", "waiting"), self.core.retry, "Retrying")
 
-    @automation.command(name="approve")
+    @automation.command(name="approve", hidden=True)
     async def automation_approve(self, ctx, number: int, *, stage: str = ""):
         """Approve the steps that are waiting for staff."""
         await self._bulk(ctx, number, stage, ("awaiting_approval",), self.core.approve, "Approved")
 
-    @automation.command(name="skip")
+    @automation.command(name="skip", hidden=True)
     async def automation_skip(self, ctx, number: int, *, stage: str = ""):
         """Skip the steps that are failed, waiting or awaiting approval."""
         await self._bulk(ctx, number, stage, ("failed", "waiting", "awaiting_approval"), self.core.reject, "Skipped")
 
-    @automation.command(name="result")
+    @automation.command(name="result", hidden=True)
     async def automation_result(self, ctx, number: int, *, winner: str):
         """Staff-verified result: +automation result <match no> <winning team>. Runs the whole pipeline."""
         if not await self._guard(ctx):
@@ -938,7 +939,7 @@ class Automation(commands.Cog):
                          "corrected": "✅ Correction recorded; dependent steps will re-run once.",
                          "unchanged": "That result is already recorded; nothing to do."}[kind], mention_author=False)
 
-    @automation.command(name="status")
+    @automation.command(name="status", hidden=True)
     async def automation_status(self, ctx, number: int, new_status: str):
         """Set a match to upcoming / reserved / live / postponed / cancelled."""
         if not await self._guard(ctx):
@@ -959,7 +960,7 @@ class Automation(commands.Cog):
             self.wake.set()
         await ctx.reply("✅ Updated." if changed else "It already had that status.", mention_author=False)
 
-    @automation.command(name="competition")
+    @automation.command(name="competition", hidden=True)
     async def automation_competition(self, ctx, *, name: str = ""):
         """Competition new matches and imports belong to (from the competition list)."""
         if not await self._guard(ctx):
@@ -975,7 +976,7 @@ class Automation(commands.Cog):
         await ctx.reply(f"✅ Automation now files statistics under **{comps.label(self.bot.db, ctx.guild.id, key)}**. "
                         "Matches already registered keep their own competition.", mention_author=False)
 
-    @automation.command(name="catchhours")
+    @automation.command(name="catchhours", hidden=True)
     async def automation_catchhours(self, ctx, hours: int):
         """Hours of channel history scanned for catches during automatic imports (0 = off)."""
         if not await self._guard(ctx):
@@ -986,7 +987,7 @@ class Automation(commands.Cog):
         await ctx.reply(f"✅ Catch scan window: {hours}h." if hours else "✅ Catch scanning turned off for automatic imports.",
                         mention_author=False)
 
-    @automation.command(name="channel")
+    @automation.command(name="channel", hidden=True)
     async def automation_channel(self, ctx, kind: str, channel: discord.TextChannel = None):
         """Set a channel: log, report, announce or predict (omit the channel to clear)."""
         if not await self._guard(ctx):
@@ -1024,6 +1025,15 @@ class DashboardView(discord.ui.View):
             button.callback = self._all(mode)
             self.add_item(button)
 
+        for label, action, style in (
+            ("Matches", self._open_matches, discord.ButtonStyle.primary),
+            ("Settings", self._open_settings, discord.ButtonStyle.secondary),
+            ("Sync", self._sync, discord.ButtonStyle.secondary),
+        ):
+            button = discord.ui.Button(label=label, style=style, row=3)
+            button.callback = action
+            self.add_item(button)
+
     async def interaction_check(self, interaction):
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message("Only the person who opened this can change it.", ephemeral=True)
@@ -1048,6 +1058,35 @@ class DashboardView(discord.ui.View):
             await interaction.response.edit_message(embed=self._embed(), view=self)
         return callback
 
+    async def _open_matches(self, interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            await self.cog.sync_fixtures(self.guild_id)
+            await self.cog.reconcile_results(self.guild_id)
+            view = MatchManagerView(self.cog, self.owner_id, self.guild_id)
+            await interaction.followup.send(embed=view.embed(), view=view, ephemeral=True,
+                                            allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            log.exception("automation dashboard could not load matches")
+            await interaction.followup.send("Could not load matches. Check the bot logs.", ephemeral=True)
+
+    async def _open_settings(self, interaction):
+        view = AutomationSettingsView(self.cog, self.owner_id, self.guild_id)
+        await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+
+    async def _sync(self, interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            result = await self.cog.sync_fixtures(self.guild_id)
+            linked = await self.cog.reconcile_results(self.guild_id)
+            await interaction.followup.send(
+                f"Schedule synced: {len(result['created'])} new, {result['updated']} updated, "
+                f"{result['unchanged']} unchanged; {linked} results linked.", ephemeral=True)
+        except Exception:
+            log.exception("automation dashboard sync failed")
+            await interaction.followup.send("Sync failed. Check the bot logs.", ephemeral=True)
+
     def _all(self, mode):
         async def callback(interaction):
             for feature in tc.FEATURES:
@@ -1064,6 +1103,364 @@ class DashboardView(discord.ui.View):
                 await self.message.edit(view=self)
             except discord.HTTPException:
                 pass
+
+
+class DashboardSubView(discord.ui.View):
+    """Only the staff member who opened the ephemeral panel may operate it."""
+
+    def __init__(self, cog, owner_id, guild_id):
+        super().__init__(timeout=300)
+        self.cog = cog
+        self.owner_id = owner_id
+        self.guild_id = guild_id
+
+    async def interaction_check(self, interaction):
+        if interaction.guild is None or interaction.guild.id != self.guild_id or interaction.user.id != self.owner_id:
+            await interaction.response.send_message("This panel belongs to another staff member.", ephemeral=True)
+            return False
+        return True
+
+
+class ConfirmWinnerView(DashboardSubView):
+    """Avoid a stray tap creating or correcting an official result."""
+
+    def __init__(self, cog, owner_id, guild_id, match_uid, winner_key, expected_revision):
+        super().__init__(cog, owner_id, guild_id)
+        self.match_uid = match_uid
+        self.winner_key = winner_key
+        self.expected_revision = expected_revision
+        confirm = discord.ui.Button(label="Confirm result", style=discord.ButtonStyle.success)
+        confirm.callback = self.confirm
+        self.add_item(confirm)
+        cancel = discord.ui.Button(label="Cancel", style=discord.ButtonStyle.secondary)
+        cancel.callback = self.cancel
+        self.add_item(cancel)
+
+    async def confirm(self, interaction):
+        match = self.cog.core.match(self.match_uid)
+        if not match or match["guild_id"] != self.guild_id:
+            return await interaction.response.edit_message(content="Match no longer available.", view=None)
+        if self.winner_key not in (match["team_a_key"], match["team_b_key"]):
+            return await interaction.response.edit_message(content="That team no longer belongs to this fixture.", view=None)
+        if match["status"] == "cancelled":
+            return await interaction.response.edit_message(content="This match is cancelled. Reopen it first.", view=None)
+        if match["result_revision"] != self.expected_revision:
+            return await interaction.response.edit_message(
+                content="This match result changed after you opened the confirmation. "
+                        "Reopen Matches and review the current result.", view=None)
+        try:
+            kind = await self.cog.verify_result(match, self.winner_key, published=False)
+        except Exception:
+            log.exception("dashboard result verification failed")
+            return await interaction.response.edit_message(content="Could not verify the result. Check bot logs.", view=None)
+        msg = {"new": "Result verified; automation queued.",
+               "corrected": "Result corrected; dependent steps queued.",
+               "unchanged": "This result is already recorded."}[kind]
+        await interaction.response.edit_message(content=msg, view=None)
+
+    async def cancel(self, interaction):
+        await interaction.response.edit_message(content="Result not changed.", view=None)
+
+
+class MatchManagerView(DashboardSubView):
+    """Choose a fixture by its stable ID, even when match numbers repeat between stages."""
+
+    PAGE_SIZE = 25
+
+    def __init__(self, cog, owner_id, guild_id):
+        super().__init__(cog, owner_id, guild_id)
+        self.page = 0
+        self.selected_uid = None
+        self._load()
+
+        self.match_select = discord.ui.Select(placeholder="Select a match", row=0,
+                                              options=[discord.SelectOption(label="Loading", value="none")])
+        self.match_select.callback = self._pick
+        self.add_item(self.match_select)
+
+        self.status_select = discord.ui.Select(placeholder="Change match status", row=1,
+                                               options=[discord.SelectOption(label="Upcoming", value="upcoming")])
+        self.status_select.callback = self._status
+        self.add_item(self.status_select)
+
+        self.winner_a = discord.ui.Button(label="Team A wins", style=discord.ButtonStyle.success, row=2)
+        self.winner_a.callback = self._winner(0)
+        self.add_item(self.winner_a)
+        self.winner_b = discord.ui.Button(label="Team B wins", style=discord.ButtonStyle.success, row=2)
+        self.winner_b.callback = self._winner(1)
+        self.add_item(self.winner_b)
+        self.logs_button = discord.ui.Button(label="Log", style=discord.ButtonStyle.secondary, row=2)
+        self.logs_button.callback = self._log
+        self.add_item(self.logs_button)
+
+        for title, action, states, method in (
+            ("Approve", "Approved", ("awaiting_approval",), self.cog.core.approve),
+            ("Retry", "Retrying", ("failed", "waiting"), self.cog.core.retry),
+            ("Skip", "Skipped", ("failed", "waiting", "awaiting_approval"), self.cog.core.reject),
+        ):
+            button = discord.ui.Button(label=title, style=discord.ButtonStyle.secondary, row=3)
+            button.callback = self._bulk(action, states, method)
+            self.add_item(button)
+
+        prev_button = discord.ui.Button(label="Previous", style=discord.ButtonStyle.secondary, row=4)
+        prev_button.callback = self._navigate(-1)
+        self.add_item(prev_button)
+        self.prev_button = prev_button
+        next_button = discord.ui.Button(label="Next", style=discord.ButtonStyle.secondary, row=4)
+        next_button.callback = self._navigate(1)
+        self.add_item(next_button)
+        self.next_button = next_button
+        refresh_button = discord.ui.Button(label="Refresh", style=discord.ButtonStyle.secondary, row=4)
+        refresh_button.callback = self._refresh
+        self.add_item(refresh_button)
+        self._update()
+
+    def _load(self):
+        self.matches = list(self.cog.core._rows(
+            "SELECT * FROM tc_matches WHERE guild_id=? ORDER BY updated DESC, match_no DESC LIMIT 500",
+            (self.guild_id,)))
+
+    def _pages(self):
+        return max(1, (len(self.matches) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
+
+    def _current(self):
+        return self.cog.core.match(self.selected_uid) if self.selected_uid else None
+
+    def _update(self):
+        self.page = max(0, min(self.page, self._pages() - 1))
+        group = self.matches[self.page * self.PAGE_SIZE:(self.page + 1) * self.PAGE_SIZE]
+        uids = {m["match_uid"] for m in group}
+        if self.selected_uid not in uids:
+            self.selected_uid = group[0]["match_uid"] if group else None
+        self.match_select.options = [
+            discord.SelectOption(
+                label=(f"#{m['match_no'] if m['match_no'] is not None else '?'} "
+                       f"{m['team_a']} vs {m['team_b']}")[:100],
+                description=(f"{m['stage_name'] or 'No stage'} · {m['status']}")[:100],
+                value=m["match_uid"], default=m["match_uid"] == self.selected_uid)
+            for m in group] or [discord.SelectOption(label="No matches", value="none")]
+        self.match_select.disabled = not bool(group)
+        match = self._current()
+        self.status_select.options = [
+            discord.SelectOption(label=name.title(), value=name,
+                                 default=bool(match and match["status"] == name))
+            for name in ("upcoming", "reserved", "live", "postponed", "cancelled")]
+        self.status_select.disabled = match is None
+        self.winner_a.label = ((match["team_a"][:62] + " wins") if match else "Team A wins")
+        self.winner_b.label = ((match["team_b"][:62] + " wins") if match else "Team B wins")
+        self.winner_a.disabled = self.winner_b.disabled = match is None or match["status"] == "cancelled"
+        self.logs_button.disabled = match is None
+        self.prev_button.disabled = self.page == 0
+        self.next_button.disabled = self.page + 1 >= self._pages()
+
+    def embed(self):
+        match = self._current()
+        embed = discord.Embed(title="Match manager", color=discord.Color.blurple())
+        if not match:
+            embed.description = "No generated matches found. Generate a schedule, then use Sync."
+            return embed
+        winner = (match["team_a"] if match["winner_key"] == match["team_a_key"]
+                  else match["team_b"] if match["winner_key"] == match["team_b_key"] else "Not recorded")
+        embed.description = (f"**#{match['match_no']} · {match['team_a']} vs {match['team_b']}**\n"
+                             f"Stage: {match['stage_name'] or 'Unspecified'}\n"
+                             f"Status: **{match['status']}** · Winner: **{winner}**\n"
+                             f"Select a fixture, choose a winner or update its status. "
+                             f"Use Log for detailed step outcomes.")
+        jobs = self.cog.core.jobs_for(self.guild_id, match["match_uid"],
+                                      max(1, match["result_revision"]))
+        if jobs:
+            states = {}
+            for job in jobs:
+                states[job["state"]] = states.get(job["state"], 0) + 1
+            embed.add_field(name="Automation jobs",
+                            value=", ".join(f"{n} {state}" for state, n in sorted(states.items())),
+                            inline=False)
+        embed.set_footer(text=f"Page {self.page + 1} of {self._pages()}")
+        return embed
+
+    async def _pick(self, interaction):
+        selected = self.match_select.values[0]
+        if selected != "none":
+            self.selected_uid = selected
+        self._update()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    def _winner(self, side):
+        async def callback(interaction):
+            match = self._current()
+            if not match or match["status"] == "cancelled":
+                return await interaction.response.send_message("Choose an active match first.", ephemeral=True)
+            name = match["team_a"] if side == 0 else match["team_b"]
+            key = match["team_a_key"] if side == 0 else match["team_b_key"]
+            view = ConfirmWinnerView(self.cog, self.owner_id, self.guild_id, match["match_uid"], key,
+                                     match["result_revision"])
+            warning = ("This will correct the recorded result." if match["result_revision"]
+                       and match["winner_key"] != key else "This will register the official match result.")
+            await interaction.response.send_message(
+                f"Confirm **{name}** as winner of match #{match['match_no']}?\n{warning}",
+                view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        return callback
+
+    async def _status(self, interaction):
+        match = self._current()
+        if not match:
+            return await interaction.response.send_message("No match selected.", ephemeral=True)
+        target = self.status_select.values[0]
+        try:
+            changed = self.cog.core.set_status(match["match_uid"], target,
+                                               f"dashboard update by {interaction.user.id}")
+        except ValueError as exc:
+            self._update()
+            return await interaction.response.send_message(str(exc), ephemeral=True)
+        if changed:
+            updated = self.cog.core.match(match["match_uid"])
+            self.cog._announce(updated)
+            if target in ("live", "cancelled"):
+                self.cog.core.enqueue(self.guild_id, match["match_uid"], "predictions_close")
+            await self.cog.emit(self.guild_id, match["match_uid"], f"match_{target}", {})
+            self.cog._refresh_caches(self.guild_id)
+            self.cog.wake.set()
+        self._load()
+        self._update()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    async def _log(self, interaction):
+        match = self._current()
+        if not match:
+            return await interaction.response.send_message("No match selected.", ephemeral=True)
+        revision = max(1, match["result_revision"])
+        msg = self.cog.log_text(match, revision)
+        await interaction.response.send_message(msg, ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+
+    def _bulk(self, verb, states, operation):
+        async def callback(interaction):
+            match = self._current()
+            if not match:
+                return await interaction.response.send_message("No match selected.", ephemeral=True)
+            revision = max(1, match["result_revision"])
+            count = 0
+            for job in self.cog.core.jobs_for(self.guild_id, match["match_uid"], revision):
+                if job["state"] in states and job["revision"] in (0, revision):
+                    count += bool(operation(job["job_id"]))
+            self.cog.touched.add((self.guild_id, match["match_uid"], revision))
+            self.cog.wake.set()
+            self._update()
+            await interaction.response.edit_message(embed=self.embed(), view=self)
+            await interaction.followup.send(f"{verb} {count} step(s).", ephemeral=True)
+        return callback
+
+    def _navigate(self, direction):
+        async def callback(interaction):
+            self.page += direction
+            self.selected_uid = None
+            self._update()
+            await interaction.response.edit_message(embed=self.embed(), view=self)
+        return callback
+
+    async def _refresh(self, interaction):
+        self._load()
+        self._update()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+
+class AutomationSettingsView(DashboardSubView):
+    """Configurable options with menus instead of typed command arguments."""
+
+    CHANNELS = {"log": "log_channel", "report": "report_channel",
+                "announce": "announce_channel", "predict": "predict_channel"}
+
+    def __init__(self, cog, owner_id, guild_id):
+        super().__init__(cog, owner_id, guild_id)
+        self.channel_kind = "log"
+        selected = cog.core.config(guild_id, "competition") or comps.default(cog.bot.db, guild_id)
+        self.competition_select = comps.CompetitionMenu(cog.bot.db, guild_id, selected=selected,
+                                                         placeholder="Competition for new matches", row=0)
+        self.competition_select.callback = self._competition
+        self.add_item(self.competition_select)
+
+        self.purpose_select = discord.ui.Select(placeholder="Choose channel purpose", row=1,
+            options=[discord.SelectOption(label=key.title(), value=key, default=key == self.channel_kind)
+                     for key in self.CHANNELS])
+        self.purpose_select.callback = self._purpose
+        self.add_item(self.purpose_select)
+
+        self.channel_select = discord.ui.ChannelSelect(placeholder="Choose a text channel", row=2,
+                                                       channel_types=[discord.ChannelType.text])
+        self.channel_select.callback = self._channel
+        self.add_item(self.channel_select)
+
+        saved_hours = str(cog.core.config(guild_id, "catch_hours", "0") or "0")
+        hour_options = sorted(set(["0", "1", "2", "3", "6", "12", "24", saved_hours]), key=int)
+        self.hours_select = discord.ui.Select(placeholder="Catch scan history", row=3,
+            options=[discord.SelectOption(label=(value + " hours" if value != "1" else "1 hour")
+                                          if value != "0" else "Off",
+                                          value=value, default=value == saved_hours)
+                     for value in hour_options])
+        self.hours_select.callback = self._hours
+        self.add_item(self.hours_select)
+
+        clear = discord.ui.Button(label="Clear selected channel", style=discord.ButtonStyle.secondary, row=4)
+        clear.callback = self._clear
+        self.add_item(clear)
+
+    def embed(self):
+        guild = self.cog.bot.get_guild(self.guild_id)
+        current_comp = self.cog.core.config(self.guild_id, "competition") or comps.default(
+            self.cog.bot.db, self.guild_id)
+        channel_id = self.cog.core.config(self.guild_id, self.CHANNELS[self.channel_kind])
+        channel = guild.get_channel(int(channel_id)) if guild and channel_id else None
+        mention = channel.mention if channel else "Results channel (fallback)"
+        hours = self.cog.core.config(self.guild_id, "catch_hours", "0")
+        return discord.Embed(
+            title="Automation settings", color=discord.Color.blurple(),
+            description=(f"**Competition:** {comps.label(self.cog.bot.db, self.guild_id, current_comp)}\n"
+                         f"**{self.channel_kind.title()} channel:** {mention}\n"
+                         f"**Catch scan:** {hours} hours\n\n"
+                         "Choose a competition, channel purpose and destination. "
+                         "Already registered matches keep their competition."))
+
+    async def _competition(self, interaction):
+        if await self.competition_select.navigate(interaction):
+            return
+        selected = self.competition_select.values[0]
+        if selected not in comps.catalog(self.cog.bot.db, self.guild_id):
+            return await interaction.response.send_message("Competition is unavailable.", ephemeral=True)
+        self.cog.core.set_config(self.guild_id, "competition", selected)
+        self.competition_select.selected = selected
+        self.competition_select.options = comps.options(
+            self.cog.bot.db, self.guild_id, selected, self.competition_select.competition_page)
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    async def _purpose(self, interaction):
+        self.channel_kind = self.purpose_select.values[0]
+        for option in self.purpose_select.options:
+            option.default = option.value == self.channel_kind
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    async def _channel(self, interaction):
+        # ChannelSelect may supply a partial AppCommandChannel without .guild.
+        # Resolve it against this guild's cached text channels before saving.
+        selected = self.channel_select.values[0]
+        guild = self.cog.bot.get_guild(self.guild_id)
+        channel = guild.get_channel(int(selected.id)) if guild else None
+        if not isinstance(channel, discord.TextChannel):
+            return await interaction.response.send_message("Choose a server text channel.", ephemeral=True)
+        self.cog.core.set_config(self.guild_id, self.CHANNELS[self.channel_kind], channel.id)
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    async def _hours(self, interaction):
+        hours = int(self.hours_select.values[0])
+        if not 0 <= hours <= 24:
+            return await interaction.response.send_message("Choose 0–24 hours.", ephemeral=True)
+        self.cog.core.set_config(self.guild_id, "catch_hours", hours)
+        for option in self.hours_select.options:
+            option.default = option.value == str(hours)
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    async def _clear(self, interaction):
+        self.cog.core.set_config(self.guild_id, self.CHANNELS[self.channel_kind], None)
+        await interaction.response.edit_message(embed=self.embed(), view=self)
 
 
 async def setup(bot):

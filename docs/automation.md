@@ -1,48 +1,80 @@
-# Tournament automation
+# Tournament automation — simple dashboard
 
-Everything is **off until staff opt in**, per server. Existing commands (`+result`, `+addresult`, `+as`, `+setresult`,
-`+syncfielding` ...) work exactly as before; the automation listens to them and to game messages.
+Use **one command**: `+automation` (or the short alias `+auto`). The bot also
+accepts each server's configured prefix.
 
-## Switching it on
-`+automation` opens a dashboard (dropdown + buttons). Each feature is **Disabled**, **Approval** (the bot prepares the
-step, staff press Approve) or **Automatic** (runs when its checks pass):
-results · statistics import · fielding sync · points table · leaderboards · predictions · qualification · match reports · announcements.
+## Quick start
 
-Other commands (staff = Manage Server, bot owner, or a role whitelisted for `automation`):
-`+automation sync` · `matches [status]` · `log <no> [stage]` · `retry|approve|skip <no> [stage]` ·
-`result <no> <winning team>` · `status <no> upcoming|reserved|live|postponed|cancelled` ·
-`competition <name>` · `catchhours <0-24>` · `channel log|report|announce|predict #channel`.
+1. Run `+automation` in your server (staff permission required).
+2. Pick a feature in the dropdown and choose **Disabled**, **Approval**, or **Automatic**.
+3. Press **Matches** to select a scheduled match from a dropdown, then:
+   - Pick **Team A wins** or **Team B wins** and confirm the winner.
+   - Change its status (upcoming, reserved, live, postponed, cancelled).
+   - View the **Log**, or press **Approve**, **Retry**, or **Skip** for its queued steps.
+   - Use Previous/Next if there are more than 25 matches.
+4. Press **Settings** to select the competition, report/log/announcement/prediction channels,
+   and the catch-scan window (0–24 hours).
+5. Press **Sync** whenever you have changed the generated schedule or need to link
+   already published results. Opening Matches also syncs the schedule first.
+
+The main dashboard stays available for five minutes. Matches and Settings open
+private controls that only the staff member who opened them can operate.
+Picking a winning team requires a separate confirmation so accidental clicks do
+not record or correct an official result.
+
+## Automation features
+
+Each feature can be set independently, per server:
+
+| Feature | What it does |
+| --- | --- |
+| Results | Publish verified match results |
+| Statistics import | Import runs, wickets and fantasy statistics |
+| Fielding | Sync catches without duplicating live-tracked data |
+| Points table | Record results for the active stage |
+| Leaderboards | Refresh rankings derived from saved stats |
+| Predictions | Open/close entries and score predictions |
+| Qualification | Recalculate qualification information |
+| Match reports | Post a summary with available top performers |
+| Announcements | Announce live, postponed, cancelled and resumed matches |
+
+**Disabled** skips the feature. **Approval** queues a step for staff.
+**Automatic** runs it when its safety checks pass. Changing a setting does not
+reopen work that was already skipped in the past; new events use the new setting.
 
 ## What happens
-1. **Schedule**: after `+generateschedule` (and at start-up / `+automation sync`) every fixture and reserved match is
-   registered with a stable internal id. Numbers come from the same blocks `+schedule` uses. Re-running never duplicates.
-   Statuses: upcoming, reserved, live, completed, postponed, cancelled.
-2. **Result verified** (staff command already used, `+automation result`, or a detected scorecard): one pipeline starts:
-   result post → points table → statistics import → fielding → leaderboards → prediction scoring → qualification → match report.
-3. **Predictions**: an entry is created for each scheduled match whose teams are registered, closed when the match goes
-   live or completes, and scored (winner plus top performers from the imported stats) when the result is verified.
-4. **Corrections** (`+editresult`, `+syncresult`, ...): the registry notices the new winner, bumps the result version and
-   re-runs the dependent steps once. The points table is corrected, not double counted; the original result post is kept.
-5. **Log**: one message per match in the log channel shows each step (✓ done, – skipped, ✗ failed with the reason,
-   ⏳ waiting, ✋ needs approval) with Approve / Reject / Retry buttons. Retry only re-runs steps that did not succeed.
 
-## Safety rules
-* Jobs live in `automation.db` (included in `+backupdata`). A restart resumes interrupted jobs.
-* One job per (match, step, result version): duplicate events cannot repeat work.
-* Never guesses: unclear match identity, unknown competition or an unconfigured competition for stats → **staff confirmation**.
-* Competition: a match keeps the competition it was registered with, or the one staff chose in `+as`. Main Tournament,
-  The Last Gate and custom competitions never share statistics.
-* Statistics from a live-tracked stadium are not added to fielding a second time.
-* The points table is only written for the active points stage (`+pointsstage`); a mismatch fails with instructions.
-* Servers are independent: every table is keyed by server id.
+1. Generated fixtures and reserved matches are registered with stable IDs.
+   Repeating Sync does not create duplicates.
+2. Results can be verified by a staff member or detected from a scorecard
+   (when OCR is configured). Unknown or ambiguous matches are not guessed.
+3. The pipeline handles result publishing, points, stats, fielding, leaderboards,
+   prediction scoring, qualification and reports, respecting dependencies.
+4. Corrections create new job revisions. They do not publish a second result post.
+5. Progress and failed steps appear in the per-match Log.
 
-## Limits (be aware)
-* Scorecard detection uses the existing OCR.space key; it needs `OCR_SPACE_API_KEY` and is only as reliable as that OCR.
-* Automatic statistics import needs the raw-stats message to be posted by the Hand Cricket bot or by staff in the
-  stadium channel (or imported with `+as`, which links it automatically). Catch points are only included when
-  `+automation catchhours` is above 0.
-* Reserved matches are separate fixtures with their own numbers, they are not linked to a regular fixture.
-* The slash-command scheduler (`/match_schedule`) is a separate system and is not connected.
-* Qualification, leaderboards, H2H and previews are computed live from the data, so they update by themselves once
-  results and statistics exist; the steps recalculate and report rather than store anything new.
-* Corrections do not post a second result message.
+## Important limits
+
+- Scorecard detection requires `OCR_SPACE_API_KEY` and is only as reliable
+  as the OCR; use Approval mode initially if scorecards are inconsistent.
+- Raw-stats auto-import requires the game bot or staff to post statistics in
+  the stadium channel (or a linked manual `+as` import).
+- The active points-table stage must match the match stage.
+- `/match_schedule` is a separate scheduler, not connected to these fixtures.
+- Matches and statistics are isolated by server and competition.
+- The queue lives in `automation.db`, which is included in backups.
+  Interrupted jobs resume when the bot restarts.
+
+## Advanced fallback commands
+
+Existing commands are still supported so old workflows and scripts do not break.
+You normally do **not** need to type them:
+
+`+automation sync`, `matches`, `log`, `result`, `status`,
+`approve`, `retry`, `skip`, `competition`, `catchhours`,
+and `channel`.
+
+All of the above are nested under `+automation` and hidden from regular
+help listings; the one-dashboard approach is recommended. Other established
+commands such as `+result`, `+as`, `+setresult`, and `+syncfielding`
+are unaffected.
