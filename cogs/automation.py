@@ -1124,10 +1124,11 @@ class DashboardSubView(discord.ui.View):
 class ConfirmWinnerView(DashboardSubView):
     """Avoid a stray tap creating or correcting an official result."""
 
-    def __init__(self, cog, owner_id, guild_id, match_uid, winner_key):
+    def __init__(self, cog, owner_id, guild_id, match_uid, winner_key, expected_revision):
         super().__init__(cog, owner_id, guild_id)
         self.match_uid = match_uid
         self.winner_key = winner_key
+        self.expected_revision = expected_revision
         confirm = discord.ui.Button(label="Confirm result", style=discord.ButtonStyle.success)
         confirm.callback = self.confirm
         self.add_item(confirm)
@@ -1143,6 +1144,10 @@ class ConfirmWinnerView(DashboardSubView):
             return await interaction.response.edit_message(content="That team no longer belongs to this fixture.", view=None)
         if match["status"] == "cancelled":
             return await interaction.response.edit_message(content="This match is cancelled. Reopen it first.", view=None)
+        if match["result_revision"] != self.expected_revision:
+            return await interaction.response.edit_message(
+                content="This match result changed after you opened the confirmation. "
+                        "Reopen Matches and review the current result.", view=None)
         try:
             kind = await self.cog.verify_result(match, self.winner_key, published=False)
         except Exception:
@@ -1200,9 +1205,11 @@ class MatchManagerView(DashboardSubView):
         prev_button = discord.ui.Button(label="Previous", style=discord.ButtonStyle.secondary, row=4)
         prev_button.callback = self._navigate(-1)
         self.add_item(prev_button)
+        self.prev_button = prev_button
         next_button = discord.ui.Button(label="Next", style=discord.ButtonStyle.secondary, row=4)
         next_button.callback = self._navigate(1)
         self.add_item(next_button)
+        self.next_button = next_button
         refresh_button = discord.ui.Button(label="Refresh", style=discord.ButtonStyle.secondary, row=4)
         refresh_button.callback = self._refresh
         self.add_item(refresh_button)
@@ -1243,8 +1250,8 @@ class MatchManagerView(DashboardSubView):
         self.winner_b.label = ((match["team_b"][:62] + " wins") if match else "Team B wins")
         self.winner_a.disabled = self.winner_b.disabled = match is None or match["status"] == "cancelled"
         self.logs_button.disabled = match is None
-        self.children[-3].disabled = self.page == 0
-        self.children[-2].disabled = self.page + 1 >= self._pages()
+        self.prev_button.disabled = self.page == 0
+        self.next_button.disabled = self.page + 1 >= self._pages()
 
     def embed(self):
         match = self._current()
@@ -1285,7 +1292,8 @@ class MatchManagerView(DashboardSubView):
                 return await interaction.response.send_message("Choose an active match first.", ephemeral=True)
             name = match["team_a"] if side == 0 else match["team_b"]
             key = match["team_a_key"] if side == 0 else match["team_b_key"]
-            view = ConfirmWinnerView(self.cog, self.owner_id, self.guild_id, match["match_uid"], key)
+            view = ConfirmWinnerView(self.cog, self.owner_id, self.guild_id, match["match_uid"], key,
+                                     match["result_revision"])
             warning = ("This will correct the recorded result." if match["result_revision"]
                        and match["winner_key"] != key else "This will register the official match result.")
             await interaction.response.send_message(
@@ -1431,8 +1439,12 @@ class AutomationSettingsView(DashboardSubView):
         await interaction.response.edit_message(embed=self.embed(), view=self)
 
     async def _channel(self, interaction):
-        channel = self.channel_select.values[0]
-        if channel.guild.id != self.guild_id or not isinstance(channel, discord.TextChannel):
+        # ChannelSelect may supply a partial AppCommandChannel without .guild.
+        # Resolve it against this guild's cached text channels before saving.
+        selected = self.channel_select.values[0]
+        guild = self.cog.bot.get_guild(self.guild_id)
+        channel = guild.get_channel(int(selected.id)) if guild else None
+        if not isinstance(channel, discord.TextChannel):
             return await interaction.response.send_message("Choose a server text channel.", ephemeral=True)
         self.cog.core.set_config(self.guild_id, self.CHANNELS[self.channel_kind], channel.id)
         await interaction.response.edit_message(embed=self.embed(), view=self)
