@@ -96,10 +96,9 @@ class ChatAgent(commands.Cog):
         if message.author.bot or message.guild is None or message.webhook_id:
             return
         content = message.content or ""
-        prefixes = self.bot.command_prefix
-        prefixes = (prefixes,) if isinstance(prefixes, str) else tuple(prefixes)
-        if content.lstrip().startswith(prefixes):
-            return                      # a normal command, not a conversation
+        ctx = await self.bot.get_context(message)
+        if ctx.valid:
+            return                      # a real command (with the prefix or an @mention), not a conversation
         why = await self.addressed(message)
         if why is None or not self.enabled(message.guild.id):
             return
@@ -164,8 +163,7 @@ class ChatAgent(commands.Cog):
     async def _run_command(self, message, command, argument):
         """Run one whitelisted read-only command as if the user had typed it. True when it was run."""
         original = message.content
-        prefix = self.bot.command_prefix
-        prefix = prefix if isinstance(prefix, str) else prefix[0]
+        prefix = self.bot.prefix_store.get(message.guild.id)
         message.content = f"{prefix}{command} {argument}".strip()
         try:
             ctx = await self.bot.get_context(message)

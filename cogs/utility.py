@@ -28,6 +28,7 @@ NEVER_GRANTABLE = {
     "whitelist", "unwhitelist", "whitelistlist",
     "addbotowner", "removebotowner", "botban", "botunban", "botbanlist",
     "backupdata", "backuplist", "restoredata", "adminlog", "auditteams", "resolveauditteams", "dm", "botservers",
+    "setdesign", "serverstats",
 }
 # Kept for the list shown by +whitelistlist: nothing is held back from "all" except NEVER_GRANTABLE.
 NOT_IN_ALL = set()

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import discord
 from discord.ext import commands
 
-from .utility import owner_or_whitelisted
+from .utility import BOT_OWNER_ID, owner_or_whitelisted
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 
@@ -3291,9 +3291,10 @@ class Stats(commands.Cog):
     # New administrator-only design selector.
     @commands.command(name="setdesign")
     async def set_design(self, ctx, design_number: str = None):
-        if not await self.command_allowed(ctx, "setdesign"):
+        # Bot owner only (the one main owner). Not grantable through the whitelist.
+        if ctx.author.id != BOT_OWNER_ID:
             await ctx.reply(
-                "You are not allowed to use this command.",
+                "Only the bot owner can use this command.",
                 mention_author=False,
             )
             return
@@ -3437,7 +3438,7 @@ class Stats(commands.Cog):
         if switch_interaction is None:
             loading_message = await ctx.send("⏳ Preparing player stats...")
 
-        design = self.get_selected_design(ctx.guild.id)
+        design = 6          # +stats always uses design 6, whatever design was saved with +setdesign
         avatar = guild_icon = None
 
         try:

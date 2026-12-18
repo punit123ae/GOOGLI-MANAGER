@@ -12,6 +12,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from .h2h import fetch_avatar, render_png
+from .utility import BOT_OWNER_ID
 from .help_image import render_category_png, render_home_png
 
 PER_PAGE = 7
@@ -71,8 +72,13 @@ CURATED = {
            "+rs  (reply to the raw stats message)", WHITELIST),
     "resetstats": ("Statistics", "Reset ALL imported batting/bowling stats for this server.",
                    "+resetstats", WHITELIST),
-    "setdesign": ("Statistics", "Choose which design the +stats card uses (1 to 6).",
-                  "+setdesign <1-6>", WHITELIST),
+    "setdesign": ("Statistics", "Save a stats design (1 to 6). +stats itself always draws design 6.",
+                  "+setdesign <1-6>", OWNER),
+    "setprefix": ("Server Settings", "Change this server's command prefix. The old prefix stops working; @mention always works.",
+                  "+setprefix <new prefix>", "Manage Server permission"),
+    "prefix": ("Server Settings", "Show this server's command prefix.", "+prefix", EVERYONE),
+    "serverstats": ("Bot Owner", "Owner only, works in DMs: pick any server and view its stats card, leaderboard, "
+                                 "points table or overview.", "+serverstats", OWNER),
     # ---------------------------------------------------------------- Leaderboards
     "lb": ("Leaderboards", "Paginated leaderboard with menus for Batting, Bowling, Fantasy Points and Fielding.",
            "+lb", EVERYONE),
@@ -443,7 +449,7 @@ class HelpView(discord.ui.View):
             except Exception:
                 pass
             shown = [c for c in self.categories if c != INTERFACE]
-            data = {"guild": guild, "avatar": avatar, "name": "Googli Manager", "prefix": "+",
+            data = {"guild": guild, "avatar": avatar, "name": "Googli Manager", "prefix": self.bot.prefix_store.get(getattr(self.ctx.guild, "id", None)),
                     "total": sum(len(v) for v in self.entries.values()),
                     "categories": [(c, len(self.entries.get(c, []))) for c in shown]}
             png = await render_png(render_home_png, data)
@@ -509,6 +515,8 @@ class HelpMenu(commands.Cog):
     @commands.command(name="help", aliases=["commands"])
     async def help_menu(self, ctx, *, command_name: str = None):
         """Show the picture command guide, a category (+help stocks), or details for one command."""
+        if ctx.author.id != BOT_OWNER_ID:
+            return                      # for now only the main owner may use +help; everyone else gets no reply
         entries = build_entries(self.bot, ctx.guild)
         categories = ordered_categories(entries)
         start = INTERFACE

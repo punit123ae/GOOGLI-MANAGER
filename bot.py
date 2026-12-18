@@ -12,6 +12,8 @@ from discord.ext import commands
 from dotenv import load_dotenv
 
 import cogs.ratelimit_guard  # noqa: F401  (paces HTTP requests; discord.py handles native rate limits)
+from cogs.prefix_store import DEFAULT_PREFIX, PrefixStore
+from cogs.utility import BOT_OWNER_ID as MAIN_OWNER_ID     # the one real owner: the only person the bot answers in DMs
 
 try:   # fewer glibc memory arenas: image threads otherwise each keep their own pile of freed memory
     import ctypes
@@ -57,7 +59,22 @@ def _command_signature(tree, guild):
     return hashlib.sha256(json.dumps(sorted(parts, key=str), default=str).encode()).hexdigest()
 
 
+
+
+async def server_prefix(bot, message):
+    """The server's own prefix, plus @mention which always works (so a wrong prefix never locks anyone out)."""
+    store = getattr(bot, "prefix_store", None)
+    prefix = store.get(message.guild.id) if store is not None and message.guild is not None else DEFAULT_PREFIX
+    return commands.when_mentioned_or(prefix)(bot, message)
+
+
 class GoogIManagerBot(commands.Bot):
+    async def process_commands(self, message):
+        # Direct messages are for the main owner only: anyone else gets no reaction at all.
+        if message.guild is None and message.author.id != MAIN_OWNER_ID:
+            return
+        await super().process_commands(message)
+
     async def _sync_slash_commands(self, guild):
         """Sync slash commands only when they changed, so restarts don't hit Discord's rate limits."""
         try:
@@ -139,6 +156,8 @@ class GoogIManagerBot(commands.Bot):
             "cogs.qualify",
             "cogs.website_sync",
             "cogs.automation",
+            "cogs.prefix",
+            "cogs.owner_dm",
         ):
             await self.load_extension(extension)
 
@@ -148,7 +167,7 @@ class GoogIManagerBot(commands.Bot):
 
 
 bot = GoogIManagerBot(
-    command_prefix=("+"),
+    command_prefix=server_prefix,
     intents=intents,
     help_command=None,
     max_messages=200,          # default 1000 cached messages is a lot on a 256 MB host
@@ -156,6 +175,7 @@ bot = GoogIManagerBot(
 
 bot.db = sqlite3.connect(DB_FILE)
 bot.db.row_factory = sqlite3.Row
+bot.prefix_store = PrefixStore(bot.db)
 bot.db.execute("PRAGMA foreign_keys = ON")
 bot.db.execute("PRAGMA synchronous = NORMAL")    # fewer disk syncs per commit (every command writes a log row)
 bot.db.execute("PRAGMA cache_size = -4000")      # 4 MB page cache instead of letting it grow

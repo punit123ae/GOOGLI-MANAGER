@@ -41,6 +41,9 @@ async def main():
             assert bot.get_cog('Predictions') is not None, 'Predictions cog missing'
             assert bot.get_cog('Automation') is not None, 'Automation cog missing'
             assert all(bot.get_command(n) is not None for n in ('automation', 'automation sync', 'automation result', 'automation log', 'automation retry')), 'Automation commands missing'
+            assert bot.get_cog('Prefix') is not None and bot.get_cog('OwnerDM') is not None, 'Prefix/OwnerDM cog missing'
+            assert all(bot.get_command(n) is not None for n in ('setprefix', 'prefix', 'serverstats')), 'Prefix/serverstats command missing'
+            assert bot.prefix_store.get(None) == '+', 'Default prefix changed'
             print(f'Loaded {len(bot.extensions)} extensions and {len(list(bot.walk_commands()))} commands')
     finally:
         bot.db.close()
