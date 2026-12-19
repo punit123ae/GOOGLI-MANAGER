@@ -1,5 +1,8 @@
 """Real discord.py view/renderer checks, with remote API calls mocked."""
 import importlib
+from datetime import datetime, timezone, timedelta
+import json
+import os
 import importlib.util
 from io import BytesIO
 from pathlib import Path
@@ -95,7 +98,7 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_modes_and_schedule_views(self):
         modes=admin.ModeView(self.admin,1,1)
-        self.assertEqual(len(modes.menu.options),9)
+        self.assertEqual(len(modes.menu.options),10)
         self.assertTrue(all(opt.description=="Stopped" for opt in modes.menu.options))
         channels=admin.ChannelView(self.admin,1,1)
         self.assertIn("All leaderboard images",channels.caption())
@@ -168,8 +171,84 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(lb.LeaderboardView,"make_payload",fake_payload),patch.object(self.pub,"upsert",AsyncMock()) as send:
             for metric in ("highest","wickets","fantasy"):
                 await self.pub.leaderboard(self.guild,self.sid,metric,"MAIN TOURNAMENT")
-        self.assertEqual(called,[("Batting","highest","Highest Runs"),("Bowling","wickets","Highest Wickets"),("Fantasy Points","fantasy","Most Fantasy Points")])
+        self.assertEqual(called,[("Batting","runs","Runs"),("Bowling","wickets","Wickets"),("Fantasy Points","fantasy","Total Fantasy Points")])
         self.assertEqual(send.await_count,3)
+        self.assertEqual([call.args[4].splitlines()[0] for call in send.await_args_list],
+                         ["**HIGHEST RUNS**","**HIGHEST WICKETS**","**MOST FANTASY POINTS**"])
+
+    async def test_runs_aggregate_ranking_not_best_innings(self):
+        from cogs import lb
+        self.admin.flow.put(1,"channel:leaderboards",55)
+        row={"match":1,"imported_at":1.0,"runs":60,"balls_faced":24,
+             "runs_conceded":20,"balls_bowled":12,"wickets":2,"not_out":False}
+        rows={1:[row,dict(row,match=2,runs=40)],2:[dict(row,runs=90)]}
+        self.cogs["LeaderboardCog"]=SimpleNamespace(bot=self.bot,_rows=lambda *args:rows,
+                            _fielding_rows=lambda *args:{},_batter_impact_rows=lambda *args:{})
+        async def inspect(view):
+            self.assertEqual(view._generic_ranking(rows),[(1,100),(2,90)])
+            return None,discord.File(BytesIO(b"fake"),filename="leaderboard.jpg")
+        with patch.object(lb.LeaderboardView,"make_payload",inspect),patch.object(self.pub,"upsert",AsyncMock()):
+            await self.pub.leaderboard(self.guild,self.sid,"highest","MAIN TOURNAMENT")
+
+    async def test_scorecard_approval_records_winner_and_updates_standings(self):
+        from cogs import tournament_winner as w
+        fixture=self.plan["stages"][0]["fixtures"][0]
+        self.admin.flow.release(1,self.sid,[(fixture["id"],55)])
+        self.admin.flow.set_mode(1,"winner","approval")
+        self.admin.flow.set_mode(1,"results","automatic")
+        self.admin.flow.set_mode(1,"points","automatic")
+        self.admin.flow.put(1,"channel:results",55)
+        source=SimpleNamespace(id=123,channel=self.channel,guild=self.guild,
+            created_at=datetime.now(timezone.utc),author=SimpleNamespace(id=w.TRUSTED_AUTHOR,bot=True),
+            webhook_id=None,content="Result Scorecard",embeds=[],
+            attachments=[SimpleNamespace(filename="result.png",content_type="image/png",
+                            url="https://cdn.discordapp.com/attachments/55/999/result.png")])
+        self.channel.fetch_message=AsyncMock(return_value=source)
+        session=AsyncMock()
+        self.cogs["AutoResults"]=SimpleNamespace(_new_session=lambda:session,
+            _download=AsyncMock(return_value=b"scorecard"),_ocr=AsyncMock(
+                return_value=f"{fixture['a']} vs {fixture['b']} {fixture['a']} won the game by 5 runs"))
+        with patch.object(publish,"team_locations",return_value=(self.team_roles,self.stadiums)),patch.dict(os.environ,{"OCR_SPACE_API_KEY":"test"}):
+            await self.admin.on_message(source)
+            await self.admin.on_message(source)
+            job=self.admin.flow.claim(1,self.sid)
+            self.assertEqual(job["feature"],"winner_scan")
+            self.admin.flow.finish(job,"done",await self.pub.run(self.guild,self.sid,self.plan,job))
+            proposals=self.admin.flow.rows(1,self.sid,("approval",))
+            self.assertEqual(len(proposals),1)
+            self.assertEqual(proposals[0]["feature"],"winner")
+            self.assertIsNone(p.find_match(self.store.current(1)[2],fixture["id"])[1]["winner"])
+            self.assertIsNone(self.admin.flow.claim(1,self.sid))
+            self.assertTrue(self.admin.flow.decide(1,self.sid,proposals[0]["id"],True))
+            job=self.admin.flow.claim(1,self.sid)
+            self.admin.flow.finish(job,"done",await self.pub.run(self.guild,self.sid,self.plan,job))
+            _,revision,plan=self.store.current(1)
+            stage,saved=p.find_match(plan,fixture["id"])
+            self.assertEqual(revision,1)
+            self.assertEqual(saved["winner"],fixture["a"])
+            self.assertEqual(saved["result_evidence"]["margin"],"won by 5 runs")
+            self.assertEqual(saved["flow_event"]["features"],["results","points"])
+            self.assertEqual(next(r for r in p.standings(stage,1) if r["team"]==fixture["a"])["wins"],1)
+            with patch.object(self.pub,"upsert",AsyncMock()) as send:
+                await self.pub.run(self.guild,self.sid,plan,{"feature":"results","payload":json.dumps({"fixture":fixture["id"],"winner":fixture["a"]})})
+                self.assertIn(f"[{fixture['a']}](https://discord.com/channels/1/55/123) won by 5 runs",send.call_args.args[4])
+            self.assertIn("no result overwritten",await self.pub.run(self.guild,self.sid,plan,job))
+            p.correct_result(plan,fixture["id"],"b")
+            self.assertNotIn("result_evidence",saved)
+
+    async def test_stale_scorecard_not_queued(self):
+        from cogs import tournament_winner as w
+        fixture=self.plan["stages"][0]["fixtures"][0]
+        self.admin.flow.release(1,self.sid,[(fixture["id"],55)])
+        self.admin.flow.set_mode(1,"winner","automatic")
+        message=SimpleNamespace(id=123,channel=self.channel,guild=self.guild,
+            created_at=datetime.now(timezone.utc)-timedelta(days=1),
+            author=SimpleNamespace(id=w.TRUSTED_AUTHOR,bot=True),webhook_id=None,
+            content="Result Scorecard",embeds=[],attachments=[SimpleNamespace(filename="result.png",content_type="image/png",
+            url="https://cdn.discordapp.com/attachments/55/999/result.png")])
+        with patch.object(publish,"team_locations",return_value=(self.team_roles,self.stadiums)):
+            await self.admin.observe_scorecard(message)
+        self.assertEqual(self.admin.flow.rows(1,self.sid),[])
 
     async def test_real_leaderboard_images(self):
         from cogs import lb
