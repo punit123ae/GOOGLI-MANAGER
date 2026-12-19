@@ -341,7 +341,7 @@ def group_label(group_name):
     return f"GROUP {name.upper()}"
 
 
-def make_table_image(group_name, rows, brand_name=None):
+def make_table_image(group_name, rows, brand_name=None, *, rank_offset=0):
     if not TEMPLATE.exists():
         raise FileNotFoundError(
             f"Points-table background is missing: {TEMPLATE.name}"
@@ -383,7 +383,11 @@ def make_table_image(group_name, rows, brand_name=None):
         played = wins + losses
         points = int(row["points"])
 
-        # Rank numbers are already printed on the template - don't redraw them.
+        # Page 1 keeps the original artwork. Later pages need absolute positions.
+        if rank_offset:
+            # Cover only the preprinted digits; leave the row borders intact.
+            draw.rectangle((129, y-16, 173, y+16), fill=image.getpixel((117, y)))
+            draw_centered(draw,151,y,rank_offset+index+1,stat_font,fill=CYAN)
 
         # Team name (white)
         team_font = fit_font(draw, name, max_width=350, start_size=team_start_size)
