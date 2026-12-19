@@ -155,7 +155,7 @@ class GoogIManagerBot(commands.Bot):
             "cogs.streaks",
             "cogs.qualify",
             "cogs.website_sync",
-            "cogs.automation",
+            "cogs.tournament_admin",
             "cogs.prefix",
             "cogs.owner_dm",
         ):
