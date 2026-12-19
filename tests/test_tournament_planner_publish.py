@@ -149,7 +149,7 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
              patch.object(self.pub,"upsert",AsyncMock()) as send:
             await self.pub.import_stats(self.guild,self.sid,self.plan["stages"][0],fixture,payload)
             await self.pub.import_stats(self.guild,self.sid,self.plan["stages"][0],fixture,payload)
-            self.assertIn("30 runs",send.call_args.args[4])
+            self.assertIn("30 runs",send.call_args.kwargs["embed"].description)
         cog.store_import.assert_called_once()
         self.assertEqual({r["feature"] for r in self.admin.flow.rows(1,self.sid)},{"highest","wickets","fantasy"})
 
@@ -231,3 +231,21 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
             await self.admin.on_message(message)
         jobs={r["feature"]:r["state"] for r in self.admin.flow.rows(1,self.sid)}
         self.assertEqual(jobs,{"stats":"approval","lock":"pending"})
+
+    async def test_open_match_never_supersedes_unrelated_negotiation(self):
+        import json
+        fixture=self.plan["stages"][0]["fixtures"][0]
+        self.admin.flow.release(1,self.sid,[(fixture["id"],55)])
+        self.db.row_factory=sqlite3.Row
+        self.db.execute("CREATE TABLE matchday_negotiations(id INTEGER,guild_id INTEGER,channel_id INTEGER,status TEXT,match_no TEXT,role_a_id INTEGER,role_b_id INTEGER,team_a_name TEXT,team_b_name TEXT,match_id TEXT,opened_at REAL)")
+        md=SimpleNamespace(db=self.db,_open_one=AsyncMock(return_value=(True,"Opened")))
+        self.cogs["MatchDay"]=md
+        payload={"feature":"open","payload":json.dumps({"fixture":fixture["id"]})}
+        with patch.object(publish,"team_locations",return_value=(self.team_roles,self.stadiums)):
+            self.db.execute("INSERT INTO matchday_negotiations VALUES(1,1,55,'open','99',12,13,'Unknown','Other',NULL,0)")
+            with self.assertRaises(p.PlanError):
+                await self.pub.run(self.guild,self.sid,self.plan,payload)
+            md._open_one.assert_not_awaited()
+            self.db.execute("DELETE FROM matchday_negotiations")
+            await self.pub.run(self.guild,self.sid,self.plan,payload)
+            md._open_one.assert_awaited_once()
