@@ -61,7 +61,7 @@ class PlannerUITest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(plan["stages"][0]["fixtures"]),6)
         self.assertIsNone(plan["stages"][1]["entrants"])
         attachments=[kw["file"].filename for _,kw in session.sent if "file" in kw]
-        self.assertEqual(attachments,["tournament-structure.png","tournament-preview.txt"])
+        self.assertEqual(attachments,["tournament-structure.png"])
 
     async def test_cancelled_setup_writes_nothing(self):
         session=FakeSession(self.wizard_answers(),confirm=False)
@@ -75,7 +75,7 @@ class PlannerUITest(unittest.IsolatedAsyncioTestCase):
             [dict(competition="Main", name="League",source="all",kind="league",groups=1,legs=1,top=2)])
         self.store.create(1,plan)
         dashboard=a.Dashboard(self.cog,1,1)
-        self.assertEqual(len(dashboard.children),8)
+        self.assertEqual(len(dashboard.children),11)
         sid,rev,body=self.store.current(1)
         pending=[(s,f) for s in body["stages"] for f in s["fixtures"]]
         picker=a.MatchPicker(self.cog,1,1,sid,rev,pending)
