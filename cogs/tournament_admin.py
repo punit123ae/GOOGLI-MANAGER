@@ -954,7 +954,7 @@ class MatchPicker(discord.ui.View):
         self.sid,self.revision,self.matches = sid,revision,matches
         self.correction = correction
         active=cog.store.current(guild)
-        self.numbers={f["id"]:flow.match_no(active[2],f["id"]) for _,f in matches} if active and active[0]==sid else {}
+        self.numbers=flow.match_numbers(active[2]) if active and active[0]==sid else {}
         self.page = 0
         self.pages = (len(matches)+24)//25
         self.menu = discord.ui.Select(placeholder="Choose a match",row=0)
@@ -999,7 +999,7 @@ class MatchPicker(discord.ui.View):
             await interaction.response.send_message("Match no longer available.",ephemeral=True)
             return
         view = WinnerPicker(self,fixture)
-        await interaction.response.edit_message(content=f"Who won **{fixture['id']}**?\nA: **{fixture['a']}**\nB: **{fixture['b']}**",view=view)
+        await interaction.response.edit_message(content=f"Who won **Match {self.numbers.get(fixture['id'],fixture['id'])}**?\nA: **{fixture['a']}**\nB: **{fixture['b']}**",view=view)
 
 
 class WinnerPicker(discord.ui.View):
@@ -1012,7 +1012,7 @@ class WinnerPicker(discord.ui.View):
 
     async def select(self,interaction,side):
         await interaction.response.edit_message(
-            content=f"Confirm **{self.fixture[side]}** won **{self.fixture['id']}**? This records an official result.",
+            content=f"Confirm **{self.fixture[side]}** won **Match {self.parent.numbers.get(self.fixture['id'],self.fixture['id'])}**? This records an official result.",
             view=ResultConfirm(self.parent,self.fixture,side))
 
     @discord.ui.button(label="Team A won",style=discord.ButtonStyle.primary)
@@ -1048,7 +1048,7 @@ class ResultConfirm(discord.ui.View):
             saved["flow_event"]={"revision":rev+1,"features":[key for key in ("results","points") if parent.cog.flow.mode(parent.guild,key)!="stopped"]}
             parent.cog.store.save(parent.guild,sid,rev,plan)
             parent.cog.wake.set()
-            text=f"Official result saved: **{self.fixture[self.side]}** won {self.fixture['id']}. Standings and eligible rounds updated."
+            text=f"Official result saved: **{self.fixture[self.side]}** won Match {parent.numbers.get(self.fixture['id'],self.fixture['id'])}. Standings and eligible rounds updated."
         except planner.PlanError as exc:
             text=str(exc)
         except sqlite3.Error:
