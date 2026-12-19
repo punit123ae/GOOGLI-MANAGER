@@ -122,3 +122,14 @@ class FlowTests(unittest.TestCase):
         p.refresh(x)
         numbers=[f.match_no(x,r["id"]) for st in x["stages"] for r in st["fixtures"]]
         self.assertEqual(numbers,list(range(1,8)))
+
+    def test_lock_delay_does_not_block_other_jobs(self):
+        import time
+        self.store.set_mode(1,"lock","automatic")
+        self.store.set_mode(1,"stats","automatic")
+        self.store.enqueue(1,10,"lock","a",{"due":time.time()+1000})
+        self.store.enqueue(1,10,"stats","a",{})
+        job=self.store.claim(1,10)
+        self.assertEqual(job["feature"],"stats")
+        self.store.finish(job,"done")
+        self.assertIsNone(self.store.claim(1,10))
