@@ -1,0 +1,231 @@
+"""Durable, opt-in tournament-only actions. No legacy automation worker is used."""
+from __future__ import annotations
+
+from contextlib import closing
+from datetime import date, datetime
+import json
+import sqlite3
+import time
+from zoneinfo import ZoneInfo
+from . import tournament_planner as planner
+
+FEATURES = {
+    "schedule": "Post schedule", "open": "Open matches",
+    "lock": "Lock stadium after raw stats", "stats": "Import raw stats",
+    "results": "Publish results", "points": "Publish points tables",
+    "highest": "Highest Runs", "wickets": "Highest Wickets", "fantasy": "Most Fantasy Points",
+}
+MODES = ("automatic", "approval", "stopped")
+CHANNELS = {
+    "schedule": "Schedule", "stats": "Raw stats report", "results": "Results",
+    "points": "Points tables", "leaderboards": "All leaderboard images", "highest": "Highest Runs", "wickets": "Highest Wickets",
+    "fantasy": "Most Fantasy Points", "approvals": "Automation log / approvals",
+}
+
+
+def group_name(group):
+    if group is None:
+        return "Knockout"
+    return chr(64+group) if group <= 26 else str(group)
+
+
+def match_no(plan, fixture_id):
+    stage, fixture = planner.find_match(plan, fixture_id)
+    return sum(planner.fixture_count(st) for st in plan["stages"] if st["id"] < stage["id"]) + int(fixture["id"].split("-M")[-1])
+
+
+def rounds(plan):
+    return [(s, r) for s in plan["stages"] for r in sorted({f["round"] for f in s["fixtures"]})]
+
+
+def current_rounds(plan, today=None):
+    """Only the next uncompleted round per competition stage is released."""
+    today = today or datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    for stage in plan["stages"]:
+        pending = [f for f in stage["fixtures"] if f["winner"] is None]
+        if not pending:
+            continue
+        rnd = min(f["round"] for f in pending)
+        due = next(f["date"] for f in pending if f["round"] == rnd)
+        if due is None or date.fromisoformat(due) <= today:
+            yield stage, rnd
+
+
+def table_pages(stage, max_rows):
+    """Rows for the exact existing +points image renderer, including form."""
+    if stage["kind"] != "league" or stage["entrants"] is None:
+        return []
+    output = []
+    for group in range(1, stage["groups"]+1):
+        rows = []
+        for row in planner.standings(stage, group):
+            history = ["W" if f["winner"]==row["team"] else "L"
+                       for f in sorted(stage["fixtures"],key=lambda f:(f["round"],f["id"]))
+                       if f["winner"] and row["team"] in (f["a"],f["b"])]
+            rows.append({"team_name":row["team"], "matches_won":row["wins"], "matches_lost":row["losses"],
+                         "points":row["points"],"history":history[-5:]})
+        for i in range(0,len(rows),max_rows):
+            label = group_name(group)
+            if len(rows)>max_rows:
+                label += f" ({i//max_rows+1}/{(len(rows)+max_rows-1)//max_rows})"
+            output.append((group,i//max_rows,label,rows[i:i+max_rows]))
+    return output
+
+
+def identify_fixture(plan, released, channel_id, user_ids, rosters):
+    """Fail closed on ambiguous repeats, unknown players, or only one team's roster.
+
+    released is the list of fixture IDs and actual published home stadiums,
+    excluding already linked raw-stat sources. Never infer a result from stats.
+    """
+    uids = {int(u) for u in user_ids}
+    if len(uids) < 2:
+        return None
+    candidates = []
+    for fid, cid in released:
+        if cid != channel_id:
+            continue
+        try:
+            stage, f = planner.find_match(plan,fid)
+        except planner.PlanError:
+            continue
+        a = set(rosters.get(f["a"].casefold(),()))
+        b = set(rosters.get(f["b"].casefold(),()))
+        if uids <= a|b and uids&a and uids&b and not (a&b):
+            candidates.append((stage,f))
+    return candidates[0] if len(candidates)==1 else None
+
+
+class FlowStore:
+    """Server and season-scoped jobs; unique keys avoid repeated deliveries."""
+    def __init__(self,path):
+        self.path=str(path)
+        with self.tx() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS planner_flow_config(
+                    guild INTEGER,key TEXT,value TEXT NOT NULL,PRIMARY KEY(guild,key));
+                CREATE TABLE IF NOT EXISTS planner_flow_jobs(
+                    id INTEGER PRIMARY KEY,guild INTEGER,season INTEGER,feature TEXT,work_key TEXT,
+                    payload TEXT,state TEXT,note TEXT DEFAULT '', UNIQUE(guild,season,feature,work_key));
+                CREATE TABLE IF NOT EXISTS planner_flow_posts(
+                    guild INTEGER,season INTEGER,post_key TEXT,channel INTEGER,message INTEGER,
+                    PRIMARY KEY(guild,season,post_key));
+                CREATE TABLE IF NOT EXISTS planner_flow_release(
+                    guild INTEGER,season INTEGER,fixture TEXT,channel INTEGER,
+                    PRIMARY KEY(guild,season,fixture));
+                CREATE TABLE IF NOT EXISTS planner_flow_raw(
+                    guild INTEGER,season INTEGER,fixture TEXT,source INTEGER UNIQUE,channel INTEGER,
+                    PRIMARY KEY(guild,season,fixture));
+            """)
+            # Interrupted remote sends must be reviewed, not replayed blindly.
+            db.execute("UPDATE planner_flow_jobs SET state='error',note='Interrupted; verify Discord before retrying' WHERE state='running'")
+
+    class Transaction:
+        def __init__(self,path):
+            self.path=path
+        def __enter__(self):
+            self.db=sqlite3.connect(self.path)
+            self.db.row_factory=sqlite3.Row
+            self.db.execute("BEGIN IMMEDIATE")
+            return self.db
+        def __exit__(self,typ,val,tb):
+            try:
+                self.db.rollback() if typ else self.db.commit()
+            finally:
+                self.db.close()
+    def tx(self):
+        return self.Transaction(self.path)
+    def get(self,guild,key,default=None):
+        with closing(sqlite3.connect(self.path)) as db:
+            row=db.execute("SELECT value FROM planner_flow_config WHERE guild=? AND key=?",(guild,key)).fetchone()
+        return json.loads(row[0]) if row else default
+    def put(self,guild,key,value):
+        with self.tx() as db:
+            db.execute("INSERT INTO planner_flow_config VALUES(?,?,?) ON CONFLICT(guild,key) DO UPDATE SET value=excluded.value",(guild,key,json.dumps(value)))
+    def mode(self,guild,feature):
+        return self.get(guild,"mode:"+feature,"stopped")
+    def set_mode(self,guild,feature,mode):
+        if feature not in FEATURES or mode not in MODES:
+            raise ValueError("Unknown automation setting.")
+        with self.tx() as db:
+            db.execute("INSERT INTO planner_flow_config VALUES(?,?,?) ON CONFLICT(guild,key) DO UPDATE SET value=excluded.value",(guild,"mode:"+feature,json.dumps(mode)))
+            if mode != "automatic":
+                # Switching away from auto stops all unstarted automatic work.
+                db.execute("UPDATE planner_flow_jobs SET state=?,note='' WHERE guild=? AND feature=? AND state='pending' AND json_extract(payload,'$.manual') IS NOT 1",
+                           ("approval" if mode=="approval" else "stopped",guild,feature))
+            if mode=="stopped":
+                db.execute("UPDATE planner_flow_jobs SET state='stopped' WHERE guild=? AND feature=? AND state='approval'",(guild,feature))
+            elif mode=="automatic":
+                db.execute("UPDATE planner_flow_jobs SET state='pending' WHERE guild=? AND feature=? AND state='approval'",(guild,feature))
+    def enqueue(self,guild,season,feature,key,payload,manual=False):
+        if feature not in FEATURES:
+            raise ValueError("Unknown feature.")
+        payload=dict(payload,manual=manual)
+        with self.tx() as db:
+            row=db.execute("SELECT value FROM planner_flow_config WHERE guild=? AND key=?",(guild,"mode:"+feature)).fetchone()
+            mode=json.loads(row[0]) if row else "stopped"
+            if not manual and mode=="stopped":
+                return None
+            state="pending" if manual or mode=="automatic" else "approval"
+            db.execute("INSERT OR IGNORE INTO planner_flow_jobs(guild,season,feature,work_key,payload,state) VALUES(?,?,?,?,?,?)",
+                       (guild,season,feature,key,json.dumps(payload),state))
+            existing=db.execute("SELECT * FROM planner_flow_jobs WHERE guild=? AND season=? AND feature=? AND work_key=?",(guild,season,feature,key)).fetchone()
+            if manual and existing["state"] in ("stopped","rejected","approval"):
+                db.execute("UPDATE planner_flow_jobs SET state='pending',payload=?,note='' WHERE id=?",(json.dumps(payload),existing["id"]))
+            return existing["id"]
+    def rows(self,guild,season,states=None,limit=100):
+        with self.tx() as db:
+            query="SELECT * FROM planner_flow_jobs WHERE guild=? AND season=?"
+            args=[guild,season]
+            if states:
+                query+=" AND state IN ("+",".join("?" for _ in states)+")"
+                args+=list(states)
+            return [dict(r) for r in db.execute(query+" ORDER BY id DESC LIMIT ?",(*args,limit))]
+    def done(self,guild,season,feature,key):
+        with self.tx() as db:
+            return bool(db.execute("SELECT 1 FROM planner_flow_jobs WHERE guild=? AND season=? AND feature=? AND work_key=? AND state='done'",(guild,season,feature,key)).fetchone())
+    def claim(self,guild,season):
+        with self.tx() as db:
+            row=db.execute("SELECT * FROM planner_flow_jobs WHERE guild=? AND season=? AND state='pending' AND (json_extract(payload,'$.due') IS NULL OR json_extract(payload,'$.due')<=?) ORDER BY id LIMIT 1",(guild,season,time.time())).fetchone()
+            if not row:
+                return None
+            db.execute("UPDATE planner_flow_jobs SET state='running' WHERE id=?",(row["id"],))
+            return dict(row)
+    def finish(self,job,state,note=""):
+        with self.tx() as db:
+            db.execute("UPDATE planner_flow_jobs SET state=?,note=? WHERE id=? AND state='running'",(state,str(note)[:400],job["id"]))
+    def decide(self,guild,season,job_id,approve):
+        with self.tx() as db:
+            return bool(db.execute("UPDATE planner_flow_jobs SET state=? WHERE id=? AND guild=? AND season=? AND state='approval'",
+                                   ("pending" if approve else "rejected",job_id,guild,season)).rowcount)
+    def retry(self,guild,season,job_id):
+        # Only explicit operator action may retry a failed operation.
+        with self.tx() as db:
+            return bool(db.execute("UPDATE planner_flow_jobs SET state='pending',note='' WHERE id=? AND guild=? AND season=? AND state='error'",
+                                   (job_id,guild,season)).rowcount)
+    def post(self,guild,season,key):
+        with self.tx() as db:
+            row=db.execute("SELECT channel,message FROM planner_flow_posts WHERE guild=? AND season=? AND post_key=?",(guild,season,key)).fetchone()
+            return tuple(row) if row else None
+    def save_post(self,guild,season,key,channel,message):
+        with self.tx() as db:
+            db.execute("INSERT INTO planner_flow_posts VALUES(?,?,?,?,?) ON CONFLICT(guild,season,post_key) DO UPDATE SET channel=excluded.channel,message=excluded.message",
+                       (guild,season,key,channel,message))
+    def release(self,guild,season,fixtures):
+        with self.tx() as db:
+            db.executemany("INSERT OR IGNORE INTO planner_flow_release VALUES(?,?,?,?)",
+                           [(guild,season,fid,cid) for fid,cid in fixtures])
+    def released(self,guild,season,channel=None,unlinked=False):
+        with self.tx() as db:
+            query="SELECT r.fixture,r.channel FROM planner_flow_release r WHERE r.guild=? AND r.season=?"
+            args=[guild,season]
+            if channel is not None:
+                query+=" AND r.channel=?"
+                args.append(channel)
+            if unlinked:
+                query+=" AND NOT EXISTS (SELECT 1 FROM planner_flow_raw b WHERE b.guild=r.guild AND b.season=r.season AND b.fixture=r.fixture)"
+            return [tuple(r) for r in db.execute(query,args)]
+    def bind_raw(self,guild,season,fixture,source,channel):
+        with self.tx() as db:
+            return bool(db.execute("INSERT OR IGNORE INTO planner_flow_raw VALUES(?,?,?,?,?)",
+                                   (guild,season,fixture,source,channel)).rowcount)
