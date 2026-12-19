@@ -1,12 +1,13 @@
 name: Tournament planner checks
 on:
   push:
-    branches: [tournament-planner-rewrite, tournament-publishing-v2, main]
+    branches: [tournament-planner-rewrite, tournament-publishing-v2, tournament-winner-lb, main]
     paths:
       - 'cogs/tournament_planner.py'
       - 'cogs/tournament_admin.py'
       - 'cogs/tournament_flow.py'
       - 'cogs/tournament_publish.py'
+      - 'cogs/tournament_winner.py'
       - 'cogs/points table.py'
       - 'cogs/autolock.py'
       - 'tests/test_tournament_planner*.py'
