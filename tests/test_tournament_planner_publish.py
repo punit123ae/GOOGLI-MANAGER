@@ -1,0 +1,172 @@
+"""Real discord.py view/renderer checks, with remote API calls mocked."""
+import importlib
+import importlib.util
+from io import BytesIO
+from pathlib import Path
+import sqlite3
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+from cogs import tournament_planner as p, tournament_flow as flow
+from PIL import Image
+
+HAS_DISCORD=importlib.util.find_spec("discord") is not None
+if HAS_DISCORD:
+    import discord
+    from cogs import tournament_admin as admin, tournament_publish as publish
+
+def make(n=4):
+    plan=p.validate_plan("Cup",[f"T{i}" for i in range(n)],[
+        dict(competition="Main",name="Group Stage",source="all",kind="league",groups=1,legs=1,top=2)])
+    p.refresh(plan)
+    return plan
+
+@unittest.skipUnless(HAS_DISCORD,"discord.py is not installed")
+class PublishTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store=p.TournamentStore(Path(self.tmp.name)/"planner.db")
+        self.db=sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.cogs={}
+        self.bot=SimpleNamespace(db=self.db,get_cog=lambda n:self.cogs.get(n),get_guild=lambda n:None,
+                                 user=SimpleNamespace(id=999))
+        self.admin=admin.TournamentAdmin(self.bot,self.store)
+        self.pub=self.admin.publisher
+        self.plan=make()
+        self.store.create(1,self.plan)
+        self.sid=self.store.current(1)[0]
+        self.channel=Mock(spec=discord.TextChannel)
+        self.channel.id=55
+        self.channel.mention="<#55>"
+        self.channel.send=AsyncMock()
+        self.roles={10+i:SimpleNamespace(id=10+i,mention=f"<@&{10+i}>") for i in range(4)}
+        self.guild=SimpleNamespace(id=1,name="Kashmir Titans",get_role=lambda n:self.roles.get(n),
+                                   get_channel=lambda n:self.channel if n==55 else None,
+                                   get_member=lambda n:SimpleNamespace(id=n,name=f"P{n}",display_name=f"P{n}"),
+                                   me=SimpleNamespace(id=999,name="Googli"))
+        self.team_roles={t.casefold():10+i for i,t in enumerate(self.plan["teams"])}
+        self.stadiums={t.casefold():55 for t in self.plan["teams"]}
+
+    async def test_real_schedule_parser(self):
+        from cogs.matchday import parse_fixtures
+        with patch.object(publish,"display_brand",return_value="Kashmir Titans"):
+            messages=publish.schedule_messages(self.guild,self.plan,self.plan["stages"][0],1,self.team_roles,self.stadiums,strict=True)
+        self.assertEqual(len(messages),1)
+        content=messages[0][2]
+        rnd,fixtures=parse_fixtures(content)
+        self.assertEqual(str(rnd),"1")
+        self.assertEqual(len(fixtures),2)
+        self.assertEqual([r["match_no"] for r in fixtures],["1","2"])
+        self.assertTrue(all(r["channel_id"]==55 for r in fixtures))
+        self.assertIn("## __GROUP A__",content)
+        self.assertTrue(len(content)<2000)
+
+    async def test_missing_stadium_stops_publication(self):
+        with patch.object(publish,"display_brand",return_value="KT"):
+            with self.assertRaises(p.PlanError):
+                publish.schedule_messages(self.guild,self.plan,self.plan["stages"][0],1,self.team_roles,{},strict=True)
+
+    async def test_points_background_real_renderer(self):
+        mod=importlib.import_module("cogs.points table")
+        self.cogs["PointsTable"]=mod.PointsTable.__new__(mod.PointsTable)
+        with patch.object(publish,"display_brand",return_value="Kashmir Titans"):
+            pages=await publish.point_pages(self.bot,self.guild,make(14))
+        self.assertEqual(len(pages),2)
+        self.assertEqual(pages[1][2],1)
+        for page in pages:
+            img=Image.open(BytesIO(page[-1]))
+            self.assertEqual(img.size,(1376,768))
+            self.assertEqual(img.format,"PNG")
+            img.verify()
+
+    async def test_upsert_edits_same_message(self):
+        msg=SimpleNamespace(id=77,edit=AsyncMock())
+        self.channel.send.return_value=msg
+        self.channel.fetch_message=AsyncMock(return_value=msg)
+        await self.pub.upsert(self.guild,self.sid,"points:1:1:0",self.channel,"first")
+        await self.pub.upsert(self.guild,self.sid,"points:1:1:0",self.channel,"second")
+        self.channel.send.assert_awaited_once()
+        msg.edit.assert_awaited_once()
+        self.assertEqual(msg.edit.call_args.kwargs["content"],"second")
+
+    async def test_modes_and_schedule_views(self):
+        modes=admin.ModeView(self.admin,1,1)
+        self.assertEqual(len(modes.menu.options),9)
+        self.assertTrue(all(opt.description=="Stopped" for opt in modes.menu.options))
+        channels=admin.ChannelView(self.admin,1,1)
+        self.assertIn("All leaderboard images",channels.caption())
+        schedule=admin.ScheduleView(self.admin,1,1,self.sid,self.plan)
+        self.assertEqual(len(schedule.menu.options),3)
+        self.assertEqual(schedule.selected,(1,1))
+
+    async def test_stopped_worker_has_no_implicit_actions(self):
+        await self.admin.tick(self.guild)
+        self.assertEqual(self.admin.flow.rows(1,self.sid),[])
+
+    async def test_result_publication_uses_legacy_format(self):
+        fixture=self.plan["stages"][0]["fixtures"][0]
+        p.record_result(self.plan,fixture["id"],"a")
+        self.admin.flow.put(1,"channel:results",55)
+        with patch.object(self.pub,"upsert",AsyncMock()) as send:
+            await self.pub.run(self.guild,self.sid,self.plan,
+                {"feature":"results","payload":__import__("json").dumps({"fixture":fixture["id"],"winner":fixture["winner"]})})
+        text=send.call_args.args[4]
+        self.assertIn("# __Match 1__",text)
+        self.assertIn(f"> ***{fixture['winner']} won the match***",text)
+        with patch.object(self.pub,"upsert",AsyncMock()) as send:
+            await self.pub.run(self.guild,self.sid,self.plan,
+                {"feature":"results","payload":__import__("json").dumps({"fixture":fixture["id"],"winner":"Wrong"})})
+            send.assert_not_awaited()
+
+    async def test_stats_import_once_report_and_leaderboards(self):
+        from cogs import stats, lb
+        fixture=self.plan["stages"][0]["fixtures"][0]
+        uids=[1,2]
+        row_a=(1,30,15,0,0,0,True)
+        row_b=(2,0,0,20,12,1,False)
+        self.db.execute("CREATE TABLE stats_imports(source_message_id INTEGER PRIMARY KEY,guild_id INTEGER,competition TEXT,imported_by INTEGER)")
+        def store_import(source,guid,author,competition,*args):
+            self.db.execute("INSERT INTO stats_imports VALUES(?,?,?,?)",(source,guid,competition,author))
+            self.db.commit()
+        cog=SimpleNamespace(db=self.db,store_import=Mock(side_effect=store_import),
+                            _match_team_snapshot=lambda *args:{1:fixture["a"],2:fixture["b"]})
+        self.cogs["Stats"]=cog
+        self.admin.flow.put(1,"channel:stats",55)
+        for key in ("highest","wickets","fantasy"):
+            self.admin.flow.set_mode(1,key,"automatic")
+        src=SimpleNamespace(guild=self.guild,author=SimpleNamespace(id=publish.TRUSTED_STATS_AUTHOR),
+                            id=123,content=publish.RAW_MARKER,jump_url="https://discord.com/channels/1/55/123")
+        self.channel.fetch_message=AsyncMock(return_value=src)
+        roster={1:{"name":fixture["a"],"members":[1]},2:{"name":fixture["b"],"members":[2]}}
+        payload={"fixture":fixture["id"],"source":123,"channel":55}
+        with patch.object(publish,"team_locations",return_value=(self.team_roles,self.stadiums)), \
+             patch.object(stats,"parse_raw_stats",return_value=[row_a,row_b]), \
+             patch.object(lb,"_team_rosters",return_value=roster), \
+             patch.object(self.pub,"upsert",AsyncMock()) as send:
+            await self.pub.import_stats(self.guild,self.sid,self.plan["stages"][0],fixture,payload)
+            await self.pub.import_stats(self.guild,self.sid,self.plan["stages"][0],fixture,payload)
+            self.assertIn("30 runs",send.call_args.args[4])
+        cog.store_import.assert_called_once()
+        self.assertEqual({r["feature"] for r in self.admin.flow.rows(1,self.sid)},{"highest","wickets","fantasy"})
+
+    async def test_leaderboard_uses_original_view_and_three_metrics(self):
+        from cogs import lb
+        self.admin.flow.put(1,"channel:leaderboards",55)
+        cog=SimpleNamespace(bot=self.bot,_rows=lambda *args:{},
+                            _fielding_rows=lambda *args:{},_batter_impact_rows=lambda *args:{},
+                            avatar_bytes=AsyncMock(return_value=None),guild_icon_bytes=AsyncMock(return_value=None))
+        self.cogs["LeaderboardCog"]=cog
+        # Verify the exact +lb renderer is invoked with the selected metric.
+        async def fake_payload(view):
+            called.append((view.category,view.metric_key,view.metric_label))
+            return None,discord.File(BytesIO(b"fake"),filename="leaderboard.jpg")
+        called=[]
+        with patch.object(lb.LeaderboardView,"make_payload",fake_payload),patch.object(self.pub,"upsert",AsyncMock()) as send:
+            for metric in ("highest","wickets","fantasy"):
+                await self.pub.leaderboard(self.guild,self.sid,metric,"MAIN TOURNAMENT")
+        self.assertEqual(called,[("Batting","highest","Highest Runs"),("Bowling","wickets","Highest Wickets"),("Fantasy Points","fantasy","Most Fantasy Points")])
+        self.assertEqual(send.await_count,3)
