@@ -278,7 +278,7 @@ COG_CATEGORIES = {
     "scheduling": "Match Management",
     "teamregistration": "Team Management",
     "stats": "Statistics", "leaderboardcog": "Leaderboards", "catchtracker": "Fielding",
-    "resultscog": "Results", "reserves": "Reserves", "groups": "Groups & Schedules",
+    "resultscog": "Results", "reserves": "Reserves", "groups": "Groups & Schedules", "tournamentadmin": "Groups & Schedules",
     "predictions": "Predictions", "livedraws": "Draws", "autolock": "AutoLock",
     "dmextension": "Messaging",
     "utility": "Utility & Administration",
