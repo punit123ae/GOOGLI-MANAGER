@@ -4,11 +4,16 @@ from __future__ import annotations
 import asyncio
 from io import BytesIO
 import sqlite3
+import json
+import logging
+import time
 
 import discord
 from discord.ext import commands
 
 from . import tournament_planner as planner
+from . import tournament_flow as flow
+from . import tournament_publish as publish
 from .utility import is_real_bot_owner, has_command_whitelist
 
 MENTIONS = discord.AllowedMentions.none()
@@ -113,6 +118,145 @@ class TournamentAdmin(commands.Cog):
         self.bot = bot
         self.store = store or planner.TournamentStore()
         self.busy = set()
+        self.flow = flow.FlowStore(self.store.path)
+        self.publisher = publish.Publisher(self,self.flow)
+        self.worker = None
+        self.wake = asyncio.Event()
+
+    async def cog_load(self):
+        self.worker=asyncio.create_task(self._worker())
+
+    def cog_unload(self):
+        if self.worker:
+            self.worker.cancel()
+
+    async def _worker(self):
+        await self.bot.wait_until_ready()
+        while not self.bot.is_closed():
+            self.wake.clear()
+            for guild in self.bot.guilds:
+                try:
+                    await self.tick(guild)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logging.getLogger(__name__).exception("Tournament flow error for guild %s",guild.id)
+            try:
+                await asyncio.wait_for(self.wake.wait(),timeout=20)
+            except asyncio.TimeoutError:
+                pass
+
+    async def tick(self,guild):
+        active=self.store.current(guild.id)
+        if not active:
+            return
+        sid,rev,plan=active
+        for stage,rnd in flow.current_rounds(plan):
+            self.publisher.schedule_jobs(guild.id,sid,stage,rnd)
+            released=dict(self.flow.released(guild.id,sid))
+            for f in stage["fixtures"]:
+                if f["round"]==rnd and f["winner"] is None and f["id"] in released and self.flow.done(guild.id,sid,"schedule",f"{stage['id']}:{rnd}"):
+                    self.flow.enqueue(guild.id,sid,"open",f["id"],{"fixture":f["id"]})
+        # Result events are stored with the official result, so publication
+        # can be reconstructed if the bot stops between saving and enqueueing.
+        for stage in plan["stages"]:
+            if stage["kind"]=="league" and stage["entrants"] and not any(f["winner"] for f in stage["fixtures"]):
+                self.flow.enqueue(guild.id,sid,"points",f"{stage['id']}:initial",{"stage":stage["id"]})
+            for f in stage["fixtures"]:
+                event=f.get("flow_event")
+                if event and f["winner"]:
+                    for feature in event["features"]:
+                        payload={"fixture":f["id"],"winner":f["winner"]} if feature=="results" else {"stage":stage["id"]}
+                        key=f"{f['id']}:{event['revision']}" if feature=="results" else f"{stage['id']}:{event['revision']}"
+                        self.flow.enqueue(guild.id,sid,feature,key,payload)
+        # Bound work per tick; a failed remote operation never loops blindly.
+        for _ in range(15):
+            fresh=self.store.current(guild.id)
+            if not fresh or fresh[0]!=sid:
+                break
+            job=self.flow.claim(guild.id,sid)
+            if not job:
+                break
+            if self.flow.mode(guild.id,job["feature"])=="stopped" and not json.loads(job["payload"]).get("manual"):
+                self.flow.finish(job,"stopped","Mode stopped")
+                continue
+            try:
+                note=await self.publisher.run(guild,sid,fresh[2],job)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                note=str(exc) if isinstance(exc,planner.PlanError) else f"{type(exc).__name__}: operation failed; check permissions/configuration"
+                self.flow.finish(job,"error",note)
+            else:
+                self.flow.finish(job,"done",note)
+        # Approvals and failures are visible even without a log channel.
+        channel=self.publisher.channel(guild,"approvals",required=False)
+        if channel:
+            for job in self.flow.rows(guild.id,sid,("approval","error"),limit=20):
+                key=f"job-notice:{job['id']}:{job['state']}"
+                if self.flow.post(guild.id,sid,key):
+                    continue
+                try:
+                    payload=json.loads(job["payload"])
+                    detail=(" · "+str(payload["winner"])) if "winner" in payload else ""
+                    if "source" in payload:
+                        detail+=f" · [Raw statistics](https://discord.com/channels/{guild.id}/{payload['channel']}/{payload['source']})"
+                    await self.publisher.upsert(guild,sid,key,channel,
+                        f"**{flow.FEATURES[job['feature']]} · {job['work_key']}**{detail}\n"
+                        f"{'Awaiting approval' if job['state']=='approval' else 'Needs review'}: {job['note'] or 'Open +auto → Approvals.'}",
+                        view=NoticeView(self,guild.id,sid,job["id"]) if job["state"]=="approval" else None)
+                except discord.HTTPException:
+                    break
+
+    def manages_stadium(self,guild_id,channel_id):
+        active=self.store.current(guild_id)
+        return bool(active and self.flow.released(guild_id,active[0],channel_id))
+
+    @commands.Cog.listener()
+    async def on_message(self,message):
+        guild=message.guild
+        if guild is None or message.author.id!=publish.TRUSTED_STATS_AUTHOR or publish.RAW_MARKER not in (message.content or ""):
+            return
+        if all(self.flow.mode(guild.id,f)=="stopped" for f in ("stats","lock")):
+            return
+        active=self.store.current(guild.id)
+        if not active:
+            return
+        sid,rev,plan=active
+        try:
+            from .stats import parse_raw_stats
+            from .lb import _team_rosters
+            _,stadiums=await asyncio.to_thread(publish.team_locations,guild.id)
+            if message.channel.id not in stadiums.values():
+                return
+            released=self.flow.released(guild.id,sid,message.channel.id,unlinked=True)
+            if not released:
+                return
+            rows=parse_raw_stats(message.content)
+            rosters={v["name"].casefold():set(v["members"]) for v in _team_rosters(guild.id).values()}
+            matched=flow.identify_fixture(plan,released,message.channel.id,[r[0] for r in rows],rosters)
+            if not matched:
+                return
+            _,f=matched
+            if stadiums.get(publish.norm(f["a"]))!=message.channel.id:
+                return
+            fresh=self.store.current(guild.id)
+            if not fresh or fresh[:2]!=(sid,rev):
+                return
+            if not self.flow.bind_raw(guild.id,sid,f["id"],message.id,message.channel.id):
+                return
+            payload={"fixture":f["id"],"channel":message.channel.id,"source":message.id}
+            self.flow.enqueue(guild.id,sid,"stats",f["id"],payload)
+            if self.flow.mode(guild.id,"lock")!="stopped":
+                legacy=self.bot.get_cog("AutoLock")
+                delay=0
+                if legacy:
+                    row=legacy.db.execute("SELECT delay_seconds FROM autolock_channels WHERE guild_id=? AND channel_id=?",(guild.id,message.channel.id)).fetchone()
+                    delay=max(0,int(row[0] or 0)) if row else 0
+                self.flow.enqueue(guild.id,sid,"lock",f["id"],dict(payload,due=time.time()+delay))
+            self.wake.set()
+        except (ValueError,sqlite3.Error,FileNotFoundError):
+            return
 
     @commands.command(name="automation", aliases=["auto"])
     @commands.guild_only()
@@ -121,11 +265,10 @@ class TournamentAdmin(commands.Cog):
             await ctx.send("You need Manage Server permission to open the tournament dashboard.")
             return
         active = self.store.current(ctx.guild.id)
-        await ctx.send(embed=self.dashboard(active), view=Dashboard(self, ctx.author.id, ctx.guild.id),
+        await ctx.send(embed=self.dashboard(active,ctx.guild.id), view=Dashboard(self, ctx.author.id, ctx.guild.id),
                        allowed_mentions=MENTIONS)
 
-    @staticmethod
-    def dashboard(active):
+    def dashboard(self,active,gid=None):
         title = active[2]["name"] if active else "Tournament manager"
         if active:
             plan = active[2]
@@ -135,7 +278,18 @@ class TournamentAdmin(commands.Cog):
             description = f"**{len(plan['teams'])} teams · {len(plan['stages'])} stages**\n{completed} stages complete · {recorded}/{total} results recorded"
         else:
             description = "Select **Setup** to create a tournament. You will see the structure before anything is saved."
-        return discord.Embed(title=title, description=description, color=0x346A80)
+        embed=discord.Embed(title=title,description=description,color=0x346A80)
+        if gid is not None:
+            icons={"automatic":"🟢","approval":"🟡","stopped":"⚪"}
+            mode_lines=[]
+            for key,label in flow.FEATURES.items():
+                mode=self.flow.mode(gid,key)
+                mode_lines.append(f"{icons[mode]} **{label}** — {mode.title()}")
+            embed.add_field(name="Automation modes",value="\n".join(mode_lines),inline=False)
+            if active:
+                pending=self.flow.rows(gid,active[0],("approval","error"))
+                embed.set_footer(text=f"{len(pending)} jobs awaiting approval/review · Modes first, then Setup or Schedule")
+        return embed
 
     async def run_session(self, interaction, action):
         gid = interaction.guild.id
@@ -247,23 +401,24 @@ class TournamentAdmin(commands.Cog):
                      file=discord.File(image,filename="tournament-structure.png"))
         for part in chunks([f"**Stage {st['id']} · {st['competition']} / {st['name']}** — {st['count']} teams, {planner.fixture_count(st)} matches, {st['qualifiers']} advance" for st in preview["stages"]]):
             await s.send(part)
-        assignment_lines = ["Tournament seed order:", *[f"{i}. {t}" for i,t in enumerate(preview["teams"],1)]]
+        assignment_lines = []
         for stage in preview["stages"]:
-            assignment_lines.append(f"\nStage {stage['id']}: {stage['competition']} / {stage['name']}")
+            assignment_lines.append(f"**{stage['competition']} · {stage['name']}**")
             if stage["entrants"] is None:
-                assignment_lines.append("Entrants and fixtures will be generated after the source stage finishes.")
+                assignment_lines.append("Entrants will be assigned after qualification.")
             else:
                 for group,pool in enumerate(stage["pools"],1):
-                    assignment_lines.append(f"Group {group}: {', '.join(pool)}")
+                    assignment_lines.append(f"Group {flow.group_name(group)}: {', '.join(pool)}")
                 if stage.get("bye_teams"):
                     assignment_lines.append("Preliminary byes: " + ", ".join(stage["bye_teams"]))
-                for fixture in sorted(stage["fixtures"],key=lambda f:(f["round"],f["group"] or 0)):
-                    assignment_lines.append(f"{fixture['id']} | Round {fixture['round']} | {fixture['date'] or 'Undated'} | {fixture['a']} vs {fixture['b']}")
-        await s.send("Review the team assignments and currently known fixtures:",
-                     file=discord.File(BytesIO("\n".join(assignment_lines).encode()),filename="tournament-preview.txt"))
+                if not stage["pools"]:
+                    assignment_lines.append(f"{len(stage['entrants'])} entrants · {len(stage['fixtures'])} first-round matches")
+        for part in chunks(assignment_lines):
+            await s.send(part)
         warning = " This makes the new tournament active; the previous tournament remains stored." if previous else ""
         await s.confirm("Ready to create the tournament?" + warning)
         self.store.create(gid,preview,expected=expected)
+        self.wake.set()
         await s.send("Tournament created! Open `+auto` and select Schedule, Standings or Record result.")
 
     def require_active(self,gid):
@@ -311,39 +466,51 @@ class TournamentAdmin(commands.Cog):
         await s.confirm("Confirm group order: " + " → ".join(ordered))
         planner.resolve_tie(plan,stage["id"],group,ordered)
         self.store.save(s.guild.id,sid,revision,plan)
+        self.flow.enqueue(s.guild.id,sid,"points",f"{stage['id']}:{revision+1}",{"stage":stage["id"]})
+        self.wake.set()
         await s.send("Tie-break order saved. Eligible next stages are updated.")
+
+    async def map_competition(self,s):
+        from . import competitions as comps
+        _,_,plan=self.require_active(s.guild.id)
+        names=list(dict.fromkeys(st["competition"] for st in plan["stages"]))
+        values=comps.catalog(self.bot.db,s.guild.id)
+        keys=list(values)
+        if not keys:
+            raise planner.PlanError("No active statistics competitions.")
+        idx=await s.integer("Choose tournament competition:\n"+"\n".join(f"{i}. {n}" for i,n in enumerate(names,1)),1,len(names))
+        target=await s.integer("Choose existing stats competition:\n"+"\n".join(f"{i}. {values[k]}" for i,k in enumerate(keys,1)),1,len(keys))
+        await s.confirm(f"Map {names[idx-1]} to {values[keys[target-1]]}?")
+        self.flow.put(s.guild.id,"competition:"+names[idx-1].casefold(),keys[target-1])
+        await s.send("Stats competition mapping saved.")
 
     async def show(self,interaction,kind):
         try:
-            _,_,plan = self.require_active(interaction.guild.id)
+            sid,_,plan=self.require_active(interaction.guild.id)
         except planner.PlanError as exc:
             await interaction.response.send_message(str(exc),ephemeral=True)
             return
+        if kind=="schedule":
+            view=ScheduleView(self,interaction.user.id,interaction.guild.id,sid,plan)
+            await interaction.response.send_message(view.caption(),view=view,ephemeral=True)
+            return
         await interaction.response.defer(ephemeral=True)
-        if kind == "structure":
-            image = await asyncio.to_thread(planner.structure_image,plan)
+        if kind=="structure":
+            image=await asyncio.to_thread(planner.structure_image,plan)
             await interaction.followup.send(file=discord.File(image,filename="tournament-structure.png"),ephemeral=True)
             return
-        lines = [plan["name"]]
-        for stage in plan["stages"]:
-            lines.extend(["", f"STAGE {stage['id']} | {stage['competition']} / {stage['name']} | {planner.stage_state(stage)}"])
-            if kind == "schedule":
-                for f in sorted(stage["fixtures"],key=lambda f:(f["round"],f["group"] or 0,f["id"])):
-                    group = f" | Group {f['group']}" if f["group"] else ""
-                    day = f" | {f['date']}" if f["date"] else ""
-                    result = f" | Winner: {f['winner']}" if f["winner"] else " | Pending"
-                    lines.append(f"{f['id']} | Round {f['round']}{group}{day} | {f['a']} vs {f['b']}{result}")
-            else:
-                if stage["kind"]=="league" and stage["entrants"]:
-                    for g in range(1,stage["groups"]+1):
-                        lines.append(f"Group {g} — Team | Played | Won | Lost | Points")
-                        for r in planner.standings(stage,g):
-                            lines.append(f"{r['team']} | {r['played']} | {r['wins']} | {r['losses']} | {r['points']}")
-                if stage["qualified"] is not None:
-                    lines.append("Qualified: " + ", ".join(stage["qualified"]))
-        await interaction.followup.send(content=f"**{plan['name']}** · {kind.title()}",
-                                       file=discord.File(BytesIO("\n".join(lines).encode()),filename=f"{kind}.txt"),
-                                       allowed_mentions=MENTIONS,ephemeral=True)
+        try:
+            pages=await publish.point_pages(self.bot,interaction.guild,plan)
+            if not pages:
+                await interaction.followup.send("No group standings yet.",ephemeral=True)
+                return
+            mod=publish.points_module(self.bot)
+            # The original points view changes the same image with Prev/Next.
+            view=mod.PointsPagesView(interaction.user.id,[(f"{st['name']}_{label}",data) for st,g,part,label,data in pages],plan["name"])
+            msg=await interaction.followup.send(content=view.content(),file=view._file(),view=view,ephemeral=True,wait=True)
+            view.message=msg
+        except (planner.PlanError,FileNotFoundError) as exc:
+            await interaction.followup.send(str(exc),ephemeral=True)
 
 
 class Dashboard(discord.ui.View):
@@ -360,19 +527,34 @@ class Dashboard(discord.ui.View):
         await interaction.response.send_message("Open your own `+auto` dashboard with Manage Server permission.",ephemeral=True)
         return False
 
-    @discord.ui.button(label="Setup",style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="Modes",style=discord.ButtonStyle.primary,row=0)
+    async def modes_button(self,interaction,button):
+        v=ModeView(self.cog,self.owner_id,self.guild_id)
+        await interaction.response.send_message(v.caption(),view=v,ephemeral=True)
+
+    @discord.ui.button(label="Channels",style=discord.ButtonStyle.secondary,row=0)
+    async def channels_button(self,interaction,button):
+        v=ChannelView(self.cog,self.owner_id,self.guild_id)
+        await interaction.response.send_message(v.caption(),view=v,ephemeral=True)
+
+    @discord.ui.button(label="Approvals",style=discord.ButtonStyle.secondary,row=0)
+    async def approvals_button(self,interaction,button):
+        v=JobsView(self.cog,self.owner_id,self.guild_id)
+        await interaction.response.send_message(v.caption(),view=v,ephemeral=True)
+
+    @discord.ui.button(label="Setup",style=discord.ButtonStyle.primary,row=0)
     async def setup_button(self,interaction,button):
         await self.cog.run_session(interaction,self.cog.setup_flow)
 
-    @discord.ui.button(label="Schedule",style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="Schedule",style=discord.ButtonStyle.secondary,row=0)
     async def schedule_button(self,interaction,button):
         await self.cog.show(interaction,"schedule")
 
-    @discord.ui.button(label="Standings",style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="Points table",style=discord.ButtonStyle.secondary,row=1)
     async def standings_button(self,interaction,button):
         await self.cog.show(interaction,"standings")
 
-    @discord.ui.button(label="Structure",style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="Structure",style=discord.ButtonStyle.secondary,row=1)
     async def structure_button(self,interaction,button):
         await self.cog.show(interaction,"structure")
 
@@ -384,13 +566,385 @@ class Dashboard(discord.ui.View):
     async def correct_button(self,interaction,button):
         await self.cog.result_picker(interaction,correction=True)
 
-    @discord.ui.button(label="Resolve tie",style=discord.ButtonStyle.secondary,row=1)
+    @discord.ui.button(label="Resolve tie",style=discord.ButtonStyle.secondary,row=2)
     async def tie_button(self,interaction,button):
         await self.cog.run_session(interaction,self.cog.tie_flow)
 
-    @discord.ui.button(label="Refresh",style=discord.ButtonStyle.secondary,row=1)
+    @discord.ui.button(label="Refresh",style=discord.ButtonStyle.secondary,row=2)
     async def refresh_button(self,interaction,button):
-        await interaction.response.edit_message(embed=self.cog.dashboard(self.cog.store.current(self.guild_id)),view=self)
+        await interaction.response.edit_message(embed=self.cog.dashboard(self.cog.store.current(self.guild_id),self.guild_id),view=self)
+
+class StaffView(discord.ui.View):
+    def __init__(self,cog,owner,guild,timeout=300):
+        super().__init__(timeout=timeout)
+        self.cog,self.owner,self.guild=cog,owner,guild
+
+    async def interaction_check(self,interaction):
+        ok=(interaction.user.id==self.owner and interaction.guild_id==self.guild
+            and await staff(self.cog.bot,interaction.user,interaction.guild,interaction.channel_id))
+        if not ok:
+            await interaction.response.send_message("Open your own +auto panel.",ephemeral=True)
+        return ok
+
+
+class ModeView(StaffView):
+    def __init__(self,cog,owner,guild):
+        super().__init__(cog,owner,guild)
+        self.selected="schedule"
+        self.menu=discord.ui.Select(placeholder="Select automation feature",row=0)
+        self.menu.callback=self.choose
+        self.add_item(self.menu)
+        self.fill()
+
+    def fill(self):
+        self.menu.options=[discord.SelectOption(label=label,value=key,
+                           description=self.cog.flow.mode(self.guild,key).title(),default=key==self.selected)
+                           for key,label in flow.FEATURES.items()]
+
+    def caption(self):
+        return "**Automation modes**\n"+"\n".join(f"{label} — **{self.cog.flow.mode(self.guild,key).title()}**" for key,label in flow.FEATURES.items())+f"\n\nSelected: **{flow.FEATURES[self.selected]}**"
+
+    async def choose(self,interaction):
+        self.selected=self.menu.values[0]
+        self.fill()
+        await interaction.response.edit_message(content=self.caption(),view=self)
+
+    async def change(self,interaction,mode):
+        self.cog.flow.set_mode(self.guild,self.selected,mode)
+        self.cog.wake.set()
+        self.fill()
+        await interaction.response.edit_message(content=self.caption(),view=self)
+
+    @discord.ui.button(label="Automatic",style=discord.ButtonStyle.success,row=1)
+    async def automatic(self,interaction,button):
+        await self.change(interaction,"automatic")
+
+    @discord.ui.button(label="Wait for approval",style=discord.ButtonStyle.primary,row=1)
+    async def approval(self,interaction,button):
+        await self.change(interaction,"approval")
+
+    @discord.ui.button(label="Stopped",style=discord.ButtonStyle.secondary,row=1)
+    async def stopped(self,interaction,button):
+        await self.change(interaction,"stopped")
+
+
+class ChannelView(StaffView):
+    def __init__(self,cog,owner,guild):
+        super().__init__(cog,owner,guild)
+        self.selected="schedule"
+        self.menu=discord.ui.Select(placeholder="Select channel purpose",row=0)
+        self.menu.callback=self.choose
+        self.add_item(self.menu)
+        self.channel_menu=discord.ui.ChannelSelect(placeholder="Select server text channel",
+            channel_types=[discord.ChannelType.text],row=1)
+        self.channel_menu.callback=self.select_channel
+        self.add_item(self.channel_menu)
+        self.fill()
+
+    def fill(self):
+        self.menu.options=[discord.SelectOption(label=label,value=key,default=key==self.selected)
+                           for key,label in flow.CHANNELS.items()]
+
+    def caption(self):
+        lines=["**Automation channels**"]
+        for key,label in flow.CHANNELS.items():
+            cid=self.cog.flow.get(self.guild,"channel:"+key)
+            if not cid and key in ("highest","wickets","fantasy"):
+                cid=self.cog.flow.get(self.guild,"channel:leaderboards")
+            if not cid and key in ("results","stats"):
+                guild=self.cog.bot.get_guild(self.guild)
+                ch=self.cog.publisher.channel(guild,key,required=False) if guild else None
+                cid=ch.id if ch else None
+            lines.append(f"{label} — "+(f"<#{cid}>" if cid else "*Not set*"))
+        lines.append(f"\nSelected: **{flow.CHANNELS[self.selected]}**")
+        return "\n".join(lines)
+
+    async def choose(self,interaction):
+        self.selected=self.menu.values[0]
+        self.fill()
+        await interaction.response.edit_message(content=self.caption(),view=self,allowed_mentions=MENTIONS)
+
+    async def select_channel(self,interaction):
+        channel=interaction.guild.get_channel(self.channel_menu.values[0].id)
+        if not isinstance(channel,discord.TextChannel):
+            await interaction.response.send_message("Choose a text channel in this server.",ephemeral=True)
+            return
+        self.cog.flow.put(self.guild,"channel:"+self.selected,channel.id)
+        self.cog.wake.set()
+        await interaction.response.edit_message(content=self.caption(),view=self,allowed_mentions=MENTIONS)
+
+    @discord.ui.button(label="Map stats competition",style=discord.ButtonStyle.secondary,row=2)
+    async def map_button(self,interaction,button):
+        await self.cog.run_session(interaction,self.cog.map_competition)
+
+    @discord.ui.button(label="Clear channel",style=discord.ButtonStyle.secondary,row=2)
+    async def clear(self,interaction,button):
+        self.cog.flow.put(self.guild,"channel:"+self.selected,None)
+        await interaction.response.edit_message(content=self.caption(),view=self,allowed_mentions=MENTIONS)
+
+
+class JobsView(StaffView):
+    def __init__(self,cog,owner,guild):
+        super().__init__(cog,owner,guild)
+        self.menu=discord.ui.Select(placeholder="Select a job",row=0)
+        self.menu.callback=self.choose
+        self.add_item(self.menu)
+        self.job_id=None
+        self.season=None
+        self.reload()
+
+    def reload(self):
+        active=self.cog.store.current(self.guild)
+        self.season=active[0] if active else None
+        self.rows=[]
+        if active:
+            self.rows=self.cog.flow.rows(self.guild,self.season,("approval","error"),25)
+            if len(self.rows)<25:
+                self.rows+=self.cog.flow.rows(self.guild,self.season,("done","rejected","stopped","pending"),25-len(self.rows))
+        if self.job_id not in {r["id"] for r in self.rows}:
+            self.job_id=None
+        self.menu.options=[discord.SelectOption(label=f"{flow.FEATURES[r['feature']]} · {r['work_key']}"[:100],value=str(r["id"]),
+                           description=(r["state"]+" — "+r["note"])[:100],default=r["id"]==self.job_id) for r in self.rows] or [discord.SelectOption(label="No jobs",value="none")]
+        self.menu.disabled=not self.rows
+
+    def caption(self):
+        selected=next((r for r in self.rows if r["id"]==self.job_id),None)
+        if selected:
+            payload=json.loads(selected["payload"])
+            details=[]
+            for key in ("fixture","winner","stage","round","competition"):
+                if key in payload:
+                    details.append(f"**{key.title()}:** {payload[key]}")
+            if "source" in payload and "channel" in payload:
+                details.append(f"[Review raw statistics](https://discord.com/channels/{self.guild}/{payload['channel']}/{payload['source']})")
+            return f"**{flow.FEATURES[selected['feature']]} · {selected['work_key']}**\nState: {selected['state']}\n{selected['note'] or 'No additional details.'}\n"+"\n".join(details)
+        return "**Automation activity / approvals**\nSelect a job. Failed deliveries must be reviewed before retrying."
+
+    async def choose(self,interaction):
+        value=self.menu.values[0]
+        self.job_id=int(value) if value!="none" else None
+        self.reload()
+        await interaction.response.edit_message(content=self.caption(),view=self)
+
+    async def decide(self,interaction,approve):
+        current=self.cog.store.current(self.guild)
+        ok=bool(current and current[0]==self.season and self.job_id and self.cog.flow.decide(self.guild,self.season,self.job_id,approve))
+        self.cog.wake.set()
+        self.reload()
+        await interaction.response.edit_message(content=("Decision saved.\n" if ok else "Job is no longer awaiting approval.\n")+self.caption(),view=self)
+
+    @discord.ui.button(label="Approve",style=discord.ButtonStyle.success,row=1)
+    async def approve(self,interaction,button):
+        await self.decide(interaction,True)
+
+    @discord.ui.button(label="Reject",style=discord.ButtonStyle.secondary,row=1)
+    async def reject(self,interaction,button):
+        await self.decide(interaction,False)
+
+    @discord.ui.button(label="Retry reviewed error",style=discord.ButtonStyle.secondary,row=1)
+    async def retry(self,interaction,button):
+        current=self.cog.store.current(self.guild)
+        ok=bool(current and current[0]==self.season and self.job_id and self.cog.flow.retry(self.guild,self.season,self.job_id))
+        self.cog.wake.set()
+        self.reload()
+        await interaction.response.edit_message(content=("Retry queued.\n" if ok else "This job cannot be retried.\n")+self.caption(),view=self)
+
+    @discord.ui.button(label="Refresh",style=discord.ButtonStyle.secondary,row=1)
+    async def refresh(self,interaction,button):
+        self.reload()
+        await interaction.response.edit_message(content=self.caption(),view=self)
+
+
+class ScheduleView(StaffView):
+    def __init__(self,cog,owner,guild,season,plan):
+        super().__init__(cog,owner,guild)
+        self.season=season
+        self.plan=plan
+        self.page=0
+        self.selected=None
+        self.menu=discord.ui.Select(placeholder="Choose a stage and round",row=0)
+        self.menu.callback=self.choose
+        self.add_item(self.menu)
+        self.fill()
+
+    def fill(self):
+        self.items=flow.rounds(self.plan)
+        pages=max(1,(len(self.items)+24)//25)
+        self.page=min(self.page,pages-1)
+        if not self.selected and self.items:
+            stage,rnd=self.items[self.page*25]
+            self.selected=(stage["id"],rnd)
+        self.menu.options=[discord.SelectOption(label=f"{stage['competition']} · {stage['name']} · Round {rnd}"[:100],
+                           value=f"{stage['id']}:{rnd}",default=self.selected==(stage["id"],rnd))
+                           for stage,rnd in self.items[self.page*25:(self.page+1)*25]] or [discord.SelectOption(label="No generated rounds",value="none")]
+        self.menu.disabled=not self.items
+        self.prev.disabled=self.page==0
+        self.next.disabled=self.page+1>=pages
+
+    def caption(self):
+        stage,rnd=self.selected if self.selected else (None,None)
+        selected=f"Stage {stage} · Round {rnd}" if stage else "None"
+        return (f"**Schedule manager**\n{len(self.items)} generated rounds · Selected: {selected}\n"
+                "Generate creates missing eligible fixtures. Preview uses the +schedule layout. Post sends the selected round to the configured schedule channel.")
+
+    def fresh(self):
+        sid,rev,plan=self.cog.require_active(self.guild)
+        if sid!=self.season:
+            raise planner.PlanError("Tournament changed. Open Schedule again.")
+        self.plan=plan
+        return sid,rev,plan
+
+    async def choose(self,interaction):
+        value=self.menu.values[0]
+        self.selected=tuple(map(int,value.split(":"))) if value!="none" else None
+        self.fill()
+        await interaction.response.edit_message(content=self.caption(),view=self)
+
+    @discord.ui.button(label="Previous",style=discord.ButtonStyle.secondary,row=1)
+    async def prev(self,interaction,button):
+        self.page=max(0,self.page-1)
+        self.selected=None
+        self.fill()
+        await interaction.response.edit_message(content=self.caption(),view=self)
+
+    @discord.ui.button(label="Next",style=discord.ButtonStyle.secondary,row=1)
+    async def next(self,interaction,button):
+        self.page+=1
+        self.selected=None
+        self.fill()
+        await interaction.response.edit_message(content=self.caption(),view=self)
+
+    @discord.ui.button(label="Generate schedule",style=discord.ButtonStyle.primary,row=1)
+    async def generate(self,interaction,button):
+        try:
+            sid,rev,plan=self.fresh()
+            before=json.dumps(plan,sort_keys=True)
+            planner.refresh(plan)
+            if json.dumps(plan,sort_keys=True)!=before:
+                self.cog.store.save(self.guild,sid,rev,plan)
+            self.fill()
+            self.cog.wake.set()
+            await interaction.response.edit_message(content="Schedule generated / current.\n"+self.caption(),view=self)
+        except planner.PlanError as exc:
+            await interaction.response.send_message(str(exc),ephemeral=True)
+
+    @discord.ui.button(label="Preview",style=discord.ButtonStyle.secondary,row=2)
+    async def preview(self,interaction,button):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            _,_,plan=self.fresh()
+            if not self.selected:
+                raise planner.PlanError("Choose a round.")
+            stage,rnd=self.selected
+            try:
+                roles,stadiums=await asyncio.to_thread(publish.team_locations,self.guild)
+            except (sqlite3.Error,FileNotFoundError):
+                roles,stadiums={},{}
+            messages=publish.schedule_messages(interaction.guild,plan,plan["stages"][stage-1],rnd,roles,stadiums,strict=False)
+            for _,_,content,_,_ in messages:
+                await interaction.followup.send(content,allowed_mentions=MENTIONS,ephemeral=True)
+            if not messages:
+                await interaction.followup.send("No fixtures in this round.",ephemeral=True)
+        except planner.PlanError as exc:
+            await interaction.followup.send(str(exc),ephemeral=True)
+
+    @discord.ui.button(label="Post round",style=discord.ButtonStyle.success,row=2)
+    async def post(self,interaction,button):
+        try:
+            sid,_,plan=self.fresh()
+            if not self.selected:
+                raise planner.PlanError("Choose a round.")
+            stage,rnd=self.selected
+            self.cog.publisher.channel(interaction.guild,"schedule")
+            await interaction.response.defer(ephemeral=True)
+            self.cog.publisher.schedule_jobs(self.guild,sid,plan["stages"][stage-1],rnd,manual=True)
+            self.cog.wake.set()
+            await interaction.followup.send("Schedule post queued. Check Approvals / activity for status.",ephemeral=True)
+        except planner.PlanError as exc:
+            if interaction.response.is_done():
+                await interaction.followup.send(str(exc),ephemeral=True)
+            else:
+                await interaction.response.send_message(str(exc),ephemeral=True)
+
+    @discord.ui.button(label="Open round",style=discord.ButtonStyle.secondary,row=2)
+    async def open_round(self,interaction,button):
+        try:
+            sid,_,plan=self.fresh()
+            if not self.selected or self.selected not in {(s["id"],r) for s,r in flow.current_rounds(plan)}:
+                raise planner.PlanError("Choose the active round before opening matches.")
+            stage,rnd=self.selected
+            released=dict(self.cog.flow.released(self.guild,sid))
+            matches=[f for f in plan["stages"][stage-1]["fixtures"] if f["round"]==rnd and f["winner"] is None]
+            if not matches or any(f["id"] not in released for f in matches):
+                raise planner.PlanError("Post the entire round to the schedule channel first.")
+            for f in matches:
+                self.cog.flow.enqueue(self.guild,sid,"open",f["id"],{"fixture":f["id"]},manual=True)
+            self.cog.wake.set()
+            await interaction.response.send_message("Opening matches queued. Check activity for any stadium conflicts.",ephemeral=True)
+        except planner.PlanError as exc:
+            await interaction.response.send_message(str(exc),ephemeral=True)
+
+
+class NoticeView(discord.ui.View):
+    def __init__(self,cog,guild,season,jid):
+        super().__init__(timeout=3600)
+        self.cog,self.guild,self.season,self.jid=cog,guild,season,jid
+
+    async def interaction_check(self,interaction):
+        ok=interaction.guild_id==self.guild and await staff(self.cog.bot,interaction.user,interaction.guild,interaction.channel_id)
+        if not ok:
+            await interaction.response.send_message("Tournament staff only.",ephemeral=True)
+        return ok
+
+    async def choose(self,interaction,approve):
+        active=self.cog.store.current(self.guild)
+        ok=bool(active and active[0]==self.season and self.cog.flow.decide(self.guild,self.season,self.jid,approve))
+        self.cog.wake.set()
+        if not ok:
+            await interaction.response.send_message("This job is no longer awaiting approval.",ephemeral=True)
+            return
+        self.stop()
+        content=(interaction.message.content or "Automation job")+"\n**"+("Approved" if approve else "Rejected")+"**"
+        await interaction.response.edit_message(content=content[:2000],view=None,allowed_mentions=MENTIONS)
+
+    @discord.ui.button(label="Approve",style=discord.ButtonStyle.success)
+    async def approve(self,interaction,button):
+        await self.choose(interaction,True)
+
+    @discord.ui.button(label="Reject",style=discord.ButtonStyle.secondary)
+    async def reject(self,interaction,button):
+        await self.choose(interaction,False)
+
+
+class PostedScheduleView(discord.ui.View):
+    def __init__(self,cog,guild,season,fixtures):
+        super().__init__(timeout=3600)
+        self.cog,self.guild,self.season,self.fixtures=cog,guild,season,fixtures
+
+    async def interaction_check(self,interaction):
+        ok=interaction.guild_id==self.guild and await staff(self.cog.bot,interaction.user,interaction.guild,interaction.channel_id)
+        if not ok:
+            await interaction.response.send_message("Tournament staff only.",ephemeral=True)
+        return ok
+
+    @discord.ui.button(label="Open matches",style=discord.ButtonStyle.primary)
+    async def open_matches(self,interaction,button):
+        active=self.cog.store.current(self.guild)
+        if not active or active[0]!=self.season:
+            await interaction.response.send_message("This is an old tournament schedule.",ephemeral=True)
+            return
+        _,_,plan=active
+        rounds={(s["id"],r) for s,r in flow.current_rounds(plan)}
+        released=dict(self.cog.flow.released(self.guild,self.season))
+        count=0
+        for fid in self.fixtures:
+            stage,fixture=planner.find_match(plan,fid)
+            if fixture["winner"] is None and fid in released and (stage["id"],fixture["round"]) in rounds:
+                self.cog.flow.enqueue(self.guild,self.season,"open",fid,{"fixture":fid},manual=True)
+                count+=1
+        self.cog.wake.set()
+        await interaction.response.send_message(f"{count} eligible matches queued. Check +auto activity for status.",ephemeral=True)
+
 
 
 class MatchPicker(discord.ui.View):
@@ -399,6 +953,8 @@ class MatchPicker(discord.ui.View):
         self.cog,self.owner,self.guild = cog,owner,guild
         self.sid,self.revision,self.matches = sid,revision,matches
         self.correction = correction
+        active=cog.store.current(guild)
+        self.numbers={f["id"]:flow.match_no(active[2],f["id"]) for _,f in matches} if active and active[0]==sid else {}
         self.page = 0
         self.pages = (len(matches)+24)//25
         self.menu = discord.ui.Select(placeholder="Choose a match",row=0)
@@ -408,7 +964,7 @@ class MatchPicker(discord.ui.View):
 
     def fill(self):
         self.menu.options = [discord.SelectOption(
-            label=(f"{f['id']} · {f['a']} vs {f['b']}")[:100],value=f["id"],
+            label=(f"Match {self.numbers.get(f['id'],f['id'])} · {f['a']} vs {f['b']}")[:100],value=f["id"],
             description=(f"{stage['competition']} / {stage['name']} | Round {f['round']}")[:100])
             for stage,f in self.matches[self.page*25:(self.page+1)*25]]
         self.previous.disabled = self.page == 0
@@ -488,7 +1044,10 @@ class ResultConfirm(discord.ui.View):
             if (sid,rev)!=(parent.sid,parent.revision):
                 raise planner.PlanError("Tournament changed. Reopen Record result for the latest match list.")
             (planner.correct_result if parent.correction else planner.record_result)(plan,self.fixture["id"],self.side)
+            _,saved=planner.find_match(plan,self.fixture["id"])
+            saved["flow_event"]={"revision":rev+1,"features":[key for key in ("results","points") if parent.cog.flow.mode(parent.guild,key)!="stopped"]}
             parent.cog.store.save(parent.guild,sid,rev,plan)
+            parent.cog.wake.set()
             text=f"Official result saved: **{self.fixture[self.side]}** won {self.fixture['id']}. Standings and eligible rounds updated."
         except planner.PlanError as exc:
             text=str(exc)
