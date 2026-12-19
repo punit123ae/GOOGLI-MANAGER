@@ -10,6 +10,8 @@ from collections import Counter
 from contextlib import closing
 from io import BytesIO
 import json
+import hashlib
+import os
 import sqlite3
 import sys
 from types import SimpleNamespace
@@ -18,6 +20,7 @@ import discord
 from . import tournament_flow as flow, tournament_planner as planner
 from .brand import display_brand
 from . import competitions as comps
+from . import tournament_winner as winner
 
 NONE = discord.AllowedMentions.none()
 TRUSTED_STATS_AUTHOR = 753191385296928808
@@ -199,6 +202,10 @@ class Publisher:
     async def run(self,guild,season,plan,job):
         feature=job["feature"]
         payload=json.loads(job["payload"])
+        if feature=="winner_scan":
+            return await self.scan_winner(guild,season,plan,payload)
+        if feature=="winner":
+            return await self.apply_winner(guild,season,job,payload)
         if feature=="schedule":
             stage=plan["stages"][payload["stage"]-1]
             rnd=payload["round"]
@@ -282,6 +289,11 @@ class Publisher:
                 return "Superseded result; no message posted"
             channel=self.channel(guild,"results")
             content=f"# __Match {flow.match_no(plan,f['id'])}__\n**{f['a']} vs {f['b']}**\n\n> ***{f['winner']} won the match***"
+            evidence=f.get("result_evidence")
+            if evidence and evidence["winner"]==f["winner"]:
+                url=winner.evidence_link(guild.id,evidence["channel"],evidence["source"])
+                loser=f["b"] if f["winner"]==f["a"] else f["a"]
+                content=f"# __Match {flow.match_no(plan,f['id'])}__\n**{f['winner']} vs {loser}**\n\n> ***[{f['winner']}]({url}) {evidence['margin']}***"
             await self.upsert(guild,season,"result:"+f["id"],channel,content)
             return f"Result published in {channel.mention}"
         if feature=="points":
@@ -297,6 +309,94 @@ class Publisher:
         if feature in ("highest","wickets","fantasy"):
             return await self.leaderboard(guild,season,feature,payload["competition"])
         raise planner.PlanError("Unknown feature")
+
+    async def scorecard_candidates(self,guild,season,plan,channel_id,created_at):
+        _,stadiums=await asyncio.to_thread(team_locations,guild.id)
+        released=dict(self.store.released(guild.id,season,channel_id))
+        rounds={(s["id"],r) for s,r in flow.current_rounds(plan)}
+        return [(stage,f) for stage in plan["stages"] for f in stage["fixtures"]
+                if f["winner"] is None and (stage["id"],f["round"]) in rounds
+                and released.get(f["id"])==channel_id
+                and stadiums.get(norm(f["a"]))==channel_id
+                and 0 < self.store.released_at(guild.id,season,f["id"]) <= created_at]
+
+    async def scorecard_source(self,guild,payload):
+        channel=guild.get_channel(payload["channel"])
+        if not isinstance(channel,discord.TextChannel):
+            raise planner.PlanError("Scorecard stadium no longer exists.")
+        message=await channel.fetch_message(payload["source"])
+        if message.guild.id!=guild.id or message.channel.id!=channel.id or message.id!=payload["source"]:
+            raise planner.PlanError("Scorecard source changed.")
+        images=winner.direct_scorecard_images(message)
+        if not images or len(images)>2:
+            raise planner.PlanError("Expected a trusted Result Scorecard with one or two direct images.")
+        return message,images
+
+    async def scan_winner(self,guild,season,plan,payload):
+        message,images=await self.scorecard_source(guild,payload)
+        candidates=await self.scorecard_candidates(guild,season,plan,message.channel.id,message.created_at.timestamp())
+        if not candidates:
+            return "No unfinished released match for this scorecard"
+        key=os.getenv("OCR_SPACE_API_KEY")
+        reader=self.bot.get_cog("AutoResults")
+        if not key or reader is None:
+            raise planner.PlanError("Scorecard OCR unavailable; configure OCR_SPACE_API_KEY and the result reader.")
+        matches=[]
+        async with reader._new_session() as session:
+            for url,filename,identity in images:
+                body=await reader._download(session,url)
+                if not body:
+                    raise planner.PlanError("Scorecard image unavailable; inspect manually or retry.")
+                parsed=await reader._ocr(session,key,body,filename)
+                if not parsed:
+                    raise planner.PlanError("Scorecard OCR failed; inspect manually or retry.")
+                result=winner.identify_scorecard(parsed,candidates)
+                if result:
+                    matches.append((*result,hashlib.sha256(body).hexdigest(),identity))
+        if len(matches)!=1:
+            raise planner.PlanError("Could not uniquely verify both teams and the explicit winner/margin. Record result manually.")
+        stage,f,winning,losing,margin,digest,identity=matches[0]
+        fresh=self.cog.store.current(guild.id)
+        if not fresh or fresh[0]!=season or self.store.mode(guild.id,"winner")=="stopped":
+            return "Tournament or winner mode changed"
+        if not any(x["id"]==f["id"] for _,x in await self.scorecard_candidates(
+                guild,season,fresh[2],message.channel.id,message.created_at.timestamp())):
+            return "Match no longer eligible"
+        if not self.store.reserve_scorecard(guild.id,season,f["id"],message.id,digest):
+            return "Scorecard was previously used; no duplicate result"
+        self.store.enqueue(guild.id,season,"winner",f"{f['id']}:{message.id}",
+                           dict(payload,fixture=f["id"],winner=winning,loser=losing,margin=margin,digest=digest,image=identity))
+        self.cog.wake.set()
+        return f"Detected {winning} {margin}; winner mode controls official recording"
+
+    async def apply_winner(self,guild,season,job,payload):
+        message,images=await self.scorecard_source(guild,payload)
+        if payload["image"] not in {i[2] for i in images}:
+            raise planner.PlanError("Scorecard image changed; review manually.")
+        if not self.store.scorecard_reserved(guild.id,season,payload["fixture"],message.id,payload["digest"]):
+            raise planner.PlanError("Scorecard evidence was not verified.")
+        current=self.cog.store.current(guild.id)
+        if not current or current[0]!=season:
+            return "Tournament changed"
+        _,revision,plan=current
+        if not any(f["id"]==payload["fixture"] for _,f in await self.scorecard_candidates(
+                guild,season,plan,message.channel.id,message.created_at.timestamp())):
+            return "Match no longer eligible; no result overwritten"
+        stage,f=planner.find_match(plan,payload["fixture"])
+        if {payload["winner"],payload["loser"]}!={f["a"],f["b"]}:
+            raise planner.PlanError("Scorecard teams no longer match.")
+        mode=self.store.mode(guild.id,"winner")
+        if mode=="stopped":
+            return "Winner detection stopped"
+        if mode=="approval" and not payload.get("approved"):
+            self.store.defer_approval(job)
+            return "Awaiting winner approval"
+        planner.record_result(plan,f["id"],"a" if f["a"]==payload["winner"] else "b")
+        f["result_evidence"]={k:payload[k] for k in ("winner","margin","source","channel")}
+        f["flow_event"]={"revision":revision+1,"features":[k for k in ("results","points") if self.store.mode(guild.id,k)!="stopped"]}
+        self.cog.store.save(guild.id,season,revision,plan)
+        self.cog.wake.set()
+        return f"Official result saved: {f['winner']} {payload['margin']}"
 
     async def import_stats(self,guild,season,stage,f,payload):
         from .stats import parse_raw_stats
@@ -354,13 +454,13 @@ class Publisher:
             raise planner.PlanError("Leaderboard module unavailable.")
         if competition not in comps.catalog(self.bot.db,guild.id):
             raise planner.PlanError("Stats competition is archived.")
-        view=LeaderboardView(cog,SimpleNamespace(guild=guild,author=guild.me),modern_background=True)
+        view=LeaderboardView(cog,SimpleNamespace(guild=guild,author=SimpleNamespace(id=0,name="Use +lb for your rank",display_avatar=None)),modern_background=True)
         try:
             view.competition=competition
             view.metrics=LAST_GATE_METRICS if competition==comps.GATE else METRICS
             view.category={"highest":"Batting","wickets":"Bowling","fantasy":"Fantasy Points"}[metric]
-            view.metric_key=metric
-            view.metric_label=flow.FEATURES[metric]
+            view.metric_key={"highest":"runs","wickets":"wickets","fantasy":"fantasy"}[metric]
+            view.metric_label=dict(view.metrics[view.category])[view.metric_key]
             view.page=0
             view.rows_by_user=cog._rows(guild.id,competition)
             view.fielding_by_user=cog._fielding_rows(guild.id,competition)
@@ -373,5 +473,5 @@ class Publisher:
             raise planner.PlanError("Expected a leaderboard image.")
         channel=self.channel(guild,metric)
         await self.upsert(guild,season,f"lb:{competition}:{metric}",channel,
-                          f"**{comps.label(self.bot.db,guild.id,competition)} — {flow.FEATURES[metric].upper()}**",card)
+                          f"**{flow.FEATURES[metric].upper()}**\n{comps.label(self.bot.db,guild.id,competition)}",card)
         return f"Updated {flow.FEATURES[metric]} using the +lb renderer"
