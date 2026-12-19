@@ -29,9 +29,22 @@ def group_name(group):
     return chr(64+group) if group <= 26 else str(group)
 
 
+def match_numbers(plan):
+    """Absolute, stable match numbers in the old round/group order."""
+    result={}
+    offset=0
+    for stage in plan["stages"]:
+        ordered=sorted(stage["fixtures"],key=lambda f:(f["round"],f["group"] or 0,int(f["id"].split("-M")[-1])))
+        result.update({f["id"]:offset+i for i,f in enumerate(ordered,1)})
+        offset += planner.fixture_count(stage)
+    return result
+
+
 def match_no(plan, fixture_id):
-    stage, fixture = planner.find_match(plan, fixture_id)
-    return sum(planner.fixture_count(st) for st in plan["stages"] if st["id"] < stage["id"]) + int(fixture["id"].split("-M")[-1])
+    try:
+        return match_numbers(plan)[fixture_id]
+    except KeyError as exc:
+        raise planner.PlanError("Unknown match.") from exc
 
 
 def rounds(plan):
@@ -111,12 +124,14 @@ class FlowStore:
                     guild INTEGER,season INTEGER,post_key TEXT,channel INTEGER,message INTEGER,
                     PRIMARY KEY(guild,season,post_key));
                 CREATE TABLE IF NOT EXISTS planner_flow_release(
-                    guild INTEGER,season INTEGER,fixture TEXT,channel INTEGER,
+                    guild INTEGER,season INTEGER,fixture TEXT,channel INTEGER,released_at REAL NOT NULL DEFAULT 0,
                     PRIMARY KEY(guild,season,fixture));
                 CREATE TABLE IF NOT EXISTS planner_flow_raw(
                     guild INTEGER,season INTEGER,fixture TEXT,source INTEGER UNIQUE,channel INTEGER,
                     PRIMARY KEY(guild,season,fixture));
             """)
+            if "released_at" not in {r[1] for r in db.execute("PRAGMA table_info(planner_flow_release)")}:
+                db.execute("ALTER TABLE planner_flow_release ADD COLUMN released_at REAL NOT NULL DEFAULT 0")
             # Interrupted remote sends must be reviewed, not replayed blindly.
             db.execute("UPDATE planner_flow_jobs SET state='error',note='Interrupted; verify Discord before retrying' WHERE state='running'")
 
@@ -213,8 +228,12 @@ class FlowStore:
                        (guild,season,key,channel,message))
     def release(self,guild,season,fixtures):
         with self.tx() as db:
-            db.executemany("INSERT OR IGNORE INTO planner_flow_release VALUES(?,?,?,?)",
-                           [(guild,season,fid,cid) for fid,cid in fixtures])
+            db.executemany("INSERT OR IGNORE INTO planner_flow_release(guild,season,fixture,channel,released_at) VALUES(?,?,?,?,?)",
+                           [(guild,season,fid,cid,time.time()) for fid,cid in fixtures])
+    def released_at(self,guild,season,fixture):
+        with self.tx() as db:
+            row=db.execute("SELECT released_at FROM planner_flow_release WHERE guild=? AND season=? AND fixture=?",(guild,season,fixture)).fetchone()
+            return float(row[0]) if row else 0.0
     def released(self,guild,season,channel=None,unlinked=False):
         with self.tx() as db:
             query="SELECT r.fixture,r.channel FROM planner_flow_release r WHERE r.guild=? AND r.season=?"
