@@ -89,6 +89,9 @@ class AutoLock(commands.Cog):
             await self._apply_lock(guild_id, channel_id)
 
     async def _apply_lock(self, guild_id, channel_id):
+        planner = self.bot.get_cog("TournamentAdmin")
+        if planner is not None and planner.manages_stadium(guild_id, channel_id):
+            return  # new dashboard owns the mode for released tournament stadiums
         # Recheck the setting so a pending task cannot lock a channel after
         # auto-lock has been disabled during the delay.
         row = self.db.execute(
@@ -141,6 +144,25 @@ class AutoLock(commands.Cog):
             )
         except (discord.Forbidden, discord.HTTPException) as exc:
             print(f"[autolock] notification failed: {type(exc).__name__}", flush=True)
+
+    async def planner_lock(self, channel):
+        """Apply an approved tournament lock, without enabling the legacy listener."""
+        guild_id, channel_id = channel.guild.id, channel.id
+        async with self._channel_lock(guild_id,channel_id):
+            row = self.db.execute(
+                "SELECT * FROM autolock_channels WHERE guild_id=? AND channel_id=?",
+                (guild_id,channel_id)).fetchone()
+            if row is None or not row["locked_by_autolock"]:
+                original = channel.overwrites_for(channel.guild.default_role).send_messages
+                self.db.execute(
+                    """INSERT INTO autolock_channels(guild_id,channel_id,enabled,original_send_messages,locked_by_autolock)
+                       VALUES(?,?,0,?,1) ON CONFLICT(guild_id,channel_id) DO UPDATE SET
+                       original_send_messages=excluded.original_send_messages,locked_by_autolock=1""",
+                    (guild_id,channel_id,None if original is None else int(original)))
+                self.db.commit()
+            await self._set_channel_permission(channel,False,"Tournament automation: verified raw statistics")
+            await channel.send("🔒 Channel locked automatically after HandCricket posted the raw match statistics.",
+                               allowed_mentions=discord.AllowedMentions.none())
 
     @commands.command(name="autolock")
     async def autolock(self, ctx, channel: discord.TextChannel = None):
@@ -221,7 +243,7 @@ class AutoLock(commands.Cog):
                 "SELECT * FROM autolock_channels WHERE guild_id=? AND channel_id=?",
                 (ctx.guild.id, channel.id),
             ).fetchone()
-            if row is None or not row["enabled"]:
+            if row is None or (not row["enabled"] and not row["locked_by_autolock"]):
                 return await ctx.reply(f"Auto-lock is already disabled for {channel.mention}.", mention_author=False,
                                         allowed_mentions=discord.AllowedMentions.none())
             try:
@@ -301,6 +323,9 @@ class AutoLock(commands.Cog):
         if message.guild is None or not isinstance(message.channel, discord.TextChannel):
             return
         if RAW_STATS_MARKER not in (message.content or ""):
+            return
+        planner = self.bot.get_cog("TournamentAdmin")
+        if planner is not None and planner.manages_stadium(message.guild.id, message.channel.id):
             return
         row = self.db.execute(
             "SELECT delay_seconds FROM autolock_channels WHERE guild_id=? AND channel_id=? AND enabled=1",
