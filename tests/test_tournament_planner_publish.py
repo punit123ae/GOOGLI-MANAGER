@@ -170,3 +170,64 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
                 await self.pub.leaderboard(self.guild,self.sid,metric,"MAIN TOURNAMENT")
         self.assertEqual(called,[("Batting","highest","Highest Runs"),("Bowling","wickets","Highest Wickets"),("Fantasy Points","fantasy","Most Fantasy Points")])
         self.assertEqual(send.await_count,3)
+
+    async def test_real_leaderboard_images(self):
+        from cogs import lb
+        self.admin.flow.put(1,"channel:leaderboards",55)
+        row={"match":1,"imported_at":1.0,"runs":48,"balls_faced":24,
+             "runs_conceded":20,"balls_bowled":12,"wickets":2,"not_out":False}
+        cog=SimpleNamespace(bot=self.bot,_rows=lambda *args:{1:[row]},
+                            _fielding_rows=lambda *args:{},_batter_impact_rows=lambda *args:{},
+                            avatar_bytes=AsyncMock(return_value=None),guild_icon_bytes=AsyncMock(return_value=None))
+        self.cogs["LeaderboardCog"]=cog
+        with patch("cogs.brand.display_brand",return_value="Kashmir Titans"),patch.object(self.pub,"upsert",AsyncMock()) as send:
+            for metric in ("highest","wickets","fantasy"):
+                await self.pub.leaderboard(self.guild,self.sid,metric,"MAIN TOURNAMENT")
+                card=send.call_args.args[5]
+                im=Image.open(card.fp)
+                self.assertEqual(im.format,"JPEG")
+                self.assertGreater(im.width,600)
+                im.verify()
+
+    async def test_planner_lock_keeps_recovery_record_and_legacy_mode(self):
+        from cogs.autolock import AutoLock
+        self.db.row_factory=sqlite3.Row
+        cog=AutoLock(self.bot)
+        self.cogs["TournamentAdmin"]=self.admin
+        self.channel.guild=SimpleNamespace(id=1,default_role=object())
+        self.channel.overwrites_for=Mock(return_value=SimpleNamespace(send_messages=True))
+        with patch.object(cog,"_set_channel_permission",AsyncMock()) as setter:
+            await cog.planner_lock(self.channel)
+            setter.assert_awaited_once()
+        row=self.db.execute("SELECT * FROM autolock_channels").fetchone()
+        self.assertEqual((row["enabled"],row["locked_by_autolock"],row["original_send_messages"]),(0,1,1))
+        self.admin.flow.release(1,self.sid,[(self.plan["stages"][0]["fixtures"][0]["id"],55)])
+        self.db.execute("UPDATE autolock_channels SET enabled=1")
+        self.db.commit()
+        with patch.object(cog,"_set_channel_permission",AsyncMock()) as setter:
+            await cog._apply_lock(1,55)
+            setter.assert_not_awaited()
+
+    async def test_raw_listener_trusted_home_stadium_and_release(self):
+        from cogs import stats,lb
+        fixture=self.plan["stages"][0]["fixtures"][0]
+        self.admin.flow.set_mode(1,"stats","approval")
+        self.admin.flow.set_mode(1,"lock","automatic")
+        self.admin.flow.release(1,self.sid,[(fixture["id"],55)])
+        roster={1:{"name":fixture["a"],"members":[1]},2:{"name":fixture["b"],"members":[2]}}
+        message=SimpleNamespace(guild=self.guild,channel=self.channel,author=SimpleNamespace(id=0),id=123,
+                                content=publish.RAW_MARKER)
+        with patch.object(publish,"team_locations",return_value=(self.team_roles,self.stadiums)), \
+             patch.object(stats,"parse_raw_stats",return_value=[(1,0,0,0,0,0,False),(2,0,0,0,0,0,False)]), \
+             patch.object(lb,"_team_rosters",return_value=roster):
+            await self.admin.on_message(message)
+            self.assertEqual(self.admin.flow.rows(1,self.sid),[])
+            message.author.id=publish.TRUSTED_STATS_AUTHOR
+            message.channel=SimpleNamespace(id=56)
+            await self.admin.on_message(message)
+            self.assertEqual(self.admin.flow.rows(1,self.sid),[])
+            message.channel=self.channel
+            await self.admin.on_message(message)
+            await self.admin.on_message(message)
+        jobs={r["feature"]:r["state"] for r in self.admin.flow.rows(1,self.sid)}
+        self.assertEqual(jobs,{"stats":"approval","lock":"pending"})
