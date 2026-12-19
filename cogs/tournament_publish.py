@@ -42,14 +42,14 @@ def team_locations(guild_id):
     return roles,stadiums
 
 
-def fixture_info(guild,plan,f,roles,stadiums,strict=True):
+def fixture_info(guild,plan,f,roles,stadiums,strict=True,numbers=None):
     a,b=roles.get(norm(f["a"])),roles.get(norm(f["b"]))
     cid=stadiums.get(norm(f["a"]))
     role_a,role_b=guild.get_role(a or 0),guild.get_role(b or 0)
     channel=guild.get_channel(cid or 0)
     if strict and (not role_a or not role_b or a==b or not isinstance(channel,discord.TextChannel)):
         raise planner.PlanError(f"Missing/distinct team roles or home stadium for {f['a']} vs {f['b']}. Configure them before posting.")
-    return {"match_no":str(flow.match_no(plan,f["id"])),"role_a":a,"role_b":b,
+    return {"match_no":str((numbers or flow.match_numbers(plan))[f["id"]]),"role_a":a,"role_b":b,
             "channel_id":cid,"group":flow.group_name(f["group"]),
             "role_a_obj":role_a,"role_b_obj":role_b,"channel":channel}
 
@@ -59,6 +59,7 @@ def schedule_messages(guild,plan,stage,rnd,roles,stadiums,strict=True):
     from .groups import VS_EMOJI
     fixtures=[f for f in stage["fixtures"] if f["round"]==rnd]
     output=[]
+    numbers=flow.match_numbers(plan)
     for group in sorted({f["group"] for f in fixtures},key=lambda v:v or 0):
         rows=[f for f in fixtures if f["group"]==group]
         group_label=flow.group_name(group)
@@ -77,7 +78,7 @@ def schedule_messages(guild,plan,stage,rnd,roles,stadiums,strict=True):
                 part+=1
             lines=[head]; pings=[]; records=[]
         for f in rows:
-            x=fixture_info(guild,plan,f,roles,stadiums,strict)
+            x=fixture_info(guild,plan,f,roles,stadiums,strict,numbers)
             a=x["role_a_obj"].mention if x["role_a_obj"] else f"**{f['a']}**"
             b=x["role_b_obj"].mention if x["role_b_obj"] else f"**{f['b']}**"
             venue=f" in <#{x['channel_id']}>" if x["channel_id"] and x["channel"] else ""
@@ -144,7 +145,7 @@ class Publisher:
             return None
         return channel
 
-    async def upsert(self,guild,season,key,channel,content,card=None,pings=None,view=None):
+    async def upsert(self,guild,season,key,channel,content,card=None,pings=None,view=None,embed=None):
         current=self.store.post(guild.id,season,key)
         if current and current[0]==channel.id:
             old_cid,mid=current
@@ -159,6 +160,8 @@ class Publisher:
             kwargs={"content":content,"allowed_mentions":NONE}
             if card:
                 kwargs["attachments"]=[card]
+            if embed is not None:
+                kwargs["embed"]=embed
             if view is not None:
                 kwargs["view"]=view
             await msg.edit(**kwargs)
@@ -166,6 +169,8 @@ class Publisher:
         kwargs={"content":content,"allowed_mentions":discord.AllowedMentions(everyone=False,users=False,roles=pings or [],replied_user=False)}
         if card:
             kwargs["file"]=card
+        if embed is not None:
+            kwargs["embed"]=embed
         if view is not None:
             kwargs["view"]=view
         msg=await channel.send(**kwargs)
@@ -228,13 +233,18 @@ class Publisher:
             live=md.db.execute("SELECT * FROM matchday_negotiations WHERE guild_id=? AND channel_id=? AND status IN ('open','awaiting','approved','confirmed') ORDER BY id DESC LIMIT 1",
                                (guild.id,x["channel_id"])).fetchone()
             if live:
-                if str(live["match_no"])==x["match_no"] and int(live["role_a_id"])==x["role_a"] and int(live["role_b_id"])==x["role_b"]:
+                released_at=self.store.released_at(guild.id,season,f["id"])
+                if (str(live["match_no"])==x["match_no"] and int(live["role_a_id"])==x["role_a"]
+                    and int(live["role_b_id"])==x["role_b"] and released_at>0
+                    and float(live["opened_at"])>=released_at-1):
                     return "Match negotiation already exists"
+                numbers=flow.match_numbers(plan)
                 previous=next((pf for st in plan["stages"] for pf in st["fixtures"]
-                               if str(flow.match_no(plan,pf["id"]))==str(live["match_no"])
+                               if str(numbers[pf["id"]])==str(live["match_no"])
                                and (pf["a"],pf["b"])==(live["team_a_name"],live["team_b_name"])
                                and pf["winner"] is not None
-                               and (pf["id"],x["channel_id"]) in self.store.released(guild.id,season)),None)
+                               and (pf["id"],x["channel_id"]) in self.store.released(guild.id,season)
+                               and 0 < self.store.released_at(guild.id,season,pf["id"]) <= float(live["opened_at"])+1),None)
                 if previous is None:
                     raise planner.PlanError("Stadium already has another active negotiation; resolve it first.")
                 if live["match_id"] and md.db.execute("SELECT 1 FROM matches WHERE id=? AND status='scheduled'",(live["match_id"],)).fetchone():
@@ -316,7 +326,7 @@ class Publisher:
             cog.store_import(message.id,guild.id,self.bot.user.id,key,rows,{}, {},snapshot)
         text=(f"**Raw Stats Report — Match {flow.match_no(current[2],f['id'])}**\n"
               f"**Competition:** {comps.label(self.bot.db,guild.id,key)}\n"
-              f"**Teams:** {f['a']} vs {f['b']}\n**Players imported:** {len(rows)}\n"
+              f"**Teams:** {f['a']} vs {f['b']}\n**Players:** {len(rows)} · {'Already imported; no duplicate saved' if prior else 'Imported'}\n"
               f"**Source:** [Raw statistics]({message.jump_url})\n"
               "**Catch scan:** Not included in automatic import.")
         from .stats import fantasy_raw_points
@@ -331,7 +341,8 @@ class Publisher:
                 reports.append(f"**Match {flow.match_no(current[2],f['id'])} — Raw Stats (continued)**")
             reports[-1]+=line
         for i,body in enumerate(reports):
-            await self.upsert(guild,season,f"stats:{f['id']}:{i}",report,body)
+            embed=discord.Embed(title=f"📊 Raw Stats Report — Match {flow.match_no(current[2],f['id'])}",description=body,color=discord.Color.from_rgb(55,150,255))
+            await self.upsert(guild,season,f"stats:{f['id']}:{i}",report,None,embed=embed)
         for metric in ("highest","wickets","fantasy"):
             self.store.enqueue(guild.id,season,metric,str(message.id),{"competition":key})
         return f"Imported {len(rows)} players and posted report"
