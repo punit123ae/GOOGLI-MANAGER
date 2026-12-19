@@ -14,6 +14,7 @@ from discord.ext import commands
 from . import tournament_planner as planner
 from . import tournament_flow as flow
 from . import tournament_publish as publish
+from . import tournament_winner as winner
 from .utility import is_real_bot_owner, has_command_whitelist
 
 MENTIONS = discord.AllowedMentions.none()
@@ -169,6 +170,12 @@ class TournamentAdmin(commands.Cog):
                         payload={"fixture":f["id"],"winner":f["winner"]} if feature=="results" else {"stage":stage["id"]}
                         key=f"{f['id']}:{event['revision']}" if feature=="results" else f"{stage['id']}:{event['revision']}"
                         self.flow.enqueue(guild.id,sid,feature,key,payload)
+        # Refresh old leaderboard posts once with the corrected +lb metric,
+        # retaining their message IDs and respecting each publication mode.
+        for post_key in self.flow.leaderboard_posts(guild.id,sid):
+            competition,metric=post_key[3:].rsplit(":",1)
+            if metric in ("highest","wickets","fantasy"):
+                self.flow.enqueue(guild.id,sid,metric,"metric-v2:"+competition,{"competition":competition})
         # Bound work per tick; a failed remote operation never loops blindly.
         for _ in range(15):
             fresh=self.store.current(guild.id)
@@ -198,11 +205,11 @@ class TournamentAdmin(commands.Cog):
                     continue
                 try:
                     payload=json.loads(job["payload"])
-                    detail=(" · "+str(payload["winner"])) if "winner" in payload else ""
+                    detail=(" · "+str(payload["winner"])+" "+payload.get("margin","")) if "winner" in payload else ""
                     if "source" in payload:
-                        detail+=f" · [Raw statistics](https://discord.com/channels/{guild.id}/{payload['channel']}/{payload['source']})"
+                        detail+=f" · [{'Scorecard' if flow.mode_feature(job['feature'])=='winner' else 'Raw statistics'}](https://discord.com/channels/{guild.id}/{payload['channel']}/{payload['source']})"
                     await self.publisher.upsert(guild,sid,key,channel,
-                        f"**{flow.FEATURES[job['feature']]} · {job['work_key']}**{detail}\n"
+                        f"**{flow.feature_label(job['feature'])} · {job['work_key']}**{detail}\n"
                         f"{'Awaiting approval' if job['state']=='approval' else 'Needs review'}: {job['note'] or 'Open +auto → Approvals.'}",
                         view=NoticeView(self,guild.id,sid,job["id"]) if job["state"]=="approval" else None)
                 except discord.HTTPException:
@@ -212,8 +219,31 @@ class TournamentAdmin(commands.Cog):
         active=self.store.current(guild_id)
         return bool(active and self.flow.released(guild_id,active[0],channel_id))
 
+    async def observe_scorecard(self,message):
+        if not winner.direct_scorecard_images(message):
+            return
+        guild=message.guild
+        if self.flow.mode(guild.id,"winner")=="stopped":
+            return
+        active=self.store.current(guild.id)
+        if not active:
+            return
+        sid,_,plan=active
+        try:
+            candidates=await self.publisher.scorecard_candidates(guild,sid,plan,message.channel.id,message.created_at.timestamp())
+            if candidates:
+                self.flow.enqueue(guild.id,sid,"winner_scan",str(message.id),{"source":message.id,"channel":message.channel.id})
+                self.wake.set()
+        except (ValueError,sqlite3.Error,FileNotFoundError,AttributeError):
+            return
+
+    @commands.Cog.listener()
+    async def on_message_edit(self,before,after):
+        await self.observe_scorecard(after)
+
     @commands.Cog.listener()
     async def on_message(self,message):
+        await self.observe_scorecard(message)
         guild=message.guild
         if guild is None or message.author.id!=publish.TRUSTED_STATS_AUTHOR or publish.RAW_MARKER not in (message.content or ""):
             return
@@ -703,7 +733,7 @@ class JobsView(StaffView):
                 self.rows+=self.cog.flow.rows(self.guild,self.season,("done","rejected","stopped","pending"),25-len(self.rows))
         if self.job_id not in {r["id"] for r in self.rows}:
             self.job_id=None
-        self.menu.options=[discord.SelectOption(label=f"{flow.FEATURES[r['feature']]} · {r['work_key']}"[:100],value=str(r["id"]),
+        self.menu.options=[discord.SelectOption(label=f"{flow.feature_label(r['feature'])} · {r['work_key']}"[:100],value=str(r["id"]),
                            description=(r["state"]+" — "+r["note"])[:100],default=r["id"]==self.job_id) for r in self.rows] or [discord.SelectOption(label="No jobs",value="none")]
         self.menu.disabled=not self.rows
 
@@ -712,12 +742,12 @@ class JobsView(StaffView):
         if selected:
             payload=json.loads(selected["payload"])
             details=[]
-            for key in ("fixture","winner","stage","round","competition"):
+            for key in ("fixture","winner","margin","stage","round","competition"):
                 if key in payload:
                     details.append(f"**{key.title()}:** {payload[key]}")
             if "source" in payload and "channel" in payload:
-                details.append(f"[Review raw statistics](https://discord.com/channels/{self.guild}/{payload['channel']}/{payload['source']})")
-            return f"**{flow.FEATURES[selected['feature']]} · {selected['work_key']}**\nState: {selected['state']}\n{selected['note'] or 'No additional details.'}\n"+"\n".join(details)
+                details.append(f"[Review {'scorecard' if flow.mode_feature(selected['feature'])=='winner' else 'raw statistics'}](https://discord.com/channels/{self.guild}/{payload['channel']}/{payload['source']})")
+            return f"**{flow.feature_label(selected['feature'])} · {selected['work_key']}**\nState: {selected['state']}\n{selected['note'] or 'No additional details.'}\n"+"\n".join(details)
         return "**Automation activity / approvals**\nSelect a job. Failed deliveries must be reviewed before retrying."
 
     async def choose(self,interaction):
