@@ -133,3 +133,13 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(job["feature"],"stats")
         self.store.finish(job,"done")
         self.assertIsNone(self.store.claim(1,10))
+
+    def test_match_numbers_follow_round_then_group(self):
+        x=p.validate_plan("Cup",[f"T{i}" for i in range(8)],
+            [dict(competition="Main",name="Groups",source="all",kind="league",groups=2,legs=1,top=2)])
+        p.refresh(x)
+        st=x["stages"][0]
+        first=[r for r in st["fixtures"] if r["round"]==1]
+        self.assertEqual([f.match_no(x,r["id"]) for r in first],[1,2,3,4])
+        later=[r for r in st["fixtures"] if r["round"]==2]
+        self.assertEqual([f.match_no(x,r["id"]) for r in later],[5,6,7,8])
