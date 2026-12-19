@@ -1,10 +1,14 @@
 name: Tournament planner checks
 on:
   push:
-    branches: [tournament-planner-rewrite, main]
+    branches: [tournament-planner-rewrite, tournament-publishing-v2, main]
     paths:
       - 'cogs/tournament_planner.py'
       - 'cogs/tournament_admin.py'
+      - 'cogs/tournament_flow.py'
+      - 'cogs/tournament_publish.py'
+      - 'cogs/points table.py'
+      - 'cogs/autolock.py'
       - 'tests/test_tournament_planner*.py'
       - 'bot.py'
       - '.github/workflows/tournament-planner.yml'
@@ -18,4 +22,4 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install 'discord.py==2.7.1' 'Pillow==13.0.0'
       - run: python -m unittest discover -s tests -p 'test_tournament_planner*.py' -v
-      - run: python -m py_compile cogs/tournament_planner.py cogs/tournament_admin.py bot.py
+      - run: python -m py_compile cogs/tournament_*.py cogs/autolock.py 'cogs/points table.py' bot.py
