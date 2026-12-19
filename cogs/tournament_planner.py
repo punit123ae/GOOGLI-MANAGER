@@ -294,6 +294,7 @@ def correct_result(plan, fixture_id, side):
     if f["winner"] == f[side]:
         raise PlanError("That team is already the recorded winner.")
     f["winner"] = f[side]
+    f.pop("result_evidence",None)
     stage["qualified"] = None
     stage["eliminated"] = None
     stage["tie_orders"] = {}
