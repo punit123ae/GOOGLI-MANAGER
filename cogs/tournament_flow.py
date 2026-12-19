@@ -12,10 +12,17 @@ from . import tournament_planner as planner
 FEATURES = {
     "schedule": "Post schedule", "open": "Open matches",
     "lock": "Lock stadium after raw stats", "stats": "Import raw stats",
-    "results": "Publish results", "points": "Publish points tables",
+    "winner": "Detect winner from scorecard", "results": "Publish results", "points": "Publish points tables",
     "highest": "Highest Runs", "wickets": "Highest Wickets", "fantasy": "Most Fantasy Points",
 }
 MODES = ("automatic", "approval", "stopped")
+# Read-only OCR work uses the winner toggle, not a separate user-facing mode.
+def mode_feature(feature):
+    return "winner" if feature=="winner_scan" else feature
+
+def feature_label(feature):
+    return "Read scorecard" if feature=="winner_scan" else FEATURES[feature]
+
 CHANNELS = {
     "schedule": "Schedule", "stats": "Raw stats report", "results": "Results",
     "points": "Points tables", "leaderboards": "All leaderboard images", "highest": "Highest Runs", "wickets": "Highest Wickets",
@@ -129,6 +136,9 @@ class FlowStore:
                 CREATE TABLE IF NOT EXISTS planner_flow_raw(
                     guild INTEGER,season INTEGER,fixture TEXT,source INTEGER UNIQUE,channel INTEGER,
                     PRIMARY KEY(guild,season,fixture));
+                CREATE TABLE IF NOT EXISTS planner_flow_scorecards(
+                    guild INTEGER,season INTEGER,fixture TEXT,source INTEGER UNIQUE,digest TEXT,
+                    UNIQUE(guild,digest));
             """)
             if "released_at" not in {r[1] for r in db.execute("PRAGMA table_info(planner_flow_release)")}:
                 db.execute("ALTER TABLE planner_flow_release ADD COLUMN released_at REAL NOT NULL DEFAULT 0")
@@ -158,7 +168,7 @@ class FlowStore:
         with self.tx() as db:
             db.execute("INSERT INTO planner_flow_config VALUES(?,?,?) ON CONFLICT(guild,key) DO UPDATE SET value=excluded.value",(guild,key,json.dumps(value)))
     def mode(self,guild,feature):
-        return self.get(guild,"mode:"+feature,"stopped")
+        return self.get(guild,"mode:"+mode_feature(feature),"stopped")
     def set_mode(self,guild,feature,mode):
         if feature not in FEATURES or mode not in MODES:
             raise ValueError("Unknown automation setting.")
@@ -170,18 +180,20 @@ class FlowStore:
                            ("approval" if mode=="approval" else "stopped",guild,feature))
             if mode=="stopped":
                 db.execute("UPDATE planner_flow_jobs SET state='stopped' WHERE guild=? AND feature=? AND state='approval'",(guild,feature))
+                if feature=="winner":
+                    db.execute("UPDATE planner_flow_jobs SET state='stopped' WHERE guild=? AND feature='winner_scan' AND state='pending'",(guild,))
             elif mode=="automatic":
                 db.execute("UPDATE planner_flow_jobs SET state='pending' WHERE guild=? AND feature=? AND state='approval'",(guild,feature))
     def enqueue(self,guild,season,feature,key,payload,manual=False):
-        if feature not in FEATURES:
+        if mode_feature(feature) not in FEATURES:
             raise ValueError("Unknown feature.")
         payload=dict(payload,manual=manual)
         with self.tx() as db:
-            row=db.execute("SELECT value FROM planner_flow_config WHERE guild=? AND key=?",(guild,"mode:"+feature)).fetchone()
+            row=db.execute("SELECT value FROM planner_flow_config WHERE guild=? AND key=?",(guild,"mode:"+mode_feature(feature))).fetchone()
             mode=json.loads(row[0]) if row else "stopped"
             if not manual and mode=="stopped":
                 return None
-            state="pending" if manual or mode=="automatic" else "approval"
+            state="pending" if manual or mode=="automatic" or feature=="winner_scan" else "approval"
             db.execute("INSERT OR IGNORE INTO planner_flow_jobs(guild,season,feature,work_key,payload,state) VALUES(?,?,?,?,?,?)",
                        (guild,season,feature,key,json.dumps(payload),state))
             existing=db.execute("SELECT * FROM planner_flow_jobs WHERE guild=? AND season=? AND feature=? AND work_key=?",(guild,season,feature,key)).fetchone()
@@ -211,8 +223,26 @@ class FlowStore:
             db.execute("UPDATE planner_flow_jobs SET state=?,note=? WHERE id=? AND state='running'",(state,str(note)[:400],job["id"]))
     def decide(self,guild,season,job_id,approve):
         with self.tx() as db:
-            return bool(db.execute("UPDATE planner_flow_jobs SET state=? WHERE id=? AND guild=? AND season=? AND state='approval'",
-                                   ("pending" if approve else "rejected",job_id,guild,season)).rowcount)
+            return bool(db.execute("UPDATE planner_flow_jobs SET state=?,payload=json_set(payload,'$.approved',?) WHERE id=? AND guild=? AND season=? AND state='approval'",
+                                   ("pending" if approve else "rejected",int(approve),job_id,guild,season)).rowcount)
+    def defer_approval(self,job):
+        with self.tx() as db:
+            return bool(db.execute("UPDATE planner_flow_jobs SET state='approval',note='Mode changed; review detected winner' WHERE id=? AND state='running'",(job["id"],)).rowcount)
+
+    def reserve_scorecard(self,guild,season,fixture,source,digest):
+        with self.tx() as db:
+            db.execute("INSERT OR IGNORE INTO planner_flow_scorecards VALUES(?,?,?,?,?)",(guild,season,fixture,source,digest))
+            row=db.execute("SELECT guild,season,fixture,digest FROM planner_flow_scorecards WHERE source=?",(source,)).fetchone()
+            return bool(row and tuple(row)==(guild,season,fixture,digest))
+
+    def scorecard_reserved(self,guild,season,fixture,source,digest):
+        with self.tx() as db:
+            return bool(db.execute("SELECT 1 FROM planner_flow_scorecards WHERE guild=? AND season=? AND fixture=? AND source=? AND digest=?",
+                                   (guild,season,fixture,source,digest)).fetchone())
+
+    def leaderboard_posts(self,guild,season):
+        with self.tx() as db:
+            return [r[0] for r in db.execute("SELECT post_key FROM planner_flow_posts WHERE guild=? AND season=? AND post_key LIKE 'lb:%'",(guild,season))]
     def retry(self,guild,season,job_id):
         # Only explicit operator action may retry a failed operation.
         with self.tx() as db:
