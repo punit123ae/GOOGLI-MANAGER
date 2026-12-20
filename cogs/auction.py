@@ -26,7 +26,9 @@ GOLD, GREEN, RED, BLUE = 0xFFCE5A, 0x3EE0AC, 0xFF6470, 0x64B9FF
 # needs a moment to travel to the bot, so it must still be able to extend the clock.
 CLOSE_GRACE = 0.0  # configured timer is the actual bidding window
 BID_ANNOUNCE_WINDOW = 0.1  # only the latest accepted bid in a 100ms burst is announced
-BOARD_UPDATE_WINDOW = 2.5
+BOARD_UPDATE_WINDOW = 2.5  # group changes before reading current state
+BOARD_EDIT_INTERVAL = 10.0  # conservative minimum between edits of the same board
+BOARD_CHANNEL_INTERVAL = 0.6  # spread edits when several boards share a channel
 
 HELP = (
     "**Set up**\n"
@@ -322,7 +324,7 @@ class Auction(commands.Cog):
         self.warned, self.board_sig = {}, {}
         self.bid_announce_tasks, self.bid_announce_state = {}, {}
         self.active_bid_messages = {}
-        self.bid_clock_tasks = {}
+        self.board_edit_after, self.board_channel_after = {}, {}
         self.board_dirty = set()
         self.channel_cache = {}
         self.posting = set()
@@ -333,7 +335,7 @@ class Auction(commands.Cog):
         self.bot.loop.create_task(self._restore())
 
     def cog_unload(self):
-        for t in list(self.loops.values()) + list(self.board_task.values()) + list(self.bid_announce_tasks.values()) + list(self.bid_clock_tasks.values()):
+        for t in list(self.loops.values()) + list(self.board_task.values()) + list(self.bid_announce_tasks.values()):
             t.cancel()
         self.db.close()
 
@@ -563,14 +565,11 @@ class Auction(commands.Cog):
     def close_stamp(self, a):
         return math.ceil(self.close_deadline(a))
 
-    def seconds_left(self, a):
-        return max(0, math.ceil(self.close_deadline(a) - time.time()))
-
-    def bid_clock_text(self, a, seconds=None):
-        seconds = self.seconds_left(a) if seconds is None else seconds
-        if not seconds:
-            return "0 seconds — closing"
-        return f"In {seconds} {'second' if seconds == 1 else 'seconds'}\n<t:{self.close_stamp(a)}:T>"
+    def bid_clock_text(self, a):
+        # Discord renders the relative timestamp itself. The database deadline
+        # still controls the sale; older bid messages describe their own window.
+        stamp = self.close_stamp(a)
+        return f"<t:{stamp}:R> (<t:{stamp}:T>)\nOnly if this bid remains the latest."
 
     def bid_key(self, a):
         if not a or a["status"] != "live" or not a["current_player"]:
@@ -738,31 +737,76 @@ class Auction(commands.Cog):
             for key, embed in self.board_embeds(a, kind):
                 await self._put_board(aid, kind, key, cid, embed)
 
+    def _board_retry_at(self, board_key, cid, mid):
+        entry = self.board_edit_after.get(board_key)
+        own = entry[2] if entry and entry[:2] == (cid, mid) else 0
+        return max(own, self.board_channel_after.get(cid, 0))
+
+    def _board_cooldown(self, board_key, cid, mid, retry_after=0):
+        # Start the interval after the request returns, including any retry
+        # time discord.py spent waiting. Never replay a backlog of old embeds.
+        now = time.monotonic()
+        self.board_edit_after[board_key] = (cid, mid, now + max(BOARD_EDIT_INTERVAL, retry_after))
+        self.board_channel_after[cid] = now + max(BOARD_CHANNEL_INTERVAL, retry_after)
+        if len(self.board_channel_after) > 128:
+            self.board_channel_after = {c: t for c, t in self.board_channel_after.items() if t > now}
+
     async def _put_board(self, aid, kind, key, cid, embed):
+        board_key = (aid, kind, key)
         sig = str(embed.to_dict()) if hasattr(embed, "to_dict") else str(vars(embed))
         row = self.eng.log_message(aid, kind, key)
-        if row and row["channel_id"] == cid and self.board_sig.get((aid, kind, key)) == sig:
+        if row and row["channel_id"] == cid and self.board_sig.get(board_key) == sig:
             return
+        if row and row["channel_id"] == cid:
+            if time.monotonic() < self._board_retry_at(board_key, cid, row["message_id"]):
+                # The worker will rebuild this board from current database
+                # state on its next eligible pass, including a final sale.
+                self.board_dirty.add(aid)
+                return
         await self.yield_to_bids(aid)
         ch = await self.get_channel_id(cid)
         if ch is None:
             return
+        # Settings can change while awaiting a channel lookup or bid send.
+        a = self.eng.get(aid)
+        if not a or self.eng.effective_logs(a).get(kind) != cid:
+            return
+        row = self.eng.log_message(aid, kind, key)
         try:
             if row and row["channel_id"] == cid:
+                mid = row["message_id"]
+                if self.board_sig.get(board_key) == sig:
+                    return
+                if time.monotonic() < self._board_retry_at(board_key, cid, mid):
+                    self.board_dirty.add(aid)
+                    return
+                retry_after = 0
                 try:
-                    await ch.get_partial_message(row["message_id"]).edit(embed=embed)
-                    self.board_sig[(aid, kind, key)] = sig
+                    await ch.get_partial_message(mid).edit(embed=embed)
+                    self.board_sig[board_key] = sig
                     return
                 except discord.NotFound:
                     pass  # recreate only if the old board really was deleted
-                except discord.HTTPException:
-                    log.warning("auction board %s edit failed; not creating a duplicate", kind)
+                except discord.HTTPException as exc:
+                    if exc.status == 429:
+                        headers = getattr(getattr(exc, "response", None), "headers", {})
+                        try:
+                            value = float(headers.get("Retry-After", 0))
+                            retry_after = value if math.isfinite(value) and value > 0 else 0
+                        except (TypeError, ValueError):
+                            pass
+                        self.board_dirty.add(aid)
+                    log.warning("auction %s: board %s edit failed (channel %s, message %s, HTTP %s); not creating a duplicate",
+                                aid, kind, cid, mid, exc.status)
                     return
+                finally:
+                    self._board_cooldown(board_key, cid, mid, retry_after)
             msg = await ch.send(embed=embed)
             self.eng.save_log_message(aid, kind, key, cid, msg.id)
-            self.board_sig[(aid, kind, key)] = sig
+            self.board_sig[board_key] = sig
+            self._board_cooldown(board_key, cid, msg.id)
         except discord.HTTPException:
-            log.warning("auction board %s could not be posted", kind)
+            log.warning("auction %s: board %s could not be posted in channel %s", aid, kind, cid)
 
     @staticmethod
     def fit_lines(lines, limit=3800):
@@ -931,41 +975,8 @@ class Auction(commands.Cog):
         if task and task is not asyncio.current_task():
             await task
 
-    async def tick_bid_clock(self, aid, key, msg, embed, snapshot, shown):
-        """One live clock per auction; skipped ticks are never queued."""
-        try:
-            while self.bid_key(self.eng.get(aid)) == key:
-                seconds = self.seconds_left(snapshot)
-                if seconds == 0:
-                    return
-                if seconds != shown:
-                    updated = embed.copy()
-                    for i, field in enumerate(updated.fields):
-                        if field.name == "Closes":
-                            updated.set_field_at(i, name="Closes", value=self.bid_clock_text(snapshot, seconds),
-                                                 inline=field.inline)
-                            break
-                    if self.bid_key(self.eng.get(aid)) != key:
-                        return
-                    try:
-                        await msg.edit(embed=updated)
-                    except discord.HTTPException:
-                        log.warning("auction %s: live clock edit failed; closing timestamp remains available", aid)
-                        return
-                    shown = seconds
-                await asyncio.sleep(1.0)
-        finally:
-            if self.bid_clock_tasks.get(aid) is asyncio.current_task():
-                self.bid_clock_tasks.pop(aid, None)
-
     async def retire_bid(self, aid, status):
-        task = self.bid_clock_tasks.pop(aid, None)
-        if task and not task.done():
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        """Mark only the latest announcement on a final close, undo or reset."""
         record = self.active_bid_messages.pop(aid, None)
         if not record:
             return
@@ -990,20 +1001,20 @@ class Auction(commands.Cog):
         e.add_field(name="Next bid", value=self.money(a, snapshot["next_bid"]))
         key = self.bid_key(a)
         live = key is not None and self.bid_key(self.eng.get(aid)) == key
-        shown = self.seconds_left(a)
         if live and a["deadline"]:
-            e.add_field(name="Closes", value=self.bid_clock_text(a, shown))
+            e.add_field(name="Closes", value=self.bid_clock_text(a))
         else:
             e.add_field(name="Bid window", value="Superseded or closed")
         msg = await self.say(a, embed=e)
         if not msg:
             log.warning("auction %s: accepted bid announcement could not be sent", aid)
-        await self.retire_bid(aid, "Superseded by a newer bid")
-        if msg and live:
-            self.active_bid_messages[aid] = (msg, e)
-            if self.bid_key(self.eng.get(aid)) == key and self.seconds_left(a) > 0:
-                self.bid_clock_tasks[aid] = self.bot.loop.create_task(
-                    self.tick_bid_clock(aid, key, msg, e, a, shown))
+        if msg:
+            # Newer announcements supersede older conditional timestamps.
+            # Editing every superseded message adds an avoidable PATCH for
+            # each burst, and a slow edit delays the next public announcement.
+            self.active_bid_messages.pop(aid, None)
+            if live and self.bid_key(self.eng.get(aid)) == key:
+                self.active_bid_messages[aid] = (msg, e)
         self.boards(aid)
 
     async def refresh_lot_soon(self, aid):
@@ -1785,8 +1796,9 @@ class Auction(commands.Cog):
             if task and not task.done():
                 task.cancel()
             self.pending_trades.pop(aid, None)
-            for key in [k for k in self.board_sig if k[0] == aid]:
-                self.board_sig.pop(key, None)
+            for cache in (self.board_sig, self.board_edit_after):
+                for key in [k for k in cache if k[0] == aid]:
+                    cache.pop(key, None)
         for cid, mid in doomed:
             ch = await self.get_channel_id(cid)
             try:

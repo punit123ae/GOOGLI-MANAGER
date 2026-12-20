@@ -108,7 +108,9 @@ def team_status(plan,team_name):
                 row=next(r for r in rows if r["team"]==team)
                 rank=rows.index(row)+1
                 remaining=sum(f["winner"] is None and team in (f["a"],f["b"]) for f in stage["fixtures"])
-                value=f" · RPWR {ranking.display(row.get('rpwr'))}" if planner.stage_method(stage)==ranking.RPWR else ""
+                method=planner.stage_method(stage)
+                value=(f" · {method.upper()} {ranking.display_metric(method,row.get(method))}"
+                       if method in (ranking.RPWR,ranking.NRR) else "")
                 out.append(f"{label} · Group {flow.group_name(group)} · Rank {rank}/{len(rows)} · {row['points']} pts{value} · {remaining} remaining · {status}")
                 continue
         out.append(f"{label} · {status}")

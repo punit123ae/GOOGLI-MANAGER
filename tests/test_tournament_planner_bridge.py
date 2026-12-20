@@ -61,6 +61,13 @@ class BridgeTests(unittest.TestCase):
         pages=flow.table_pages(fresh["stages"][0],10)
         self.assertEqual(sum(row["points"] for page in pages for row in page[3]),2)
 
+    def test_team_status_displays_nrr_for_nrr_stage(self):
+        _,_,plan=self.store.current(1)
+        p.set_ranking(plan,"Main","nrr")
+        lines=bridge.team_status(plan,"A")
+        self.assertIn("NRR N/A"," ".join(lines))
+        self.assertNotIn("RPWR"," ".join(lines))
+
     def test_bindings_and_schedule_scope(self):
         fixture=self.plan["stages"][0]["fixtures"][0]
         fid=fixture["id"]

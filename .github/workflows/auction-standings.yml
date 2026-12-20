@@ -1,0 +1,32 @@
+name: Player auction and standings checks
+on:
+  push:
+    branches: [auction-edit-rate-fix, main]
+    paths:
+      - 'cogs/auction*.py'
+      - 'cogs/tournament_bridge.py'
+      - 'cogs/ranking.py'
+      - 'cogs/points_table_designs.py'
+      - 'tests/test_auction*.py'
+      - 'tests/test_competitions.py'
+      - 'tests/test_postfix_database_workflows.py'
+      - 'tests/test_tournament_planner_bridge.py'
+      - 'tests/test_nrr_designs.py'
+      - '.github/workflows/auction-standings.yml'
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p 'test_auction*.py' -v
+      - run: >-
+          python -m unittest -v
+          tests.test_competitions.RealImportTests.test_custom_import_callback_and_two_leaderboard_views
+          tests.test_postfix_database_workflows.Workflows.test_season_scope_correction_and_rename_command
+          tests.test_postfix_database_workflows.Workflows.test_stage_prefix_is_literal
+      - run: python -m unittest -v tests.test_nrr_designs tests.test_ranking_rpwr tests.test_tournament_planner_bridge
+      - run: python -m py_compile cogs/auction.py cogs/tournament_bridge.py

@@ -109,7 +109,7 @@ class RealImportTests(unittest.IsolatedAsyncioTestCase):
         bot=NS(db=db)
         guild=NS(id=10,name="League A",get_member=lambda _:None)
         ctx=NS(guild=guild,author=NS(id=9),reply=AsyncMock(),send=AsyncMock())
-        stats=NS(db=db,command_allowed=AsyncMock(return_value=True),replied_message=AsyncMock(return_value=NS(id=4,guild=guild,content="synthetic")),
+        stats=NS(bot=bot,db=db,command_allowed=AsyncMock(return_value=True),replied_message=AsyncMock(return_value=NS(id=4,guild=guild,content="synthetic")),
                  _match_team_snapshot=Mock(return_value={}),send_raw_stats_report=AsyncMock())
         with patch("cogs.stats.parse_raw_stats",return_value=[(5,44,6,0,0,0,0)]),patch("cogs.stats.CatchSyncView",return_value=NS(choice=False,wait=AsyncMock())),patch("cogs.stats.CompetitionImportView",return_value=NS(choice=key,wait=AsyncMock())):
             await Stats.add_stats.callback(stats,ctx)

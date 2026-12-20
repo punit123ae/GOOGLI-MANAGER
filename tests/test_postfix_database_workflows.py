@@ -48,7 +48,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
             status=NS(edit=AsyncMock())
             ctx=NS(guild=NS(id=10),send=AsyncMock(return_value=status))
             for name in ("Season 1 | Group Stage","Season 2 | Group Stage"):
-                await groups.Groups.createnewstage.callback(NS(),ctx,stage_name=name)
+                await groups.Groups.createnewstage.callback(NS(bot=NS(get_cog=lambda name:None)),ctx,stage_name=name)
             with closing(groups.connect_group_db()) as db,db:
                 for season in (1,2):
                     prefix=f"season {season} / group stage"
@@ -65,7 +65,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cog._record_match(10,5,"1",b,a,True),"corrected")
             with open_reserve_db(10,self.root) as db:
                 db.execute("INSERT INTO reservations(reserving_team,opposing_team,stage_name,created_by_id) VALUES('alpha','beta','Season 2 / Group Stage',5)")
-            await groups.Groups.renamestage.callback(NS(),ctx,names="Season 2 / Group Stage | Season 2 / Final Group")
+            await groups.Groups.renamestage.callback(NS(bot=NS(get_cog=lambda name:None)),ctx,names="Season 2 / Group Stage | Season 2 / Final Group")
             self.assertIn("Renamed",status.edit.call_args.kwargs["content"])
             with closing(points.connect_points_db()) as db:
                 self.assertEqual([tuple(r) for r in db.execute("SELECT stage_scope,winner_team_key FROM imported_match_results ORDER BY stage_scope")],[("season 1 / group stage","season 1 / group stage::alpha"),("season 2 / final group","season 2 / final group::beta")])
@@ -77,7 +77,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         with patch.object(groups,"GROUP_DB",str(self.group_db)),patch.object(groups,"owner_only",new=AsyncMock(return_value=True)),patch.object(matchnumbers,"reserve_db_path",side_effect=lambda gid:reserve_db_path(gid,self.root)):
             ctx=NS(guild=NS(id=10),send=AsyncMock())
             for name in ("Stage_1","StageX1"):
-                await groups.Groups.createnewstage.callback(NS(),ctx,stage_name=name)
+                await groups.Groups.createnewstage.callback(NS(bot=NS(get_cog=lambda name:None)),ctx,stage_name=name)
             with closing(groups.connect_group_db()) as db,db:
                 for key in ("stage_1","stagex1"):
                     db.execute("INSERT INTO generated_fixtures(guild_id,group_key,round_no,day_no,team_one,team_two,generated_at) VALUES(10,?,1,1,'A','B','2026-01-01')",(key+"::a",))
