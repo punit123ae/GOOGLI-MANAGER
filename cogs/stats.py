@@ -3052,14 +3052,30 @@ class Stats(commands.Cog):
             await ctx.reply(f"❌ {exc}", mention_author=False)
             return
 
-        if self.db.execute("SELECT 1 FROM stats_imports WHERE source_message_id=?", (source.id,)).fetchone():
+        from . import tournament_bridge as bridge, tournament_planner as planner
+        try:
+            target=await bridge.stats_target(self.bot,ctx.guild,source,rows)
+        except (planner.PlanError,sqlite3.Error,OSError) as exc:
+            return await ctx.reply(str(exc) if isinstance(exc,planner.PlanError) else "Couldn't read the active tournament; no statistics imported.",mention_author=False)
+        prior=self.db.execute("SELECT guild_id,competition FROM stats_imports WHERE source_message_id=?", (source.id,)).fetchone()
+        if prior:
+            if target and prior[0]==ctx.guild.id and prior[1]==target[3]:
+                try:
+                    note=await bridge.link_manual_stats(ctx.guild,source,rows,target)
+                except (planner.PlanError,sqlite3.Error):
+                    note="The active fixture could not be updated; review +auto."
+                return await ctx.reply("Already imported; no duplicate statistics. "+note,mention_author=False)
             return await ctx.reply("This match has already been imported.",mention_author=False)
-        competition_view = CompetitionImportView(ctx.author.id,self.db,ctx.guild.id)
-        competition_message = await ctx.reply("Choose the competition for this match's statistics:",view=competition_view,mention_author=False)
-        await competition_view.wait()
-        competition = competition_view.choice
-        if competition is None:
-            return await competition_message.edit(content="Competition selection timed out. No stats imported.",view=None)
+        if target:
+            competition=target[3]
+            await ctx.reply(f"Linked to the active tournament's **{comps.label(self.db,ctx.guild.id,competition)}** competition.",mention_author=False)
+        else:
+            competition_view = CompetitionImportView(ctx.author.id,self.db,ctx.guild.id)
+            competition_message = await ctx.reply("Choose the competition for this match's statistics:",view=competition_view,mention_author=False)
+            await competition_view.wait()
+            competition = competition_view.choice
+            if competition is None:
+                return await competition_message.edit(content="Competition selection timed out. No stats imported.",view=None)
         if competition not in comps.catalog(self.db,ctx.guild.id):
             return await ctx.reply("Competition unavailable. See +competition list.",mention_author=False)
 
@@ -3109,7 +3125,21 @@ class Stats(commands.Cog):
 
         if competition not in comps.catalog(self.db,ctx.guild.id):
             return await ctx.reply("Competition was archived; no statistics imported.",mention_author=False)
+        # Staff may have reset or changed the plan while the catch prompt was open.
+        try:
+            latest=await bridge.stats_target(self.bot,ctx.guild,source,rows)
+        except (planner.PlanError,sqlite3.Error,OSError) as exc:
+            return await ctx.reply(str(exc) if isinstance(exc,planner.PlanError) else "Tournament changed; no statistics imported.",mention_author=False)
+        identity=lambda t:(t[1],t[2]["id"],t[3]) if t else None
+        if identity(target)!=identity(latest):
+            return await ctx.reply("The active fixture or competition changed. Run +as again.",mention_author=False)
+        target=latest
         team_snapshot = self._match_team_snapshot(ctx.guild.id, [row[0] for row in rows])
+        if target:
+            try:
+                bridge.reserve_manual_stats(ctx.guild,source,target)
+            except (planner.PlanError,sqlite3.Error) as exc:
+                return await ctx.reply(str(exc) if isinstance(exc,planner.PlanError) else "Unable to reserve the active fixture; no statistics imported.",mention_author=False)
 
         try:
             # Called through the class so the same code serves +as and the automation system.
@@ -3126,6 +3156,13 @@ class Stats(commands.Cog):
                     f"❌ Import failed; no rows were saved. Error: `{type(exc).__name__}`"
                 )
             return
+
+        if target:
+            try:
+                note=await bridge.link_manual_stats(ctx.guild,source,rows,target)
+                await ctx.send(note,allowed_mentions=discord.AllowedMentions.none())
+            except (planner.PlanError,sqlite3.Error):
+                await ctx.send("Player statistics were saved, but the active fixture could not be updated. Retry +as on the original source; no duplicate import will occur.")
 
         try:
             await self.send_raw_stats_report(ctx, source, rows, catch_counts, catch_points, hours)
@@ -3209,6 +3246,11 @@ class Stats(commands.Cog):
                 mention_author=False,
             )
             return
+
+        from . import tournament_bridge as bridge
+        current=bridge.active(self.bot,ctx.guild.id)
+        if current and current[0].flow.raw_fixture(ctx.guild.id,current[1],source.id):
+            return await ctx.reply("These statistics are linked to an active tournament fixture. They cannot be removed independently; review the official fixture first.",mention_author=False)
 
         with self.db:
             self.db.execute(

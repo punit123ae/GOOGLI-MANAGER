@@ -1,10 +1,18 @@
 name: Tournament planner checks
 on:
   push:
-    branches: [tournament-planner-rewrite, tournament-publishing-v2, tournament-winner-lb, main]
+    branches: [tournament-planner-rewrite, tournament-publishing-v2, tournament-winner-lb, tournament-shared-commands, main]
     paths:
       - 'cogs/tournament_planner.py'
       - 'cogs/tournament_admin.py'
+      - 'cogs/tournament_bridge.py'
+      - 'cogs/groups.py'
+      - 'cogs/qualify.py'
+      - 'cogs/results.py'
+      - 'cogs/autoresults.py'
+      - 'cogs/stats.py'
+      - 'cogs/matchday.py'
+      - 'cogs/teams3.py'
       - 'cogs/tournament_flow.py'
       - 'cogs/tournament_publish.py'
       - 'cogs/tournament_winner.py'

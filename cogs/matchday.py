@@ -660,6 +660,10 @@ class MatchDay(commands.Cog):
             await ctx.reply("I couldn't fetch the message you replied to.", mention_author=False)
             return
 
+        from . import tournament_bridge as bridge
+        current=bridge.active(self.bot,ctx.guild.id)
+        if current:
+            return await bridge.open_from_post(ctx,current,replied,which)
         round_no, fixtures = parse_fixtures(replied.content or "")
         wanted = re.search(r"\d+", which or "")
         if wanted:

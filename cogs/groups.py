@@ -15,6 +15,8 @@ from discord.ext import commands
 from .matchnumbers import regular_offset
 from .reserve_storage import reserve_db_path
 from .stage_rename import rename_stage
+from . import tournament_bridge as bridge
+from . import tournament_planner as planner
 
 VS_EMOJI = "<:VS128:1559620966709993472>"
 from .utility import owner_or_whitelisted
@@ -309,6 +311,8 @@ class Groups(commands.Cog):
     async def createnewstage(self, ctx, *, stage_name: str = None):
         if not await owner_only(ctx):
             return
+        if await bridge.reject_legacy(ctx,self.bot,'Use Setup in +auto to configure stages.'):
+            return
         try:
             stage_name = qualified_stage_name(stage_name)
         except ValueError as exc:
@@ -329,6 +333,8 @@ class Groups(commands.Cog):
     @commands.command(name="namestage", aliases=["renamestage"])
     async def renamestage(self, ctx, *, names: str = None):
         if not await owner_only(ctx):
+            return
+        if await bridge.reject_legacy(ctx,self.bot,'Stage labels are managed in +auto; existing fixture IDs and records are preserved.'):
             return
 
         # Acknowledge immediately so a slow or failed database operation is visible.
@@ -379,6 +385,9 @@ class Groups(commands.Cog):
 
     @commands.command(name="stages")
     async def stages(self, ctx):
+        current=bridge.active(self.bot,ctx.guild.id)
+        if current:
+            return await bridge.send_lines(ctx,bridge.stage_lines(current[3]))
         conn = connect_group_db()
         try:
             rows = conn.execute("SELECT stage_name FROM tournament_stages WHERE guild_id=? ORDER BY created_at",
@@ -392,6 +401,8 @@ class Groups(commands.Cog):
     async def groupstyle(self, ctx, *, stage_name: str = None):
         """Configure group names for one stage."""
         if not await owner_only(ctx):
+            return
+        if await bridge.reject_legacy(ctx,self.bot,'Use the Setup wizard to configure groups.'):
             return
         if not stage_name:
             await ctx.send("Usage: `+groupstyle <stage name>`")
@@ -431,6 +442,8 @@ class Groups(commands.Cog):
     async def setteamgroups(self, ctx, *, stage_name: str = None):
         """Select approved teams and assign them to groups in a named stage."""
         if not await owner_only(ctx):
+            return
+        if await bridge.reject_legacy(ctx,self.bot,'The active tournament already assigns registered teams to its groups. View them with +audittgroup.'):
             return
         if not stage_name:
             await ctx.send("Usage: `+setteamgroups <stage name>`")
@@ -560,6 +573,15 @@ class Groups(commands.Cog):
     async def audittgroup(self, ctx, *, stage_name: str = None):
         if not await owner_only(ctx):
             return
+        current=bridge.active(self.bot,ctx.guild.id)
+        if current:
+            try:
+                stages=[bridge.resolve_stage(current[3],stage_name)] if stage_name else current[3]["stages"]
+                for stage in stages:
+                    await bridge.send_lines(ctx,bridge.group_lines(stage))
+            except planner.PlanError as exc:
+                await bridge.send_lines(ctx,[str(exc)])
+            return
         if not stage_name:
             await ctx.send("Usage: `+audittgroup <stage name>`")
             return
@@ -589,6 +611,8 @@ class Groups(commands.Cog):
     async def deletegroupteams(self, ctx, stage_name: str = None, *, group_name: str = None):
         """Clear one group's assignments inside a named stage."""
         if not await owner_only(ctx):
+            return
+        if await bridge.reject_legacy(ctx,self.bot,'Use +auto to manage the tournament; removing a group could invalidate fixtures.'):
             return
         if not stage_name or not group_name:
             await ctx.send("Usage: `+deletegroupteams <stage name> <group>`")
@@ -623,6 +647,8 @@ class Groups(commands.Cog):
     async def setformat(self, ctx, *, stage_name: str = None):
         """Set repeat meetings per pair for one stage."""
         if not await owner_only(ctx):
+            return
+        if await bridge.reject_legacy(ctx,self.bot,'The active tournament format is configured in +auto Setup.'):
             return
         if not stage_name:
             await ctx.send("Usage: `+setformat <stage name>`")
@@ -759,6 +785,9 @@ class Groups(commands.Cog):
         """Post one round of a named stage and group."""
         if not await owner_only(ctx):
             return
+        current=bridge.active(self.bot,ctx.guild.id)
+        if current:
+            return await bridge.show_schedule(ctx,current,stage_name,group_name,round_no)
         if not stage_name or not group_name or round_no is None or round_no < 1:
             await ctx.send("Usage: `+schedule <stage name> <group> <round>`")
             return
@@ -836,6 +865,9 @@ class Groups(commands.Cog):
         """Generate round-robin fixtures for one stage and group."""
         if not await owner_only(ctx):
             return
+        current=bridge.active(self.bot,ctx.guild.id)
+        if current:
+            return await bridge.show_schedule(ctx,current,stage_name,group_name,None)
         if not stage_name or not group_name:
             await ctx.send("Usage: `+generateschedule <stage name> <group>`")
             return

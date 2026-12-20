@@ -31,6 +31,8 @@ class FakeSession:
         return v
     async def send(self,content=None,**kwargs):
         self.sent.append((content,kwargs))
+    async def check_staff(self):
+        return None
     async def confirm(self,prompt):
         if not self.confirmed:
             raise a.Cancelled("Cancelled")

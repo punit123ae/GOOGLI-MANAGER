@@ -605,6 +605,11 @@ class Qualify(commands.Cog):
             row = core._membership(ctx.guild.id, ctx.author.id)
             if not row:
                 return await ctx.reply("You're not on a team. Use `+qualify <team name>`.", mention_author=False)
+        from . import tournament_bridge as bridge
+        current=bridge.active(self.bot,ctx.guild.id)
+        if current:
+            lines=bridge.team_status(current[3],str(row["name"]))
+            return await bridge.send_lines(ctx,[f"**{row['name']} — {current[3]['name']}**",*(lines or ["This team is not in the active tournament."])])
         wait = on_cooldown(ctx.author.id)
         if wait:
             return await ctx.reply(f"Please wait {wait:.0f}s before drawing another image.", mention_author=False)
@@ -634,6 +639,10 @@ class Qualify(commands.Cog):
     @commands.has_guild_permissions(administrator=True)
     async def qualifydebug(self, ctx, *, team: str):
         """Temporary read-only diagnostic for stage-specific qualification records."""
+        from . import tournament_bridge as bridge
+        current=bridge.active(self.bot,ctx.guild.id)
+        if current:
+            return await bridge.send_lines(ctx,bridge.team_status(current[3],team) or ["Team not in the active tournament."])
         from .groups import norm
         pts = self.bot.get_cog("PointsTable")
         if pts is None:
@@ -742,6 +751,13 @@ class Qualify(commands.Cog):
     @commands.guild_only()
     async def qualifyspots(self, ctx, spots: int = None):
         """Set how many teams qualify from each group (owner / whitelisted). No number shows the current value."""
+        from . import tournament_bridge as bridge
+        current=bridge.active(self.bot,ctx.guild.id)
+        if current:
+            lines=[f"{bridge.stage_label(s)}: {s['top']} qualify per group" for s in current[3]["stages"] if s["kind"]=="league"]
+            if spots is not None:
+                lines.append("The active tournament uses its configured qualification rules. Change them during +auto Setup; no legacy settings changed.")
+            return await bridge.send_lines(ctx,lines or ["No league stages in the active tournament."])
         if spots is None:
             return await ctx.reply(f"**{self.spots(ctx.guild.id)}** team(s) qualify from each group. "
                                    "Change it with `+qualifyspots <number>`.", mention_author=False)

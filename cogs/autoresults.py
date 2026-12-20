@@ -291,6 +291,9 @@ class AutoResults(commands.Cog):
     @commands.guild_only()
     async def autoresult(self, ctx, option: str = ""):
         """Reply to a schedule post: find each match's scorecard and post results in order."""
+        from . import tournament_bridge as bridge
+        if await bridge.reject_legacy(ctx,self.bot,'Use +auto → Modes → Detect winner from scorecard, then Approvals or Record result.'):
+            return
         force = option.casefold() == "force"
         result_channel = self._result_channel(ctx.guild)
         if result_channel is None:
@@ -422,6 +425,9 @@ class AutoResults(commands.Cog):
     @commands.guild_only()
     async def rebuildresults(self, ctx, target: discord.TextChannel = None):
         """Re-post ALL results in match order, adding the reserved matches' results."""
+        from . import tournament_bridge as bridge
+        if await bridge.reject_legacy(ctx,self.bot,'Use +auto → Approvals / activity to review published results. Existing result messages and history were not changed.'):
+            return
         source = self._result_channel(ctx.guild)
         if source is None:
             await ctx.reply("❌ Set the results channel first with `+setresultchannel #channel`.",

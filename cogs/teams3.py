@@ -1403,6 +1403,12 @@ class TeamCommandsB:
             value="\n".join(roster) if roster else "No players yet.",
             inline=False,
         )
+        from . import tournament_bridge as bridge
+        current=bridge.active(self.bot,ctx.guild.id)
+        if current:
+            statuses=bridge.team_status(current[3],str(team["name"]))
+            if statuses:
+                roster_embed.add_field(name="Active tournament",value="\n".join(statuses)[:1024],inline=False)
         if team["logo_url"]:
             roster_embed.set_thumbnail(url=team["logo_url"])
 

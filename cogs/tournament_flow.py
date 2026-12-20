@@ -295,6 +295,12 @@ class FlowStore:
         with self.tx() as db:
             row=db.execute("SELECT channel,message FROM planner_flow_posts WHERE guild=? AND season=? AND post_key=?",(guild,season,key)).fetchone()
             return tuple(row) if row else None
+    def schedule_post(self,guild,season,channel,message):
+        with self.tx() as db:
+            row=db.execute("SELECT post_key FROM planner_flow_posts WHERE guild=? AND season=? AND channel=? AND message=? AND post_key LIKE 'schedule:%'",
+                           (guild,season,channel,message)).fetchone()
+            return row[0] if row else None
+
     def save_post(self,guild,season,key,channel,message):
         with self.tx() as db:
             db.execute("INSERT INTO planner_flow_posts VALUES(?,?,?,?,?) ON CONFLICT(guild,season,post_key) DO UPDATE SET channel=excluded.channel,message=excluded.message",
@@ -322,7 +328,24 @@ class FlowStore:
             if unlinked:
                 query+=" AND NOT EXISTS (SELECT 1 FROM planner_flow_raw b WHERE b.guild=r.guild AND b.season=r.season AND b.fixture=r.fixture)"
             return [tuple(r) for r in db.execute(query,args)]
+    def raw_binding(self,guild,season,fixture):
+        with self.tx() as db:
+            row=db.execute("SELECT source,channel FROM planner_flow_raw WHERE guild=? AND season=? AND fixture=?",
+                           (guild,season,fixture)).fetchone()
+            return tuple(row) if row else None
+
+    def raw_fixture(self,guild,season,source):
+        with self.tx() as db:
+            row=db.execute("SELECT fixture FROM planner_flow_raw WHERE guild=? AND season=? AND source=?",
+                           (guild,season,source)).fetchone()
+            return row[0] if row else None
+
     def bind_raw(self,guild,season,fixture,source,channel):
         with self.tx() as db:
+            # Stand-alone FlowStore tests lack a season table. In production,
+            # never bind a source to a replaced or reset season.
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='active'").fetchone():
+                if not db.execute("SELECT 1 FROM active WHERE guild_id=? AND season_id=?",(guild,season)).fetchone():
+                    return False
             return bool(db.execute("INSERT OR IGNORE INTO planner_flow_raw VALUES(?,?,?,?,?)",
                                    (guild,season,fixture,source,channel)).rowcount)

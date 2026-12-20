@@ -218,6 +218,12 @@ class ResultsCog(commands.Cog):
     @commands.guild_only()
     async def post_result(self, ctx: commands.Context):
         """Read a replied scorecard embed and publish the result after confirmation."""
+        # Planner-managed results must be recorded in its own official fixture
+        # store, never published through an unrelated legacy result path.
+        from . import tournament_bridge as bridge
+        current=bridge.active(self.bot,ctx.guild.id)
+        if current:
+            return await bridge.show_results(ctx,current)
         channel_id = self.result_channels.get(str(ctx.guild.id))
         channel = ctx.guild.get_channel(channel_id) if channel_id else None
         if not isinstance(channel, discord.TextChannel):

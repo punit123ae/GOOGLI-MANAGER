@@ -352,7 +352,7 @@ class TournamentAdmin(commands.Cog):
         expected = previous[:2] if previous else None
         title = await s.ask("**1 · Tournament name**", lambda v: planner.checked_label(v, "Tournament"))
         roster = await asyncio.to_thread(approved_teams, gid)
-        if not roster:
+        if len(roster)<2:
             raise planner.PlanError("Register and approve at least two teams before setup.")
         for part in chunks([f"{i}. {name}" for i,name in enumerate(roster,1)]):
             await s.send(part)
@@ -465,19 +465,42 @@ class TournamentAdmin(commands.Cog):
         if rank_lines:
             await s.send("\n".join(rank_lines))
         warning = " This makes the new tournament active; the previous tournament remains stored." if previous else ""
-        await s.confirm("Ready to create the tournament?" + warning)
+        await s.confirm("Ready to create the tournament and link or create its statistics competitions?" + warning)
+        # Re-read the actual registry after the long wizard and confirmation.
+        # A deleted/renamed team cannot silently become an unregistered entrant.
+        fresh_roster=await asyncio.to_thread(approved_teams,gid)
+        if not set(teams)<=set(fresh_roster):
+            raise planner.PlanError("Approved teams changed during setup. Start Setup again with the current registered teams.")
+        await s.check_staff()
         self.store.create(gid,preview,expected=expected)
-        # Mirror each competition's choice into the server's +setranking settings when it maps to a stats competition.
-        for st in preview["stages"]:
-            if st["kind"]=="league":
-                key=self.stats_key_for(gid,st["competition"])
-                if key:
-                    try:
-                        ranking.set_method(self.bot.db,gid,key,planner.stage_method(st),s.user_id if hasattr(s,"user_id") else None)
-                    except (sqlite3.Error,ranking.RankingError):
-                        pass
+        # Bind the same statistics competition used by +as, +lb and +setranking
+        # by its stable catalog key. Create new named competitions only after
+        # explicit tournament confirmation; never rename or erase old records.
+        db=getattr(self.bot,"db",None)
+        if db is not None:
+            linked={}
+            names={st["competition"].casefold():st["competition"] for st in preview["stages"]}
+            for name in names.values():
+                try:
+                    key=self.stats_key_for(gid,name)
+                    if key is None:
+                        archived=comps.resolve(db,gid,name,archived=True)
+                        if archived:
+                            raise planner.PlanError("Competition is archived; restore or map it in Channels.")
+                        key=comps.create(db,gid,name)
+                    if key in linked.values():
+                        raise planner.PlanError("Another tournament competition uses this stats key; choose a distinct mapping.")
+                    self.flow.put(gid,"competition:"+name.casefold(),key)
+                    linked[name]=key
+                    method=next((planner.stage_method(st) for st in preview["stages"] if st["competition"].casefold()==name.casefold() and st["kind"]=="league"),None)
+                    if method:
+                        ranking.set_method(db,gid,key,method,s.user_id if hasattr(s,"user_id") else None)
+                except (sqlite3.Error,ValueError,ranking.RankingError,planner.PlanError) as exc:
+                    await s.send(f"Competition **{name}** needs review in +auto → Channels before importing statistics: "+str(exc))
+            if linked:
+                await s.send("**Linked statistics competitions:** "+", ".join(f"{n} → {comps.label(db,gid,k)}" for n,k in linked.items()))
         self.wake.set()
-        await s.send("Tournament created! Open `+auto` and select Schedule, Standings or Record result.")
+        await s.send("Tournament created! Open `+auto` or use the existing tournament commands.")
 
     def stats_key_for(self,guild_id,competition):
         """The stats competition a tournament competition is mapped to, or None."""
