@@ -29,4 +29,7 @@ jobs:
           tests.test_postfix_database_workflows.Workflows.test_season_scope_correction_and_rename_command
           tests.test_postfix_database_workflows.Workflows.test_stage_prefix_is_literal
       - run: python -m unittest -v tests.test_nrr_designs tests.test_ranking_rpwr tests.test_tournament_planner_bridge
+        env:
+          PYTHONPATH: tests
       - run: python -m py_compile cogs/auction.py cogs/tournament_bridge.py
+
