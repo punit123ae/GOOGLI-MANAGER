@@ -218,6 +218,19 @@ class Publisher:
                 chosen=comps.MAIN
         if chosen not in catalog:
             raise planner.PlanError(f"Map {stage['competition']} to an active stats competition in +auto → Channels.")
+        # Distinct tournament competitions must not silently mix player totals,
+        # even when two display labels resolve to the same legacy catalog alias.
+        active=self.cog.store.current(guild.id)
+        if active:
+            name=stage["competition"].casefold()
+            for other in {s["competition"] for s in active[2]["stages"] if s["competition"].casefold()!=name}:
+                other_key=self.store.get(guild.id,"competition:"+other.casefold())
+                if other_key is None:
+                    other_key=comps.resolve(self.bot.db,guild.id,other)
+                    if other_key is None and other.casefold()=="main league":
+                        other_key=comps.MAIN
+                if other_key==chosen:
+                    raise planner.PlanError(f"{stage['competition']} and {other} share a stats competition. Map them to distinct competitions in +auto → Channels.")
         return chosen
 
     def schedule_jobs(self,guild,season,stage,rnd,manual=False):

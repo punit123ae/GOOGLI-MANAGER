@@ -1,6 +1,7 @@
 """The active planner is authoritative without rewriting historical records."""
 import importlib
 import importlib.util
+from datetime import datetime, timezone, timedelta
 import sqlite3
 import tempfile
 import unittest
@@ -160,3 +161,40 @@ class CommandBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog.flow.get(2,"competition:winter cup"),key)
         self.assertIsNone(comps.resolve(self.db,1,"Winter Cup"))
         self.assertEqual(self.store.current(1)[0],self.sid)
+
+
+    async def test_stats_competition_collision_rejected(self):
+        other=comps.create(self.db,1,"Side")
+        self.cog.flow.put(1,"competition:side",comps.MAIN)
+        with self.assertRaisesRegex(p.PlanError,"share a stats competition"):
+            self.cog.publisher.stats_competition(self.ctx.guild,self.plan["stages"][0])
+        self.cog.flow.put(1,"competition:side",other)
+        self.assertEqual(self.cog.publisher.stats_competition(self.ctx.guild,self.plan["stages"][0]),comps.MAIN)
+
+    async def test_manual_stats_link_released_fixture_once(self):
+        fixture=self.plan["stages"][0]["fixtures"][0]
+        self.cog.flow.release(1,self.sid,[(fixture["id"],99)])
+        rosters={i:{"name":name,"members":[100+i]} for i,name in enumerate(self.plan["teams"])}
+        users={r["name"]:r["members"][0] for r in rosters.values()}
+        rows=[(users[fixture["a"]],50,20,40,20,1,0),(users[fixture["b"]],40,20,50,20,1,0)]
+        source=SimpleNamespace(id=222,guild=self.ctx.guild,channel=self.ctx.channel,
+                               author=SimpleNamespace(id=publish.TRUSTED_STATS_AUTHOR),
+                               content=publish.RAW_MARKER,created_at=datetime.now(timezone.utc)+timedelta(seconds=1))
+        with patch.object(publish,"team_locations",return_value=({}, {publish.norm(fixture["a"]):99})), \
+             patch("cogs.lb._team_rosters",return_value=rosters):
+            target=await bridge.stats_target(self.bot,self.ctx.guild,source,rows)
+            self.assertEqual(target[2]["id"],fixture["id"])
+            self.assertEqual(target[3],comps.MAIN)
+            bridge.reserve_manual_stats(self.ctx.guild,source,target)
+            self.assertIn("Recorded",await bridge.link_manual_stats(self.ctx.guild,source,rows,target))
+            rev=self.store.current(1)[1]
+            self.assertIn("Already recorded",await bridge.link_manual_stats(self.ctx.guild,source,rows,target))
+            self.assertEqual(self.store.current(1)[1],rev)
+            wrong=SimpleNamespace(**vars(source))
+            wrong.id=223
+            with self.assertRaises(p.PlanError):
+                await bridge.stats_target(self.bot,self.ctx.guild,wrong,rows)
+            wrong=SimpleNamespace(**vars(source))
+            wrong.created_at-=timedelta(days=1)
+            with self.assertRaises(p.PlanError):
+                await bridge.stats_target(self.bot,self.ctx.guild,wrong,rows)

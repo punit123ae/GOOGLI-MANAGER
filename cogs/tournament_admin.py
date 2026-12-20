@@ -627,7 +627,16 @@ class TournamentAdmin(commands.Cog):
         idx=await s.integer("Choose tournament competition:\n"+"\n".join(f"{i}. {n}" for i,n in enumerate(names,1)),1,len(names))
         target=await s.integer("Choose existing stats competition:\n"+"\n".join(f"{i}. {values[k]}" for i,k in enumerate(keys,1)),1,len(keys))
         await s.confirm(f"Map {names[idx-1]} to {values[keys[target-1]]}?")
-        self.flow.put(s.guild.id,"competition:"+names[idx-1].casefold(),keys[target-1])
+        _,_,current=self.require_active(s.guild.id)
+        name=names[idx-1].casefold()
+        if not any(st["competition"].casefold()==name for st in current["stages"]):
+            raise planner.PlanError("Tournament changed. Open Channels again.")
+        if keys[target-1] not in comps.catalog(self.bot.db,s.guild.id):
+            raise planner.PlanError("Statistics competition was archived. Open Channels again.")
+        for other in {st["competition"] for st in current["stages"] if st["competition"].casefold()!=name}:
+            if self.stats_key_for(s.guild.id,other)==keys[target-1]:
+                raise planner.PlanError(f"{other} already uses that stats competition. Choose a distinct one.")
+        self.flow.put(s.guild.id,"competition:"+name,keys[target-1])
         await s.send("Stats competition mapping saved.")
 
     async def show(self,interaction,kind):
