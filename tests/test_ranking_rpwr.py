@@ -12,11 +12,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-import numpy as np
 from PIL import Image
 
 from cogs import ranking, tournament_flow as flow, tournament_planner as p
 from cogs import points_table_rpwr as design
+from tests.imagecheck import changed, empty, measure_grid
 
 HAS_DISCORD = importlib.util.find_spec("discord") is not None
 TEAMS = ["T1", "T2", "T3", "T4"]
@@ -99,8 +99,8 @@ class MatchTotalsTest(unittest.TestCase):
 
     def test_totals_per_team(self):
         t = ranking.match_totals(self.ROWS, self.TEAM.get)
-        self.assertEqual(t["X"], {"rs": 50, "wl": 1, "rc": 25, "wt": 1})     # user 2 not out
-        self.assertEqual(t["Y"], {"rs": 25, "wl": 1, "rc": 30, "wt": 2})     # user 4 DNB is not a wicket
+        self.assertEqual(t["X"], {"rs": 50, "wl": 1, "rc": 25, "wt": 1, "bf": 35, "bb": 24})     # user 2 not out
+        self.assertEqual(t["Y"], {"rs": 25, "wl": 1, "rc": 30, "wt": 2, "bf": 18, "bb": 24})     # user 4 DNB is not a wicket
 
     def test_unknown_player_one_team_or_no_data_invalidates_match(self):
         self.assertIsNone(ranking.match_totals(self.ROWS, {1: "X", 2: "X", 3: "Y"}.get))
@@ -131,7 +131,8 @@ class LegacyTotalsTest(unittest.TestCase):
         self.add(3, 99, "MAIN TOURNAMENT", [(1, 999, 20, 10, 12, 1, 0), (3, 1, 18, 30, 24, 2, 0)], self.TEAMS)  # other server
         self.add(4, 10, "THE LAST GATE", [(1, 888, 20, 10, 12, 1, 0), (3, 1, 18, 30, 24, 2, 0)], self.TEAMS)    # other competition
         t = ranking.legacy_team_totals(self.db, 10, "MAIN TOURNAMENT")
-        self.assertEqual(t["alpha"], {"rs": 30, "wl": 1, "rc": 10, "wt": 1, "matches": 1})
+        self.assertEqual(t["alpha"], {"rs": 30, "wl": 1, "rc": 10, "wt": 1, "bf": 20, "bb": 12,
+                                      "balls_known": True, "matches": 1})
         self.assertEqual(t["beta"]["matches"], 1)
 
     def test_import_without_team_snapshot_is_ignored(self):
@@ -143,25 +144,24 @@ class LegacyTotalsTest(unittest.TestCase):
 
 
 class SettingsTest(unittest.TestCase):
-    def test_per_guild_per_competition_and_nrr_rejected(self):
+    def test_per_guild_per_competition_and_all_methods(self):
         db = sqlite3.connect(":memory:")
         self.assertEqual(ranking.get_method(db, 1, "MAIN TOURNAMENT"), ranking.TIEBREAK)
         ranking.set_method(db, 1, "MAIN TOURNAMENT", ranking.RPWR, 5)
+        ranking.set_method(db, 1, "THE LAST GATE", ranking.NRR, 5)
         self.assertEqual(ranking.get_method(db, 1, "MAIN TOURNAMENT"), ranking.RPWR)
-        self.assertEqual(ranking.get_method(db, 1, "THE LAST GATE"), ranking.TIEBREAK)
+        self.assertEqual(ranking.get_method(db, 1, "THE LAST GATE"), ranking.NRR)
         self.assertEqual(ranking.get_method(db, 2, "MAIN TOURNAMENT"), ranking.TIEBREAK)
-        with self.assertRaises(ranking.RankingError) as caught:
-            ranking.set_method(db, 1, "THE LAST GATE", ranking.NRR)
-        self.assertIn("coming soon", str(caught.exception))
-        self.assertEqual(ranking.get_method(db, 1, "THE LAST GATE"), ranking.TIEBREAK)
-        db.execute("UPDATE ranking_settings SET method='nrr'")
-        self.assertEqual(ranking.get_method(db, 1, "MAIN TOURNAMENT"), ranking.TIEBREAK)   # never trust stored NRR
+        with self.assertRaises(ranking.RankingError):
+            ranking.set_method(db, 1, "THE LAST GATE", "bogus")
+        self.assertEqual(ranking.get_method(db, 1, "THE LAST GATE"), ranking.NRR)
+        db.execute("UPDATE ranking_settings SET method='bogus'")
+        self.assertEqual(ranking.get_method(db, 1, "MAIN TOURNAMENT"), ranking.TIEBREAK)   # unknown stored values fall back
 
 
 class PlannerRankingTest(unittest.TestCase):
     def test_validation(self):
-        with self.assertRaises(p.PlanError):
-            league_plan("nrr")
+        self.assertEqual(league_plan("nrr")["stages"][0]["ranking"], "nrr")
         with self.assertRaises(p.PlanError):
             league_plan("bogus")
         plan = p.validate_plan("K", TEAMS, [dict(competition="Main", name="KO", source="all", kind="knockout", ranking="rpwr")])
@@ -278,7 +278,7 @@ class PlannerRankingTest(unittest.TestCase):
         self.assertEqual(plan["stages"][0]["qualified"], qualified)
         self.assertEqual(plan["stages"][0]["fixtures"], before)
         with self.assertRaises(ranking.RankingError):
-            p.set_ranking(plan, "main", "nrr")
+            p.set_ranking(plan, "main", "bogus")
 
     def test_result_correction_recomputes_with_rpwr(self):
         plan = league_plan(top=1)
@@ -324,33 +324,29 @@ class DesignTest(unittest.TestCase):
         self.assertEqual([len(r) for _, r in design.paginate(self.rows(23))], [10, 10, 3])
 
     def test_background_unchanged_outside_table_content(self):
-        base = np.array(Image.open(design.BACKGROUND).convert("RGB")).astype(int)
-        out = np.array(Image.open(design.make_rpwr_table_image("A", self.rows(10, self.logo()))).convert("RGB")).astype(int)
-        diff = (np.abs(base - out).sum(axis=2) > 12)
-        self.assertFalse(diff[:262].any(), "title and logo area must stay untouched")
-        self.assertFalse(diff[:, :112].any() or diff[:, 1560:].any())
-        # Nothing may touch the table's horizontal rules or vertical rules.
+        base = Image.open(design.BACKGROUND).convert("RGB")
+        mask = changed(base, Image.open(design.make_rpwr_table_image("A", self.rows(10, self.logo()))))
+        self.assertTrue(empty(mask, (0, 0, 1672, 262)), "title and logo area must stay untouched")
+        self.assertTrue(empty(mask, (0, 0, 112, 941)) and empty(mask, (1560, 0, 1672, 941)))
         for y in design.ROW_LINES[:-1]:
-            self.assertFalse(diff[int(y) - 1:int(y) + 2, 245:1555].any(), f"text touches rule at {y}")
+            self.assertTrue(empty(mask, (245, int(y) - 1, 1555, int(y) + 2)), f"text touches rule at {y}")
         for x in (240, 668, 781, 894, 1004, 1150, 1321):
-            self.assertFalse(diff[340:825, x - 1:x + 2].any(), f"text touches vertical rule at {x}")
+            self.assertTrue(empty(mask, (x - 1, 340, x + 2, 825)), f"text touches vertical rule at {x}")
 
     def test_every_column_is_populated_inside_its_cell(self):
-        base = np.array(Image.open(design.BACKGROUND).convert("RGB")).astype(int)
-        out = np.array(Image.open(design.make_rpwr_table_image("A", self.rows(10, self.logo()))).convert("RGB")).astype(int)
-        diff = (np.abs(base - out).sum(axis=2) > 12)
+        base = Image.open(design.BACKGROUND).convert("RGB")
+        mask = changed(base, Image.open(design.make_rpwr_table_image("A", self.rows(10, self.logo()))))
         cols = {"team": (245, 665), "p": (672, 778), "w": (785, 891), "l": (898, 1001), "pts": (1008, 1147),
                 "rpwr": (1154, 1318), "form": (1325, 1555)}
-        for i, y in enumerate(design.ROW_CENTRES):
-            band = diff[int(design.ROW_LINES[i]) + 3:int(design.ROW_LINES[i + 1]) - 2]
+        for i in range(10):
             for name, (a, b) in cols.items():
-                self.assertTrue(band[:, a:b].any(), f"row {i + 1} column {name} is empty")
+                box = (a, int(design.ROW_LINES[i]) + 3, b, int(design.ROW_LINES[i + 1]) - 2)
+                self.assertFalse(empty(mask, box), f"row {i + 1} column {name} is empty")
 
     def test_rank_offset_redraws_position_digits(self):
-        first = np.array(Image.open(design.make_rpwr_table_image("A", self.rows(3))).convert("RGB")).astype(int)
-        second = np.array(Image.open(design.make_rpwr_table_image("A", self.rows(3), rank_offset=10)).convert("RGB")).astype(int)
-        pos = (np.abs(first - second).sum(axis=2) > 12)[335:480, 120:235]
-        self.assertTrue(pos.any())
+        first = Image.open(design.make_rpwr_table_image("A", self.rows(3)))
+        second = Image.open(design.make_rpwr_table_image("A", self.rows(3), rank_offset=10))
+        self.assertFalse(empty(changed(first, second), (120, 335, 235, 480)))
 
     def test_n_a_max_and_long_names_render(self):
         rows = self.rows(3)
@@ -409,19 +405,58 @@ class IntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("unavailable", note)
         self.assertNotIn("stats", self.store.current(1)[2]["stages"][0]["fixtures"][0])
 
+    async def test_publisher_records_ball_counts_so_nrr_qualifies(self):
+        from cogs import tournament_publish as publish
+        plan = league_plan("nrr")
+        play_all(plan)
+        sid, rev, _ = self.activate(plan)
+        rosters = {t.casefold(): {10 * (i + 1) + k for k in range(2)} for i, t in enumerate(TEAMS)}
+        cog = SimpleNamespace(bot=SimpleNamespace(), store=self.store, wake=asyncio.Event())
+        pub = publish.Publisher(cog, self.flow)
+        # per team: (runs, balls faced, runs conceded, balls bowled): NRR T1 +1.0, T3 +0.5, T2 0.0, T4 -1.0
+        data = {"T1": (100, 120, 80, 120), "T2": (90, 120, 90, 120), "T3": (90, 120, 80, 120), "T4": (80, 120, 90, 120)}
+        for n, f in enumerate(self.store.current(1)[2]["stages"][0]["fixtures"], 1):
+            rows = []
+            for team in (f["a"], f["b"]):
+                ids = sorted(rosters[team.casefold()])
+                rs, bf, rc, bb = data[team]
+                rows += [(ids[0], rs, bf, rc, bb, 3, 0), (ids[1], 0, 3, 0, 12, 1, 1)]
+            self.assertEqual(await pub.record_rpwr(SimpleNamespace(id=1), sid, f, 7000 + n, rows, rosters), "Recorded")
+        final = self.store.current(1)[2]["stages"][0]
+        stored = next(iter(final["fixtures"][0]["stats"]["teams"].values()))
+        self.assertTrue({"bf", "bb"} <= set(stored))
+        self.assertEqual(final["qualified"], ["T1", "T3"])
+
+    async def test_reimporting_the_same_source_adds_ball_counts_to_old_records(self):
+        plan = league_plan("nrr")
+        f = plan["stages"][0]["fixtures"][0]
+        old = {f["a"]: dict(rs=10, wl=1, rc=5, wt=1), f["b"]: dict(rs=5, wl=1, rc=10, wt=1)}      # recorded before NRR existed
+        self.assertTrue(p.record_stats(plan, f["id"], 55, old))
+        new = {f["a"]: dict(rs=10, wl=1, rc=5, wt=1, bf=60, bb=60), f["b"]: dict(rs=5, wl=1, rc=10, wt=1, bf=60, bb=60)}
+        self.assertTrue(p.record_stats(plan, f["id"], 55, new))                                   # same source: allowed, not duplicated
+        self.assertEqual(f["stats"]["source"], 55)
+        self.assertIn("bf", f["stats"]["teams"][f["a"]])
+
     async def test_point_pages_choose_design_per_stage_method(self):
         from cogs import tournament_publish as publish
+        from cogs import points_table_designs as designs
         pts = importlib.import_module("cogs.points table")
         cog = pts.PointsTable.__new__(pts.PointsTable)
         bot = SimpleNamespace(get_cog=lambda name: cog)
         guild = SimpleNamespace(id=1, name="Googli")
-        for method, size in (("rpwr", (1672, 941)), ("tiebreak", (1376, 768))):
+        headers = {}
+        for method in ("tiebreak", "rpwr", "nrr"):
             plan = league_plan(method, teams=[f"Team {i:02d}" for i in range(12)], top=2)
             pages = await publish.point_pages(bot, guild, plan)
-            self.assertEqual({Image.open(io.BytesIO(d)).size for *_, d in pages}, {size}, method)
-            self.assertEqual(len(pages), 2 if method == "rpwr" else 2)         # 12 teams: 10+2 (RPWR) or 11+1 (original)
+            self.assertEqual({Image.open(io.BytesIO(d)).size for *_, d in pages}, {(1672, 941)}, method)
+            self.assertEqual(len(pages), 2, method)                              # 12 teams: 10 + 2
+            headers[method] = Image.open(io.BytesIO(pages[0][-1])).crop((1130, 280, 1340, 325)).tobytes()
+        self.assertEqual(len(set(headers.values())), 3)                          # a different background per method
+        with patch.object(designs, "CLASSIC_NORMAL", True):
+            pages = await publish.point_pages(bot, guild, league_plan("tiebreak", teams=[f"Team {i:02d}" for i in range(12)], top=2))
+        self.assertEqual({Image.open(io.BytesIO(d)).size for *_, d in pages}, {(1376, 768)})
 
-    async def test_wizard_asks_ranking_and_rejects_nrr(self):
+    async def test_wizard_asks_ranking_and_accepts_all_three(self):
         from cogs import tournament_admin as a
         from tests.test_tournament_planner_ui import FakeSession
         bot = SimpleNamespace(get_cog=lambda n: None)
@@ -430,14 +465,13 @@ class IntegrationTest(unittest.IsolatedAsyncioTestCase):
         def answers(rank):
             return ["Cup", "all", "Main", "Groups", 1, 1, 1, 1, 2, rank, "none", 2]
         with patch.object(a, "approved_teams", return_value=teams):
-            await cog.setup_flow(FakeSession(answers("2")))
-            self.assertEqual(self.store.current(1)[2]["stages"][0]["ranking"], "rpwr")
-            with self.assertRaises(ValueError) as caught:
-                await cog.setup_flow(FakeSession(answers("3")))
-            self.assertIn("coming soon", str(caught.exception))
-            with self.assertRaises(ValueError):
-                await cog.setup_flow(FakeSession(answers("9")))
-        self.assertEqual(self.store.current(1)[2]["stages"][0]["ranking"], "rpwr")   # failed attempts changed nothing
+            for choice, expected in (("1", "tiebreak"), ("2", "rpwr"), ("3", "nrr")):
+                await cog.setup_flow(FakeSession(answers(choice)))
+                self.assertEqual(self.store.current(1)[2]["stages"][0]["ranking"], expected)
+            for bad in ("0", "4", "nrr"):
+                with self.assertRaises(ValueError):
+                    await cog.setup_flow(FakeSession(answers(bad)))
+        self.assertEqual(self.store.current(1)[2]["stages"][0]["ranking"], "nrr")     # failed attempts changed nothing
 
     async def test_apply_ranking_updates_only_mapped_unfinished_stages_and_queues_points(self):
         from cogs import tournament_admin as a
@@ -455,28 +489,25 @@ class IntegrationTest(unittest.IsolatedAsyncioTestCase):
         jobs = cog.flow.rows(1, self.store.current(1)[0])
         self.assertEqual([(j["feature"], j["state"]) for j in jobs], [("points", "pending")])
 
-    async def test_setranking_view_per_competition_and_nrr_unavailable(self):
+    async def test_setranking_view_per_competition_and_all_methods(self):
         from cogs import setranking
         from cogs import tournament_admin as a
         db = sqlite3.connect(":memory:")
         admin = a.TournamentAdmin(SimpleNamespace(get_cog=lambda n: None, db=db), self.store)
         bot = SimpleNamespace(db=db, get_cog=lambda n: admin if n == "TournamentAdmin" else None)
         view = setranking.RankingView(SimpleNamespace(bot=bot), 5, SimpleNamespace(id=1), "MAIN TOURNAMENT")
-        labels = [o.label for o in view.method_menu.options]
-        self.assertEqual(labels[0], "Tie Breakers")
-        self.assertEqual(labels[1], "RPWR")
-        self.assertIn("Coming Soon", labels[2])
+        self.assertEqual([o.label for o in view.method_menu.options], ["Tie Breakers", "RPWR", "NRR"])
+        self.assertFalse(any("Coming Soon" in o.label for o in view.method_menu.options))
         inter = lambda: SimpleNamespace(user=SimpleNamespace(id=5), response=SimpleNamespace(edit_message=AsyncMock()))
-        await view.choose_method(inter(), "rpwr")
-        self.assertEqual(ranking.get_method(db, 1, "MAIN TOURNAMENT"), "rpwr")
-        self.assertEqual(ranking.get_method(db, 1, "THE LAST GATE"), "tiebreak")
-        self.assertEqual(ranking.get_method(db, 2, "MAIN TOURNAMENT"), "tiebreak")
+        for method in ("rpwr", "nrr", "tiebreak"):
+            await view.choose_method(inter(), method)
+            self.assertEqual(ranking.get_method(db, 1, "MAIN TOURNAMENT"), method)
+            self.assertEqual(ranking.get_method(db, 1, "THE LAST GATE"), "tiebreak")
+            self.assertEqual(ranking.get_method(db, 2, "MAIN TOURNAMENT"), "tiebreak")
         i = inter()
-        await view.choose_method(i, "nrr")
-        self.assertEqual(ranking.get_method(db, 1, "MAIN TOURNAMENT"), "rpwr")             # unchanged
-        self.assertIn("coming soon", i.response.edit_message.call_args.kwargs["content"])
-        await view.choose_method(inter(), "tiebreak")
-        self.assertEqual(ranking.get_method(db, 1, "MAIN TOURNAMENT"), "tiebreak")
+        await view.choose_method(i, "bogus")
+        self.assertEqual(ranking.get_method(db, 1, "MAIN TOURNAMENT"), "tiebreak")          # unchanged
+        self.assertIn("❌", i.response.edit_message.call_args.kwargs["content"])
 
 
 @unittest.skipUnless(HAS_DISCORD, "discord.py is not installed")
@@ -564,6 +595,40 @@ class LegacyPointsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(pages), 2)
         self.assertEqual({Image.open(io.BytesIO(d)).size for _, d in pages}, {(1672, 941)})
         self.assertTrue(pages[0][0].endswith("(1/2)"))
+
+    def test_nrr_orders_tied_teams_and_ignores_other_scopes(self):
+        ranking.set_method(self.db, 1, "MAIN TOURNAMENT", "nrr")
+        self.add_match(1, "Alpha", "Gamma", 100, 80)           # each side: 20 balls faced, 24 bowled
+        self.add_match(2, "Alpha", "Gamma", 100, 80)
+        self.add_match(3, "Beta", "Gamma", 150, 80)
+        self.add_match(4, "Beta", "Gamma", 150, 80)
+        self.add_match(5, "Alpha", "Gamma", 1, 999, guild=2)
+        self.add_match(6, "Alpha", "Gamma", 1, 999, competition="THE LAST GATE")
+        result = self.order()
+        self.assertEqual([n for n, _ in result], ["Beta", "Alpha", "Gamma"])
+        rows = dict((r["team_name"], r) for r in self.cog._group_data(1, "stage 1::a")[1])
+        self.assertEqual(rows["Beta"]["nrr"], Fraction(150 * 6, 20) - Fraction(80 * 6, 24))      # +25.0
+        self.assertNotIn("rpwr", rows["Beta"])
+
+    def test_nrr_missing_statistics_are_unavailable(self):
+        ranking.set_method(self.db, 1, "MAIN TOURNAMENT", "nrr")
+        self.add_match(1, "Alpha", "Gamma", 100, 80)           # Alpha played two matches, one has statistics
+        self.add_match(3, "Beta", "Gamma", 150, 80)
+        self.add_match(4, "Beta", "Gamma", 150, 80)
+        rows = dict((r["team_name"], r) for r in self.cog._group_data(1, "stage 1::a")[1])
+        self.assertIsNone(rows["Alpha"]["nrr"])
+        self.assertEqual([n for n, _ in self.order()], ["Beta", "Alpha", "Gamma"])
+
+    async def test_each_method_renders_its_own_design(self):
+        group = {"group_key": "stage 1::a", "group_name": "Group A"}
+        headers = {}
+        for method in ("tiebreak", "rpwr", "nrr"):
+            ranking.set_method(self.db, 1, "MAIN TOURNAMENT", method)
+            pages = await self.cog._design_pages(1, group)
+            image = Image.open(io.BytesIO(pages[0][1]))
+            self.assertEqual(image.size, (1672, 941))
+            headers[method] = image.crop((1130, 280, 1340, 325)).tobytes()
+        self.assertEqual(len(set(headers.values())), 3)
 
 
 if __name__ == "__main__":

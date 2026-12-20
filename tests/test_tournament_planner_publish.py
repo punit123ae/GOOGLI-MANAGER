@@ -82,9 +82,17 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pages[1][2],1)
         for page in pages:
             img=Image.open(BytesIO(page[-1]))
-            self.assertEqual(img.size,(1376,768))
+            self.assertEqual(img.size,(1672,941))   # Tie Breakers now use the Normal 10-per-page design
             self.assertEqual(img.format,"PNG")
             img.verify()
+
+    async def test_classic_background_remains_available_as_backup(self):
+        from cogs import points_table_designs as designs
+        mod=importlib.import_module("cogs.points table")
+        self.cogs["PointsTable"]=mod.PointsTable.__new__(mod.PointsTable)
+        with patch.object(designs,"CLASSIC_NORMAL",True),patch.object(publish,"display_brand",return_value="Kashmir Titans"):
+            pages=await publish.point_pages(self.bot,self.guild,make(14))
+        self.assertEqual([Image.open(BytesIO(p[-1])).size for p in pages],[(1376,768)]*2)
 
     async def test_upsert_edits_same_message(self):
         msg=SimpleNamespace(id=77,edit=AsyncMock())

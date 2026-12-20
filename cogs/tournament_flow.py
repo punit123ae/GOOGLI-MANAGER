@@ -84,8 +84,9 @@ def table_pages(stage, max_rows):
                        if f["winner"] and row["team"] in (f["a"],f["b"])]
             item={"team_name":row["team"], "matches_won":row["wins"], "matches_lost":row["losses"],
                   "points":row["points"],"history":history[-5:]}
-            if "rpwr" in row:
-                item["rpwr"]=row["rpwr"]
+            for metric in ("rpwr","nrr"):
+                if metric in row:
+                    item[metric]=row[metric]
             rows.append(item)
         for i in range(0,len(rows),max_rows):
             label = group_name(group)

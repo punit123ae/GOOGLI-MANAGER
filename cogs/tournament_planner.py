@@ -205,12 +205,19 @@ def stage_method(stage):
     return ranking.normalize(stage.get("ranking")) if stage["kind"] == "league" else ranking.TIEBREAK
 
 
-def rpwr_values(stage, group):
-    """{team: exact RPWR | INF | None} from the stage's recorded match statistics.
+def metric_method(stage):
+    """'rpwr' / 'nrr' when the stage ranks by a statistic after points, else None."""
+    method = stage_method(stage)
+    return method if method in (ranking.RPWR, ranking.NRR) else None
+
+
+def metric_values(stage, group, method=None):
+    """{team: exact value | None} of RPWR or NRR from the stage's recorded match statistics.
 
     A value exists only when *every* decided match of the team in this group has
     valid statistics recorded; otherwise it is unavailable (None).
     """
+    method = method or metric_method(stage)
     teams = stage["pools"][group-1]
     matches, played = [], Counter()
     for f in stage["fixtures"]:
@@ -221,7 +228,11 @@ def rpwr_values(stage, group):
         if stats and set(stats["teams"]) == {f["a"], f["b"]}:
             matches.append(stats["teams"])
     total = ranking.accumulate(matches)
-    return {t: ranking.team_value(total.get(t), played[t]) for t in teams}
+    return {t: ranking.metric_value(method, total.get(t), played[t]) for t in teams}
+
+
+def rpwr_values(stage, group):
+    return metric_values(stage, group, ranking.RPWR)
 
 
 def standings(stage, group):
@@ -236,8 +247,9 @@ def standings(stage, group):
             wins[f["winner"]] += 1
     tie_order = stage["tie_orders"].get(str(group), [])
     order = {v: i for i,v in enumerate(tie_order)}
-    use_rpwr = stage_method(stage) == ranking.RPWR
-    rp = rpwr_values(stage, group) if use_rpwr else {}
+    metric = metric_method(stage)
+    use_rpwr = metric is not None
+    rp = metric_values(stage, group, metric) if use_rpwr else {}
     def key(t):
         # Points first, then RPWR (exact), then the staff-confirmed order, then seed.
         if use_rpwr:
@@ -249,7 +261,7 @@ def standings(stage, group):
              "losses": played[t]-wins[t], "points": 2*wins[t]} for t in ranked]
     if use_rpwr:
         for row in rows:
-            row["rpwr"] = rp[row["team"]]
+            row[metric] = rp[row["team"]]
     return rows
 
 
@@ -259,21 +271,23 @@ def _neg(value):
 
 def tie_key(stage, row):
     """What must be equal for two teams to need a manual tie-break confirmation."""
-    if stage_method(stage) == ranking.RPWR:
-        kind, value = ranking.sort_key(row["rpwr"])
+    metric = metric_method(stage)
+    if metric:
+        kind, value = ranking.sort_key(row[metric])
         return (row["points"], kind, value)
     return (row["points"],)
 
 
 def missing_rpwr(stage, group, rows=None):
-    """Teams level on points with an unavailable RPWR where RPWR is needed to order them."""
-    if stage_method(stage) != ranking.RPWR:
+    """Teams level on points with an unavailable RPWR/NRR where it is needed to order them."""
+    metric = metric_method(stage)
+    if metric is None:
         return []
     rows = rows or standings(stage, group)
     relevant = {r["points"] for r in rows[:stage["top"]]}
     shared = [r for r in rows if r["points"] in relevant
               and sum(o["points"] == r["points"] for o in rows) > 1]
-    return [r["team"] for r in shared if r["rpwr"] is None]
+    return [r["team"] for r in shared if r[metric] is None]
 
 
 def group_waiting(stage, group, rows=None):
@@ -295,7 +309,8 @@ def waiting_reason(stage):
             continue
         missing = missing_rpwr(stage, g, rows)
         if missing:
-            reasons.append(f"Group {g}: RPWR statistics missing for {', '.join(missing)}")
+            label = ranking.METHODS[metric_method(stage)][0]
+            reasons.append(f"Group {g}: {label} statistics missing for {', '.join(missing)}")
         elif group_waiting(stage, g, rows):
             reasons.append(f"Group {g}: teams are tied and need a confirmed order")
     return reasons
@@ -372,7 +387,8 @@ def record_stats(plan, fixture_id, source, totals):
     if set(totals) != {f["a"], f["b"]}:
         raise PlanError("Statistics teams do not match this fixture.")
     for t in totals.values():
-        if set(t) != {"rs", "wl", "rc", "wt"} or any(type(v) is not int or v < 0 for v in t.values()):
+        if set(t) not in ({"rs", "wl", "rc", "wt"}, {"rs", "wl", "rc", "wt", "bf", "bb"}) \
+                or any(type(v) is not int or v < 0 for v in t.values()):
             raise PlanError("Invalid match statistics.")
     current = f.get("stats")
     if current and current["source"] != int(source):
@@ -446,8 +462,9 @@ def resolve_tie(plan, stage_id, group, ordered):
         raise PlanError("Rank every team in the group exactly once.")
     values = [tie_key(stage, canonical[t.casefold()]) for t in ordered]
     if values != sorted(values, reverse=True):
+        method = metric_method(stage)
         raise PlanError("Only teams tied on points"
-                        + (" and RPWR" if stage_method(stage) == ranking.RPWR else "") + " can be reordered.")
+                        + (f" and {ranking.METHODS[method][0]}" if method else "") + " can be reordered.")
     stage["tie_orders"][str(group)] = ordered
     refresh(plan)
 

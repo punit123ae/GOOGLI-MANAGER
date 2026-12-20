@@ -48,8 +48,8 @@ class RankingView(discord.ui.View):
         label, description, _ = ranking.METHODS[self.current()]
         body = (f"**Ranking method** · {discord.utils.escape_markdown(name)}\n"
                 f"Current: **{label}** — {description}\n"
-                "Choose a competition, then a method. Tie Breakers uses the original points-table design; "
-                "RPWR uses the new one. NRR is coming soon.")
+                "Choose a competition, then a method. "
+                "Each method has its own points-table design.")
         return body + (f"\n\n{self.notice}" if self.notice else "")
 
     async def interaction_check(self, interaction):

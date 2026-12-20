@@ -5,8 +5,7 @@ Methods
 tiebreak  The existing system: points, then (for planner tournaments) the
           staff-confirmed tie-break order; legacy tables use wins then name.
 rpwr      Runs Per Wicket Ratio, applied only after points.
-nrr       Net Run Rate: listed in the UI but *not implemented*; it can never be
-          saved or used.
+nrr       Net Run Rate: points, then NRR.
 
 RPWR
 ----
@@ -38,6 +37,28 @@ Zero conventions (documented, never invented data)
   and undefined (unavailable) when it also scored none.
 * No valid matches, or any played match lacking valid statistics, makes RPWR
   *unavailable* (``None``, shown as ``N/A``); it is never guessed.
+
+NRR
+---
+    NRR = (runs scored / overs faced) - (runs conceded / overs bowled)
+
+computed from cumulative totals. Deliveries are stored as integer ball counts
+and converted with 6 balls per over (``5.3`` overs is 33 balls, never 5.3
+decimal overs). Exact ``Fraction`` arithmetic is used for ordering; display is
+a signed three-decimal value.
+
+Rules actually applied (and not applied), because raw statistics hold only the
+balls actually faced and bowled, not the scheduled overs:
+
+* Overs faced / bowled are the **actual** balls. This is the standard treatment
+  of a successful chase and of a shortened or curtailed match, and no Duckworth
+  adjustment is invented.
+* The "all out counts as the full quota of overs" rule is **not** applied: the
+  scheduled overs of a match are not recorded with the statistics, and are
+  never assumed.
+* An abandoned or undecided match has no official result and is not counted.
+* No balls faced or bowled in the cumulative totals, or any played match
+  without valid statistics, makes NRR unavailable (``N/A``).
 """
 from __future__ import annotations
 
@@ -49,7 +70,7 @@ TIEBREAK, RPWR, NRR = "tiebreak", "rpwr", "nrr"
 METHODS = {
     TIEBREAK: ("Tie Breakers", "Existing points table and tie-break system", True),
     RPWR: ("RPWR", "Runs Per Wicket Ratio after points", True),
-    NRR: ("NRR", "Net Run Rate (Coming Soon)", False),
+    NRR: ("NRR", "Net Run Rate after points", True),
 }
 SELECTABLE = tuple(k for k, v in METHODS.items() if v[2])
 INF = float("inf")
@@ -59,16 +80,17 @@ class RankingError(ValueError):
     pass
 
 
+BALLS_PER_OVER = 6
+
+
 def normalize(method):
     """Stored/unknown values fall back to the existing system."""
     return method if method in SELECTABLE else TIEBREAK
 
 
 def require_selectable(method):
-    if method == NRR:
-        raise RankingError("NRR (Net Run Rate) is coming soon and cannot be selected yet.")
     if method not in SELECTABLE:
-        raise RankingError("Choose Tie Breakers or RPWR.")
+        raise RankingError("Choose Tie Breakers, RPWR or NRR.")
     return method
 
 
@@ -93,6 +115,52 @@ def display(value, places=3):
         return "MAX"
     exact = Decimal(value.numerator) / Decimal(value.denominator)
     return str(exact.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP))
+
+
+def overs_to_balls(text):
+    """'5.3' overs -> 33 balls. The digit after the point is balls (0-5), not a decimal."""
+    raw = str(text).strip()
+    whole, _, part = raw.partition(".")
+    if not whole.isdigit() or ("." in raw and (not part.isdigit() or len(part) != 1)):
+        raise RankingError("Overs must look like 5 or 5.3.")
+    balls = int(part) if part else 0
+    if balls >= BALLS_PER_OVER:
+        raise RankingError("An over has six balls: use .0 to .5.")
+    return int(whole) * BALLS_PER_OVER + balls
+
+
+def balls_to_overs(balls):
+    """33 balls -> '5.3'."""
+    balls = int(balls)
+    if balls < 0:
+        raise RankingError("Balls cannot be negative.")
+    return f"{balls // BALLS_PER_OVER}.{balls % BALLS_PER_OVER}"
+
+
+def nrr(runs_scored, balls_faced, runs_conceded, balls_bowled):
+    """Exact NRR from cumulative totals (Fraction), or ``None`` when it cannot be calculated."""
+    values = (runs_scored, balls_faced, runs_conceded, balls_bowled)
+    if any(v is None or int(v) != v or v < 0 for v in values):
+        return None
+    rs, bf, rc, bb = (int(v) for v in values)
+    if bf <= 0 or bb <= 0:
+        return None
+    return Fraction(rs * BALLS_PER_OVER, bf) - Fraction(rc * BALLS_PER_OVER, bb)
+
+
+def display_nrr(value, places=3):
+    """Signed three-decimal text (half away from zero); never ``-0.000``."""
+    if value is None:
+        return "N/A"
+    exact = Decimal(value.numerator) / Decimal(value.denominator)
+    text = exact.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+    if text == 0:
+        return str(abs(text))
+    return f"{text:+}"
+
+
+def display_metric(method, value):
+    return display_nrr(value) if method == NRR else display(value)
 
 
 def sort_key(value):
@@ -126,7 +194,8 @@ def match_totals(rows, team_of):
         t["wt"] += int(wickets)
     if len(teams) != 2 or any(t["faced"] <= 0 or t["bowled"] <= 0 for t in teams.values()):
         return None
-    return {name: {k: t[k] for k in ("rs", "wl", "rc", "wt")} for name, t in teams.items()}
+    return {name: {"rs": t["rs"], "wl": t["wl"], "rc": t["rc"], "wt": t["wt"], "bf": t["faced"], "bb": t["bowled"]}
+            for name, t in teams.items()}
 
 
 def accumulate(matches):
@@ -134,9 +203,15 @@ def accumulate(matches):
     total = {}
     for match in matches:
         for team, t in match.items():
-            acc = total.setdefault(team, {"rs": 0, "wl": 0, "rc": 0, "wt": 0, "matches": 0})
+            acc = total.setdefault(team, {"rs": 0, "wl": 0, "rc": 0, "wt": 0, "bf": 0, "bb": 0,
+                                          "balls_known": True, "matches": 0})
             for k in ("rs", "wl", "rc", "wt"):
                 acc[k] += t[k]
+            if "bf" in t and "bb" in t:
+                acc["bf"] += t["bf"]
+                acc["bb"] += t["bb"]
+            else:
+                acc["balls_known"] = False     # recorded before ball counts were kept: NRR cannot use it
             acc["matches"] += 1
     return total
 
@@ -146,6 +221,18 @@ def team_value(acc, played):
     if not acc or played <= 0 or acc["matches"] != played:
         return None
     return ratio(acc["rs"], acc["wl"], acc["rc"], acc["wt"])
+
+
+def team_nrr(acc, played):
+    """NRR for one team, or ``None`` unless every played match has valid statistics with ball counts."""
+    if not acc or played <= 0 or acc["matches"] != played or not acc["balls_known"]:
+        return None
+    return nrr(acc["rs"], acc["bf"], acc["rc"], acc["bb"])
+
+
+def metric_value(method, acc, played):
+    """The ranking metric (RPWR or NRR) for a team; ``None`` when unavailable."""
+    return team_nrr(acc, played) if method == NRR else team_value(acc, played)
 
 
 # ------------------------------------------------------------ legacy statistics

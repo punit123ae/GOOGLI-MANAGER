@@ -22,7 +22,7 @@ from .brand import display_brand
 from . import competitions as comps
 from . import tournament_winner as winner
 from . import ranking
-from . import points_table_rpwr as rpwr_design
+from . import points_table_designs as designs
 
 NONE = discord.AllowedMentions.none()
 TRUSTED_STATS_AUTHOR = 753191385296928808
@@ -139,17 +139,19 @@ async def point_pages(bot,guild,plan,stage_id=None):
     for stage in plan["stages"]:
         if stage_id is not None and stage["id"]!=stage_id:
             continue
-        if planner.stage_method(stage)==ranking.RPWR:
-            # New design: exactly 10 positions per page.
-            if logos is None:
-                logos=await asyncio.to_thread(team_logos,guild.id)
-            for group,part,label,rows in flow.table_pages(stage,rpwr_design.ROWS_PER_PAGE):
-                rows=[dict(r,logo=logos.get(r["team_name"].casefold())) for r in rows]
-                buf=await asyncio.to_thread(rpwr_design.make_rpwr_table_image,label,rows,rank_offset=part*rpwr_design.ROWS_PER_PAGE)
+        method=planner.stage_method(stage)
+        if method==ranking.TIEBREAK and designs.CLASSIC_NORMAL:
+            for group,part,label,rows in flow.table_pages(stage,mod.MAX_ROWS):
+                buf=await asyncio.to_thread(mod.make_table_image,label,rows,display_brand(guild),rank_offset=part*mod.MAX_ROWS)
                 pages.append((stage,group,part,label,buf.getvalue()))
             continue
-        for group,part,label,rows in flow.table_pages(stage,mod.MAX_ROWS):
-            buf=await asyncio.to_thread(mod.make_table_image,label,rows,display_brand(guild),rank_offset=part*mod.MAX_ROWS)
+        # The background follows the stage's ranking method; exactly 10 positions per page.
+        design=designs.design_for(method)
+        if logos is None:
+            logos=await asyncio.to_thread(team_logos,guild.id)
+        for group,part,label,rows in flow.table_pages(stage,designs.ROWS_PER_PAGE):
+            rows=[dict(r,logo=logos.get(r["team_name"].casefold())) for r in rows]
+            buf=await asyncio.to_thread(designs.render,design,label,rows,rank_offset=part*designs.ROWS_PER_PAGE)
             pages.append((stage,group,part,label,buf.getvalue()))
     return pages
 
@@ -471,7 +473,7 @@ class Publisher:
               f"**Competition:** {comps.label(self.bot.db,guild.id,key)}\n"
               f"**Teams:** {f['a']} vs {f['b']}\n**Players:** {len(rows)} · {'Already imported; no duplicate saved' if prior else 'Imported'}\n"
               f"**Source:** [Raw statistics]({message.jump_url})\n"
-              f"**RPWR statistics:** {rpwr_note}\n"
+              f"**Ranking statistics (RPWR/NRR):** {rpwr_note}\n"
               "**Catch scan:** Not included in automatic import.")
         from .stats import fantasy_raw_points
         reports=[text]
@@ -497,7 +499,7 @@ class Publisher:
         ra,rb=rosters.get(a.casefold(),set()),rosters.get(b.casefold(),set())
         totals=ranking.match_totals(rows,lambda u:a if u in ra else b if u in rb else None)
         if totals is None:
-            return "Incomplete batting/bowling data; RPWR unavailable for this match"
+            return "Incomplete batting/bowling data; RPWR/NRR unavailable for this match"
         for _ in range(3):
             current=self.cog.store.current(guild.id)
             if not current or current[0]!=season:

@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .groups import GROUP_DB, norm
 from . import ranking, competitions as comps
-from . import points_table_rpwr as rpwr_design
+from . import points_table_designs as designs
 from . import tournament_bridge as bridge
 from . import tournament_planner as planner
 from .result_scope import migrate_imported_results, unresolved_match
@@ -675,18 +675,19 @@ class PointsTable(commands.Cog):
         # bot.db is bound to the event-loop thread: worker threads must pass ``method``.
         if method is None:
             method = self._group_method(guild_id, group_key)
-        if method == ranking.RPWR:
+        if method in (ranking.RPWR, ranking.NRR):
             competition = self._stage_competition(guild_id, group_key)
             totals = ranking.legacy_team_totals(self.bot.db, guild_id, competition)
             for item in rows:
                 played = item["matches_won"] + item["matches_lost"]
                 # Unavailable unless every played match has valid statistics of this competition.
-                item["rpwr"] = ranking.team_value(totals.get(" ".join(item["team_name"].split()).casefold()), played)
+                item[method] = ranking.metric_value(
+                    method, totals.get(" ".join(item["team_name"].split()).casefold()), played)
 
-            def rpwr_order(item):
-                kind, value = ranking.sort_key(item["rpwr"])
+            def metric_order(item):
+                kind, value = ranking.sort_key(item[method])
                 return (-item["points"], -kind, -value, -item["matches_won"], item["team_name"].casefold())
-            rows.sort(key=rpwr_order)
+            rows.sort(key=metric_order)
         else:
             rows.sort(
                 key=lambda item: (
@@ -732,8 +733,8 @@ class PointsTable(commands.Cog):
         from .brand import brand_for_id
         brand_name=brand_for_id(self.bot,guild_id)
         for group in self._configured_groups(guild_id):
-            if (methods or {}).get(group["group_key"]) == ranking.RPWR:
-                continue   # RPWR tables are drawn on demand: statistics can change without a result
+            if not designs.CLASSIC_NORMAL or (methods or {}).get(group["group_key"]) != ranking.TIEBREAK:
+                continue   # the new designs are drawn on demand: statistics can change without a result
             group_name, rows = self._group_data(guild_id, group["group_key"], ranking.TIEBREAK)
             if not rows:
                 continue
@@ -1905,23 +1906,26 @@ class PointsTable(commands.Cog):
         await ctx.reply(f"✅ Points stage is now **{stage[1]}**. `+points`, `+setpt`, `+addresult` and "
                         "`+syncresult` use it.", mention_author=False)
 
-    async def _rpwr_pages(self, guild_id, group):
-        """[(label, png)] pages (10 teams each) of one group in the RPWR design."""
+    async def _design_pages(self, guild_id, group):
+        """[(label, png)] pages (10 teams each) of one group in the design of its ranking method."""
         from .tournament_publish import team_logos
-        group_name, rows = self._group_data(guild_id, group["group_key"], ranking.RPWR)
+        method = self._group_method(guild_id, group["group_key"])
+        group_name, rows = self._group_data(guild_id, group["group_key"], method)
         if not rows:
             return []
+        design = designs.design_for(method)
         logos = await asyncio.to_thread(team_logos, guild_id)
-        pages = rpwr_design.paginate(rows)
+        pages = designs.paginate(rows)
         output = []
         for part, chunk in pages:
             chunk = [dict(r, logo=logos.get(r["team_name"].casefold())) for r in chunk]
             image = await asyncio.to_thread(
-                rpwr_design.make_rpwr_table_image, group_name, chunk,
-                rank_offset=part * rpwr_design.ROWS_PER_PAGE)
+                designs.render, design, group_name, chunk, rank_offset=part * designs.ROWS_PER_PAGE)
             label = group_name if len(pages) == 1 else f"{group_name} ({part + 1}/{len(pages)})"
             output.append((label, image.getvalue()))
         return output
+
+    _rpwr_pages = _design_pages      # earlier name, kept for compatibility
 
     @commands.command(name="points")
     @commands.guild_only()
@@ -1977,8 +1981,9 @@ class PointsTable(commands.Cog):
             groups_changed = Path(GROUP_DB).stat().st_mtime
             redrawn = False
             for group in configured:
-                if self._group_method(ctx.guild.id, group["group_key"]) == ranking.RPWR:
-                    pages.extend(await self._rpwr_pages(ctx.guild.id, group))
+                method = self._group_method(ctx.guild.id, group["group_key"])
+                if method != ranking.TIEBREAK or not designs.CLASSIC_NORMAL:
+                    pages.extend(await self._design_pages(ctx.guild.id, group))
                     continue
                 path = cache_file(ctx.guild.id, group["group_key"],__import__("cogs.brand",fromlist=["display_brand"]).display_brand(ctx.guild))
                 if not redrawn and (not path.exists() or path.stat().st_mtime < groups_changed):

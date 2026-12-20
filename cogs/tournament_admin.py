@@ -412,14 +412,12 @@ class TournamentAdmin(commands.Cog):
                 same=next((x["ranking"] for x in specs if x["competition"].casefold()==competition.casefold() and "ranking" in x),None)
                 if same is None:
                     def pick_ranking(raw):
-                        choice={"1":ranking.TIEBREAK,"2":ranking.RPWR}.get(raw.strip())
-                        if raw.strip()=="3":
-                            raise ValueError("NRR (Net Run Rate) is coming soon and cannot be selected yet. Choose 1 or 2.")
+                        choice={"1":ranking.TIEBREAK,"2":ranking.RPWR,"3":ranking.NRR}.get(raw.strip())
                         if choice is None:
-                            raise ValueError("Enter 1 or 2.")
+                            raise ValueError("Enter 1, 2 or 3.")
                         return choice
                     same=await s.ask("**Ranking method for this competition:**\n1. Tie Breakers — existing system\n"
-                                     "2. RPWR — Runs Per Wicket Ratio (after points)\n3. NRR — Net Run Rate (Coming Soon, unavailable)",pick_ranking)
+                                     "2. RPWR — Runs Per Wicket Ratio (after points)\n3. NRR — Net Run Rate (after points)",pick_ranking)
                 spec["ranking"]=same
             def parse_date(raw):
                 if raw.casefold() == "none":
@@ -570,11 +568,12 @@ class TournamentAdmin(commands.Cog):
         stage = waiting[await s.integer("Choose a stage:\n" + "\n".join(f"{i}. {st['competition']} / {st['name']}" for i,st in enumerate(waiting,1)),1,len(waiting))-1]
         group = await s.integer(f"Which group? (1–{stage['groups']})",1,stage["groups"])
         rows = planner.standings(stage,group)
-        use_rpwr=planner.stage_method(stage)==ranking.RPWR
+        metric=planner.metric_method(stage)
+        use_rpwr=metric is not None
         reasons=planner.waiting_reason(stage)
         if reasons:
             await s.send("**Why this stage is waiting**\n"+"\n".join(f"• {r}" for r in reasons))
-        for part in chunks([f"{i}. {r['team']} — {r['points']} points"+(f" · RPWR {ranking.display(r['rpwr'])}" if use_rpwr else "") for i,r in enumerate(rows,1)]):
+        for part in chunks([f"{i}. {r['team']} — {r['points']} points"+(f" · {ranking.METHODS[metric][0]} {ranking.display_metric(metric,r[metric])}" if use_rpwr else "") for i,r in enumerate(rows,1)]):
             await s.send(part)
         def rank(raw):
             try:
