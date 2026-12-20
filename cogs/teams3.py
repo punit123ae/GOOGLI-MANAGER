@@ -937,7 +937,11 @@ class TeamCommandsB:
                             if image.width * image.height > 16_000_000:
                                 return None
                             image.load()
-                            normalized = image.convert("RGBA")
+                            from PIL import ImageOps
+                            normalized = ImageOps.exif_transpose(image).convert("RGBA")
+                            # A 1024px backup is sufficient for profile images as well
+                            # as points tables; do not inflate large photos into huge PNGs.
+                            normalized.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
                             output = io.BytesIO()
                             normalized.save(output, format="PNG", optimize=True)
                             payload = output.getvalue()

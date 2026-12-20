@@ -14,6 +14,7 @@ import hashlib
 import os
 import sqlite3
 import sys
+import time
 from types import SimpleNamespace
 
 import discord
@@ -115,21 +116,77 @@ def points_module(bot):
     return sys.modules[type(cog).__module__]
 
 
-def team_logos(guild_id):
-    """{team name casefold: saved logo bytes} from the approved registrations (no network)."""
+def team_logos(guild_id, names=None):
+    """Read saved, approved logos one at a time and return tiny PNGs for tables."""
     try:
         from .lb import _team_db_path
         path=_team_db_path()
         if path is None:
             return {}
+        wanted = {norm(n) for n in names} if names is not None else None
+        output = {}
         with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro",uri=True,timeout=3)) as db:
             if "logo_data" not in {r[1] for r in db.execute("PRAGMA table_info(registered_teams)")}:
                 return {}
-            return {str(n).casefold():bytes(b) for n,b in db.execute(
-                "SELECT name,logo_data FROM registered_teams WHERE guild_id=? AND status='approved' "
-                "AND logo_data IS NOT NULL AND length(logo_data)<=2000000",(int(guild_id),))}
-    except Exception:
+            rows = db.execute(
+                "SELECT id,name FROM registered_teams WHERE guild_id=? AND status='approved' "
+                "AND length(logo_data) BETWEEN 1 AND ?",(int(guild_id),designs.MAX_SAVED_LOGO_BYTES))
+            for team_id,name in rows:
+                if wanted is not None and norm(name) not in wanted:
+                    continue
+                row = db.execute("SELECT logo_data FROM registered_teams WHERE id=? AND guild_id=?",
+                                 (team_id,int(guild_id))).fetchone()
+                if row:
+                    thumb = designs.logo_thumbnail_bytes(row[0])
+                    if thumb:
+                        output[norm(name)] = thumb
+        return output
+    except (OSError, sqlite3.Error, ValueError):
         return {}
+
+
+_logo_retry_after = {}
+
+
+async def load_team_logos(bot, guild, names):
+    """Also recover URL-only registrations using the existing guarded teaminfo downloader."""
+    logos = await asyncio.to_thread(team_logos, guild.id, names)
+    teams = bot.get_cog("TeamRegistration") if hasattr(bot, "get_cog") else None
+    if not teams or not hasattr(teams, "_team_logo_bytes") or not hasattr(teams, "db"):
+        return logos
+    wanted = {norm(n) for n in names} - logos.keys()
+    if not wanted:
+        return logos
+    try:
+        missing = [r for r in teams.db.execute(
+            "SELECT id,name,logo_url,logo_data,approval_channel_id,approval_message_id FROM registered_teams "
+            "WHERE guild_id=? AND status='approved' AND (logo_data IS NULL OR length(logo_data)=0)",
+            (guild.id,)) if norm(r["name"]) in wanted]
+    except (sqlite3.Error, KeyError, IndexError, TypeError):
+        return logos
+    sem = asyncio.Semaphore(2)
+    async def recover(row):
+        key = (guild.id, row["id"], row["logo_url"])
+        async with sem:
+            if _logo_retry_after.get(key, 0) > time.monotonic():
+                return
+            try:
+                payload = await teams._team_logo_bytes(SimpleNamespace(guild=guild), row)
+                thumb = await asyncio.to_thread(designs.logo_thumbnail_bytes, payload) if payload else None
+                if thumb:
+                    logos[norm(row["name"])] = thumb
+                    return
+            except (OSError, sqlite3.Error, discord.HTTPException, ValueError):
+                pass
+            if len(_logo_retry_after) >= 512:
+                _logo_retry_after.pop(next(iter(_logo_retry_after)), None)
+            _logo_retry_after[key] = time.monotonic() + 300
+    # Never hold +points for a long series of expired external URLs.
+    try:
+        await asyncio.wait_for(asyncio.gather(*(recover(r) for r in missing)), timeout=12)
+    except asyncio.TimeoutError:
+        pass
+    return logos
 
 
 async def point_pages(bot,guild,plan,stage_id=None):
@@ -139,7 +196,7 @@ async def point_pages(bot,guild,plan,stage_id=None):
     for stage in plan["stages"]:
         if stage_id is not None and stage["id"]!=stage_id:
             continue
-        method=planner.stage_method(stage)
+        method=planner.table_method(stage)
         if method==ranking.TIEBREAK and designs.CLASSIC_NORMAL:
             for group,part,label,rows in flow.table_pages(stage,mod.MAX_ROWS):
                 buf=await asyncio.to_thread(mod.make_table_image,label,rows,display_brand(guild),rank_offset=part*mod.MAX_ROWS)
@@ -148,9 +205,11 @@ async def point_pages(bot,guild,plan,stage_id=None):
         # The background follows the stage's ranking method; exactly 10 positions per page.
         design=designs.design_for(method)
         if logos is None:
-            logos=await asyncio.to_thread(team_logos,guild.id)
+            names={t for st in plan["stages"] if st["kind"]=="league" and
+                   (stage_id is None or st["id"]==stage_id) for t in (st["entrants"] or [])}
+            logos=await load_team_logos(bot,guild,names)
         for group,part,label,rows in flow.table_pages(stage,designs.ROWS_PER_PAGE):
-            rows=[dict(r,logo=logos.get(r["team_name"].casefold())) for r in rows]
+            rows=[dict(r,logo=logos.get(norm(r["team_name"]))) for r in rows]
             buf=await asyncio.to_thread(designs.render,design,label,rows,rank_offset=part*designs.ROWS_PER_PAGE)
             pages.append((stage,group,part,label,buf.getvalue()))
     return pages
@@ -347,7 +406,7 @@ class Publisher:
             channel=self.channel(guild,"points")
             for st,g,part,label,data in pages:
                 await self.upsert(guild,season,f"points:{st['id']}:{g}:{part}",channel,
-                                  f"**{st['competition']} · {st['name']} · Group {label}**",
+                                  f"**{st['competition']} · {st['name']} · Group {label}** · {planner.table_ranking_label(st)}",
                                   discord.File(BytesIO(data),filename=f"points_{st['id']}_{g}_{part}.png"))
             return f"Updated {len(pages)} branded points image(s)"
         if feature in ("highest","wickets","fantasy"):

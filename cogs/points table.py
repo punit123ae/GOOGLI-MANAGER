@@ -571,6 +571,13 @@ class PointsTable(commands.Cog):
         except (sqlite3.Error, AttributeError):
             return None
 
+    def ranking_target(self, guild_id):
+        """The legacy stage and actual competition consumed by +points."""
+        stage = get_active_stage(guild_id)
+        if stage:
+            return stage[1], self._stage_competition(guild_id, stage[0] + "::")
+        return None
+
     def _group_method(self, guild_id, group_key):
         competition = self._stage_competition(guild_id, group_key)
         if competition is None:
@@ -1906,19 +1913,21 @@ class PointsTable(commands.Cog):
         await ctx.reply(f"✅ Points stage is now **{stage[1]}**. `+points`, `+setpt`, `+addresult` and "
                         "`+syncresult` use it.", mention_author=False)
 
-    async def _design_pages(self, guild_id, group):
+    async def _design_pages(self, guild_id, group, guild=None):
         """[(label, png)] pages (10 teams each) of one group in the design of its ranking method."""
-        from .tournament_publish import team_logos
+        from .tournament_publish import team_logos, load_team_logos, norm as logo_key
         method = self._group_method(guild_id, group["group_key"])
         group_name, rows = self._group_data(guild_id, group["group_key"], method)
         if not rows:
             return []
         design = designs.design_for(method)
-        logos = await asyncio.to_thread(team_logos, guild_id)
+        names = [row["team_name"] for row in rows]
+        logos = (await load_team_logos(self.bot, guild, names) if guild is not None
+                 else await asyncio.to_thread(team_logos, guild_id, names))
         pages = designs.paginate(rows)
         output = []
         for part, chunk in pages:
-            chunk = [dict(r, logo=logos.get(r["team_name"].casefold())) for r in chunk]
+            chunk = [dict(r, logo=logos.get(logo_key(r["team_name"]))) for r in chunk]
             image = await asyncio.to_thread(
                 designs.render, design, group_name, chunk, rank_offset=part * designs.ROWS_PER_PAGE)
             label = group_name if len(pages) == 1 else f"{group_name} ({part + 1}/{len(pages)})"
@@ -1940,7 +1949,7 @@ class PointsTable(commands.Cog):
                 pages=[(label,data) for _,_,_,label,data in rendered]
                 if not pages:
                     return await ctx.reply("The active stage has no group standings yet.",mention_author=False)
-                label=bridge.stage_label(stage)
+                label=bridge.stage_label(stage)+" · "+planner.table_ranking_label(stage)
                 if len(pages)==1:
                     return await ctx.send(content=f"**{label}**",file=discord.File(io.BytesIO(pages[0][1]),filename="points_table.png"))
                 view=PointsPagesView(ctx.author.id,pages,label)
@@ -1964,6 +1973,8 @@ class PointsTable(commands.Cog):
                             "`+setteamgroups` first.", mention_author=False)
             return
         stage_key, stage_label = stage
+        method_label = ranking.METHODS[self._group_method(ctx.guild.id, stage_key + "::")][0]
+        stage_label = f"{stage_label} · {method_label}"
         configured = self._configured_groups(ctx.guild.id, stage_key)
 
         if not configured:
@@ -1983,7 +1994,7 @@ class PointsTable(commands.Cog):
             for group in configured:
                 method = self._group_method(ctx.guild.id, group["group_key"])
                 if method != ranking.TIEBREAK or not designs.CLASSIC_NORMAL:
-                    pages.extend(await self._design_pages(ctx.guild.id, group))
+                    pages.extend(await self._design_pages(ctx.guild.id, group, ctx.guild))
                     continue
                 path = cache_file(ctx.guild.id, group["group_key"],__import__("cogs.brand",fromlist=["display_brand"]).display_brand(ctx.guild))
                 if not redrawn and (not path.exists() or path.stat().st_mtime < groups_changed):

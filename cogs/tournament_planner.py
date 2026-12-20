@@ -205,6 +205,20 @@ def stage_method(stage):
     return ranking.normalize(stage.get("ranking")) if stage["kind"] == "league" else ranking.TIEBREAK
 
 
+def table_method(stage):
+    """Display choice for completed leagues; qualification uses stage_method."""
+    if stage["kind"] == "league" and stage["qualified"] is not None:
+        return ranking.normalize(stage.get("table_ranking", stage_method(stage)))
+    return stage_method(stage)
+
+
+def table_ranking_label(stage):
+    label = ranking.METHODS[table_method(stage)][0]
+    if table_method(stage) != stage_method(stage):
+        label += " (alternate table; qualification unchanged)"
+    return label
+
+
 def metric_method(stage):
     """'rpwr' / 'nrr' when the stage ranks by a statistic after points, else None."""
     method = stage_method(stage)
@@ -415,6 +429,30 @@ def set_ranking(plan, competition, method):
     if changed:
         refresh(plan)
     return changed
+
+
+def set_table_ranking(plan, competition, method):
+    """Change active ranking and the displayed metric in finalized league tables.
+
+    Never change a completed stage's official ranking, tie orders, qualifiers,
+    fixtures or dependent entrants just to change its display.
+    """
+    ranking.require_selectable(method)
+    completed = [s for s in plan["stages"] if s["kind"] == "league"
+                 and s["competition"].casefold() == competition.casefold()
+                 and s["qualified"] is not None]
+    changed = set()
+    for stage in plan["stages"]:
+        if (stage["kind"] == "league" and stage["competition"].casefold() == competition.casefold()
+                and stage["qualified"] is None and "table_ranking" in stage):
+            del stage["table_ranking"]
+            changed.add(stage["id"])
+    changed.update(set_ranking(plan, competition, method))
+    for stage in completed:
+        if table_method(stage) != method:
+            stage["table_ranking"] = method
+            changed.add(stage["id"])
+    return sorted(changed)
 
 
 def can_correct(plan, stage, fixture):

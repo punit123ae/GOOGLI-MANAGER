@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 
 from . import ranking
 
@@ -104,16 +104,53 @@ def fit(draw, text, width, start, minimum=22):
     return f, text.rstrip() + "…"
 
 
-def _circle_logo(data, size):
+MAX_LOGO_PIXELS = 16_000_000
+MAX_SAVED_LOGO_BYTES = 64 * 1024 * 1024
+
+
+def logo_thumb(data, size):
+    """Decode a bounded, aspect-preserving logo (EXIF orientation and alpha retained)."""
     try:
-        img = Image.open(io.BytesIO(data)).convert("RGBA")
-    except Exception:
+        if not data or len(data) > MAX_SAVED_LOGO_BYTES:
+            return None
+        with Image.open(io.BytesIO(data)) as src:
+            if src.width * src.height > MAX_LOGO_PIXELS:
+                return None
+            src.draft("RGB", (size, size))
+            ImageOps.exif_transpose(src, in_place=True)
+            img = src
+            # Resize before converting to RGBA to limit peak memory on large logos.
+            scale = min(size / img.width, size / img.height)
+            dims = (max(1, round(img.width * scale)), max(1, round(img.height * scale)))
+            if img.mode in ("RGB", "RGBA", "L", "LA"):
+                return img.resize(dims, Image.Resampling.LANCZOS, reducing_gap=2.0).convert("RGBA")
+            return img.convert("RGBA").resize(dims, Image.Resampling.LANCZOS, reducing_gap=2.0)
+    except (OSError, ValueError, TypeError, Image.DecompressionBombError):
         return None
-    img = img.resize((size, size), Image.LANCZOS)
-    mask = Image.new("L", (size * 4, size * 4), 0)
-    ImageDraw.Draw(mask).ellipse((0, 0, size * 4 - 1, size * 4 - 1), fill=255)
-    img.putalpha(mask.resize((size, size), Image.LANCZOS))
-    return img
+
+
+def logo_thumbnail_bytes(data, size=68):
+    img = logo_thumb(data, size)
+    if img is None:
+        return None
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    return out.getvalue()
+
+
+def _circle_logo(data, size):
+    img = logo_thumb(data, size)
+    if img is None:
+        return None
+    # Keep the existing round style for square marks, but don't crop rectangular
+    # banners or stretch them into a square. Respect transparent source pixels.
+    if img.width == img.height:
+        mask = Image.new("L", (size * 4, size * 4), 0)
+        ImageDraw.Draw(mask).ellipse((0, 0, size * 4 - 1, size * 4 - 1), fill=255)
+        img.putalpha(ImageChops.multiply(img.getchannel("A"), mask.resize((size, size), Image.LANCZOS)))
+    canvas = Image.new("RGBA", (size, size))
+    canvas.paste(img, ((size-img.width)//2, (size-img.height)//2))
+    return canvas
 
 
 @lru_cache(maxsize=8)

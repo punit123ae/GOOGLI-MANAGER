@@ -78,7 +78,17 @@ def table_pages(stage, max_rows):
     output = []
     for group in range(1, stage["groups"]+1):
         rows = []
-        for row in planner.standings(stage, group):
+        method = planner.table_method(stage)
+        official = planner.standings(stage, group)
+        # A finalized tournament can show the requested ranking as an alternate
+        # view, but its official stage, qualifiers and downstream rounds do not change.
+        if method != planner.stage_method(stage):
+            alternate = dict(stage, ranking=method,
+                             tie_orders={str(group): [r["team"] for r in official]})
+            standings = planner.standings(alternate, group)
+        else:
+            standings = official
+        for row in standings:
             history = ["W" if f["winner"]==row["team"] else "L"
                        for f in sorted(stage["fixtures"],key=lambda f:(f["round"],f["id"]))
                        if f["winner"] and row["team"] in (f["a"],f["b"])]

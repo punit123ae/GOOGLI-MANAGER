@@ -516,19 +516,25 @@ class TournamentAdmin(commands.Cog):
         except sqlite3.Error:
             return None
 
-    def apply_ranking(self,guild_id,key,method):
-        """Apply a +setranking choice to the active tournament's unfinished league stages of the
-        competitions mapped to ``key``. Finished stages and recorded results are never touched.
-        Returns ["Competition / Stage", ...] that changed."""
+    def apply_ranking(self,guild_id,key,method,*,competition=None,season=None):
+        """Update the mapped tournament's ranking and finalized table designs.
+        An explicit competition/season also supports older, unmapped tournaments.
+        Official completed standings and qualification remain unchanged."""
         for _ in range(3):
             active=self.store.current(guild_id)
             if not active:
+                if season is not None:
+                    raise planner.PlanError("The tournament changed. Run +setranking again.")
                 return []
             sid,revision,plan=active
+            if season is not None and sid != season:
+                raise planner.PlanError("The tournament changed. Run +setranking again.")
             changed=[]
             for name in dict.fromkeys(st["competition"] for st in plan["stages"]):
-                if self.stats_key_for(guild_id,name)==key:
-                    changed+=planner.set_ranking(plan,name,method)
+                matches = (name.casefold() == competition.casefold() if competition is not None
+                           else key is not None and self.stats_key_for(guild_id,name)==key)
+                if matches:
+                    changed+=planner.set_table_ranking(plan,name,method)
             if not changed:
                 return []
             try:
