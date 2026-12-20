@@ -7,12 +7,10 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import date, timedelta
-from io import BytesIO
 import json
 import sqlite3
 from contextlib import closing
 
-from PIL import Image, ImageDraw, ImageFont
 
 MAX_TEAMS = 64
 MAX_STAGES = 16
@@ -351,6 +349,9 @@ class TournamentStore:
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS seasons (id INTEGER PRIMARY KEY, guild_id INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS active (guild_id INTEGER PRIMARY KEY, season_id INTEGER NOT NULL)")
+            # Season ids must never be reused after a reset: automation rows
+            # (jobs, posts, releases) are keyed by season id.
+            db.execute("CREATE TABLE IF NOT EXISTS planner_season_counter (id INTEGER PRIMARY KEY CHECK (id=1), last INTEGER NOT NULL)")
 
     def current(self, guild):
         with closing(sqlite3.connect(self.path)) as db:
@@ -364,8 +365,12 @@ class TournamentStore:
             row = db.execute("SELECT s.id,s.revision FROM active a JOIN seasons s ON s.id=a.season_id WHERE a.guild_id=?", (guild,)).fetchone()
             if row != expected:
                 raise PlanError("The active tournament changed. Open setup again.")
-            cur = db.execute("INSERT INTO seasons(guild_id,body) VALUES(?,?)", (guild,json.dumps(plan,ensure_ascii=False)))
-            db.execute("INSERT INTO active VALUES(?,?) ON CONFLICT(guild_id) DO UPDATE SET season_id=excluded.season_id", (guild,cur.lastrowid))
+            counter = db.execute("SELECT last FROM planner_season_counter WHERE id=1").fetchone()
+            highest = db.execute("SELECT COALESCE(MAX(id),0) FROM seasons").fetchone()[0]
+            season_id = max(counter[0] if counter else 0, highest) + 1
+            db.execute("INSERT INTO seasons(id,guild_id,body) VALUES(?,?,?)", (season_id,guild,json.dumps(plan,ensure_ascii=False)))
+            db.execute("INSERT INTO planner_season_counter(id,last) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET last=excluded.last", (season_id,))
+            db.execute("INSERT INTO active VALUES(?,?) ON CONFLICT(guild_id) DO UPDATE SET season_id=excluded.season_id", (guild,season_id))
 
     def save(self, guild, season_id, revision, plan):
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -375,39 +380,11 @@ class TournamentStore:
                 raise PlanError("Tournament data changed. Open it again before saving.")
 
 
-def structure_image(plan):
-    """Render a readable stage flow, including both qualifier and elimination routes."""
-    width, row_h, header_h = 1200, 148, 128
-    im = Image.new("RGB", (width, header_h+row_h*len(plan["stages"])+36), "#101827")
-    d = ImageDraw.Draw(im)
-    def font(size, bold=False):
-        try:
-            return ImageFont.truetype("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf", size)
-        except OSError:
-            return ImageFont.load_default(size=size)
-    def fit(text, max_w, size, bold=False):
-        while size > 15 and d.textlength(text, font=font(size,bold)) > max_w:
-            size -= 1
-        f = font(size,bold)
-        while d.textlength(text, font=f) > max_w and len(text)>1:
-            text = text[:-2] + "…"
-        return text, f
-    def label(x,y,text,size,color,max_w,bold=False):
-        t,f = fit(text,max_w,size,bold)
-        d.text((x,y),t,font=f,fill=color)
-    label(34,20,plan["name"],42,"#f3f7ff",width-68,True)
-    label(34,76,f"{len(plan['teams'])} teams  •  {len(plan['stages'])} stages  •  {sum(map(fixture_count,plan['stages']))} matches",26,"#a9bfd9",width-68)
-    for i, s in enumerate(plan["stages"]):
-        y = header_h + i*row_h
-        d.rounded_rectangle((30,y,1170,y+row_h-12),radius=14,fill="#1d2c42")
-        d.rounded_rectangle((45,y+18,111,y+84),radius=12,fill="#346a80")
-        label(59,y+34,f"{s['id']:02d}",25,"#ffffff",48,True)
-        label(130,y+12,f"{s['competition']}  /  {s['name']}",29,"#f3f7ff",1000,True)
-        label(130,y+49,f"From: {source_label(plan,s)}   •   {s['count']} entrants",21,"#b7cceb",1010)
-        fmt = (f"{s['groups']} groups • {s['legs']} meeting(s) • top {s['top']} per group" if s["kind"]=="league" else "Single elimination • seeded preliminary byes")
-        label(130,y+79,f"{fmt}  |  {fixture_count(s)} matches  |  {s['qualifiers']} advance, {s['count']-s['qualifiers']} eliminated",20,"#a2e6dc",1010)
-        label(130,y+106, (f"Start {s['start']} • every {s['interval']} day(s)" if s["start"] else "Round-based schedule (dates not assigned)"),18,"#b7cceb",1010)
-    out = BytesIO()
-    im.save(out,format="PNG")
-    out.seek(0)
-    return out
+def structure_image(plan, brand=None, now=None):
+    """Render the tournament as a bracket-style progression image (PNG).
+
+    The drawing is derived entirely from the plan, so it reflects entrants,
+    recorded results and qualification every time it is rendered.
+    """
+    from .tournament_bracket import render_bracket
+    return render_bracket(plan, brand=brand, now=now)

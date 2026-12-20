@@ -153,7 +153,8 @@ class PlannerTest(unittest.TestCase):
         plan=make(12,[league(),ko(source=[1,"qualified"]),ko("Side",[1,"eliminated"],"Side")])
         img=Image.open(p.structure_image(plan))
         self.assertEqual(img.format,"PNG")
-        self.assertEqual(img.width,1200)
+        self.assertGreaterEqual(img.width,1200)
+        self.assertGreater(img.height,300)
         img.verify()
 
     def test_store_server_isolation_revision_and_archive(self):

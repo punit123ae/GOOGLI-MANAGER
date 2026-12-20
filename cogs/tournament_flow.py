@@ -184,11 +184,51 @@ class FlowStore:
                     db.execute("UPDATE planner_flow_jobs SET state='stopped' WHERE guild=? AND feature='winner_scan' AND state='pending'",(guild,))
             elif mode=="automatic":
                 db.execute("UPDATE planner_flow_jobs SET state='pending' WHERE guild=? AND feature=? AND state='approval'",(guild,feature))
+    RESET_TABLES=("planner_flow_config","planner_flow_jobs","planner_flow_posts","planner_flow_release",
+                  "planner_flow_raw","planner_flow_scorecards")
+    def reset_summary(self,guild):
+        """Row counts that Reset Automation would remove for one server."""
+        with self.tx() as db:
+            counts={t:db.execute(f"SELECT count(*) FROM {t} WHERE guild=?",(guild,)).fetchone()[0] for t in self.RESET_TABLES}
+            counts["seasons"]=db.execute("SELECT count(*) FROM seasons WHERE guild_id=?",(guild,)).fetchone()[0]
+        return counts
+    def reset(self,guild):
+        """Atomically delete one server's tournament and automation data.
+
+        Tournament plans, modes, channels, competition mappings, jobs,
+        approvals, published-message references, releases, raw-stat links and
+        scorecard reservations go. Nothing is touched for other servers, and
+        statistics, teams, roles and stadium settings live in other tables.
+        The season counter is advanced first so a deleted season id is never
+        reused by the next tournament.
+        """
+        with self.tx() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS planner_season_counter (id INTEGER PRIMARY KEY CHECK (id=1), last INTEGER NOT NULL)")
+            highest=db.execute("SELECT COALESCE(MAX(id),0) FROM seasons").fetchone()[0]
+            db.execute("INSERT INTO planner_season_counter(id,last) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET last=MAX(last,excluded.last)",(highest,))
+            removed={t:db.execute(f"DELETE FROM {t} WHERE guild=?",(guild,)).rowcount for t in self.RESET_TABLES}
+            db.execute("DELETE FROM active WHERE guild_id=?",(guild,))
+            removed["seasons"]=db.execute("DELETE FROM seasons WHERE guild_id=?",(guild,)).rowcount
+        return removed
+    @staticmethod
+    def _retired(db,season):
+        """True for a season id that existed once and was deleted by a reset."""
+        try:
+            last=db.execute("SELECT last FROM planner_season_counter WHERE id=1").fetchone()
+            if not last or season>last[0]:
+                return False
+            return not db.execute("SELECT 1 FROM seasons WHERE id=?",(season,)).fetchone()
+        except sqlite3.OperationalError:
+            return False
     def enqueue(self,guild,season,feature,key,payload,manual=False):
         if mode_feature(feature) not in FEATURES:
             raise ValueError("Unknown feature.")
         payload=dict(payload,manual=manual)
         with self.tx() as db:
+            # A reset or replacement may have retired this season while a worker
+            # pass was still running; never create jobs for a dead season.
+            if self._retired(db,season):
+                return None
             row=db.execute("SELECT value FROM planner_flow_config WHERE guild=? AND key=?",(guild,"mode:"+mode_feature(feature))).fetchone()
             mode=json.loads(row[0]) if row else "stopped"
             if not manual and mode=="stopped":
@@ -260,6 +300,11 @@ class FlowStore:
         with self.tx() as db:
             db.executemany("INSERT OR IGNORE INTO planner_flow_release(guild,season,fixture,channel,released_at) VALUES(?,?,?,?,?)",
                            [(guild,season,fid,cid,time.time()) for fid,cid in fixtures])
+            # A re-posted schedule may move a match to another stadium. Follow it
+            # until raw statistics have been linked to the match.
+            db.executemany("UPDATE planner_flow_release SET channel=? WHERE guild=? AND season=? AND fixture=? AND channel!=? "
+                           "AND NOT EXISTS (SELECT 1 FROM planner_flow_raw b WHERE b.guild=? AND b.season=? AND b.fixture=?)",
+                           [(cid,guild,season,fid,cid,guild,season,fid) for fid,cid in fixtures])
     def released_at(self,guild,season,fixture):
         with self.tx() as db:
             row=db.execute("SELECT released_at FROM planner_flow_release WHERE guild=? AND season=? AND fixture=?",(guild,season,fixture)).fetchone()

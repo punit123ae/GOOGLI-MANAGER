@@ -68,7 +68,7 @@ class AutoLockTests(unittest.IsolatedAsyncioTestCase):
         error=discord.Forbidden(NS(status=403,reason="Forbidden"),"denied")
         channel.set_permissions=AsyncMock(side_effect=error)
         channel.send=AsyncMock()
-        cog=AutoLock(NS(db=db,get_channel=lambda _:channel))
+        cog=AutoLock(NS(db=db,get_channel=lambda _:channel,get_cog=lambda _:None))
         cog._permitted=AsyncMock(return_value=True)
         db.execute("INSERT INTO autolock_channels(guild_id,channel_id) VALUES(1,2)")
         await cog._lock_after_delay(1,2,0)

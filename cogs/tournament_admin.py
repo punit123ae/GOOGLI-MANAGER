@@ -15,6 +15,7 @@ from . import tournament_planner as planner
 from . import tournament_flow as flow
 from . import tournament_publish as publish
 from . import tournament_winner as winner
+from .brand import display_brand
 from .utility import is_real_bot_owner, has_command_whitelist
 
 MENTIONS = discord.AllowedMentions.none()
@@ -426,7 +427,7 @@ class TournamentAdmin(commands.Cog):
                 break
         preview = planner.validate_plan(title,teams,specs)
         planner.refresh(preview)
-        image = await asyncio.to_thread(planner.structure_image,preview)
+        image = await asyncio.to_thread(planner.structure_image,preview,display_brand(s.guild))
         await s.send("**Review your tournament structure**\nThe first stages get fixtures immediately; dependent stages will be scheduled after qualification. The initial team order is the seed order. Groups are balanced automatically, and tied qualifying teams need staff confirmation.",
                      file=discord.File(image,filename="tournament-structure.png"))
         for part in chunks([f"**Stage {st['id']} · {st['competition']} / {st['name']}** — {st['count']} teams, {planner.fixture_count(st)} matches, {st['qualifiers']} advance" for st in preview["stages"]]):
@@ -500,6 +501,26 @@ class TournamentAdmin(commands.Cog):
         self.wake.set()
         await s.send("Tie-break order saved. Eligible next stages are updated.")
 
+    async def reset_flow(self,s):
+        """Delete this server's tournament and automation data after typed confirmation."""
+        await s.check_staff()
+        counts=self.flow.reset_summary(s.guild.id)
+        if not counts["seasons"] and not any(counts[t] for t in self.flow.RESET_TABLES):
+            raise planner.PlanError("There is no tournament or automation data to reset.")
+        await s.send("**Reset Automation** will permanently delete for **this server only**:\n"
+                     f"• tournament setup, competitions, stages, fixtures and recorded results ({counts['seasons']} tournament record(s))\n"
+                     f"• automation modes, channels and competition mappings ({counts['planner_flow_config']} setting(s))\n"
+                     f"• pending approvals and scheduled tasks ({counts['planner_flow_jobs']} job(s))\n"
+                     f"• saved message references and released matches ({counts['planner_flow_posts']+counts['planner_flow_release']+counts['planner_flow_raw']+counts['planner_flow_scorecards']} record(s))\n"
+                     "**Kept:** player statistics, registered teams, team roles, home stadiums, and other servers.\n"
+                     "Messages already posted in Discord are not deleted.")
+        reply=await s.ask("Type **RESET** to delete this data or **cancel** to keep everything.")
+        if reply.strip()!="RESET":
+            raise Cancelled("Not confirmed. Nothing was deleted.")
+        await s.check_staff()
+        await asyncio.to_thread(self.flow.reset,s.guild.id)
+        await s.send("Automation has been reset. Use **Setup** on the `+auto` dashboard to start a fresh tournament.")
+
     async def map_competition(self,s):
         from . import competitions as comps
         _,_,plan=self.require_active(s.guild.id)
@@ -526,7 +547,7 @@ class TournamentAdmin(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True)
         if kind=="structure":
-            image=await asyncio.to_thread(planner.structure_image,plan)
+            image=await asyncio.to_thread(planner.structure_image,plan,display_brand(interaction.guild))
             await interaction.followup.send(file=discord.File(image,filename="tournament-structure.png"),ephemeral=True)
             return
         try:
@@ -599,6 +620,10 @@ class Dashboard(discord.ui.View):
     @discord.ui.button(label="Resolve tie",style=discord.ButtonStyle.secondary,row=2)
     async def tie_button(self,interaction,button):
         await self.cog.run_session(interaction,self.cog.tie_flow)
+
+    @discord.ui.button(label="Reset automation",style=discord.ButtonStyle.danger,row=2)
+    async def reset_button(self,interaction,button):
+        await self.cog.run_session(interaction,self.cog.reset_flow)
 
     @discord.ui.button(label="Refresh",style=discord.ButtonStyle.secondary,row=2)
     async def refresh_button(self,interaction,button):
