@@ -12,6 +12,8 @@ import discord
 from discord.ext import commands
 
 from . import tournament_planner as planner
+from . import ranking
+from . import competitions as comps
 from . import tournament_flow as flow
 from . import tournament_publish as publish
 from . import tournament_winner as winner
@@ -407,6 +409,18 @@ class TournamentAdmin(commands.Cog):
                 legs = await s.integer("How many times should each pair meet? (1 or 2)",1,2)
                 top = await s.integer("How many teams qualify **per group**?",1,count//groups)
                 spec.update(groups=groups,legs=legs,top=top)
+                same=next((x["ranking"] for x in specs if x["competition"].casefold()==competition.casefold() and "ranking" in x),None)
+                if same is None:
+                    def pick_ranking(raw):
+                        choice={"1":ranking.TIEBREAK,"2":ranking.RPWR}.get(raw.strip())
+                        if raw.strip()=="3":
+                            raise ValueError("NRR (Net Run Rate) is coming soon and cannot be selected yet. Choose 1 or 2.")
+                        if choice is None:
+                            raise ValueError("Enter 1 or 2.")
+                        return choice
+                    same=await s.ask("**Ranking method for this competition:**\n1. Tie Breakers — existing system\n"
+                                     "2. RPWR — Runs Per Wicket Ratio (after points)\n3. NRR — Net Run Rate (Coming Soon, unavailable)",pick_ranking)
+                spec["ranking"]=same
             def parse_date(raw):
                 if raw.casefold() == "none":
                     return None
@@ -446,11 +460,65 @@ class TournamentAdmin(commands.Cog):
                     assignment_lines.append(f"{len(stage['entrants'])} entrants · {len(stage['fixtures'])} first-round matches")
         for part in chunks(assignment_lines):
             await s.send(part)
+        rank_lines = [f"Ranking · {c}: {ranking.METHODS[m][0]}" for c,m in
+                      {st["competition"]:planner.stage_method(st) for st in preview["stages"] if st["kind"]=="league"}.items()]
+        if rank_lines:
+            await s.send("\n".join(rank_lines))
         warning = " This makes the new tournament active; the previous tournament remains stored." if previous else ""
         await s.confirm("Ready to create the tournament?" + warning)
         self.store.create(gid,preview,expected=expected)
+        # Mirror each competition's choice into the server's +setranking settings when it maps to a stats competition.
+        for st in preview["stages"]:
+            if st["kind"]=="league":
+                key=self.stats_key_for(gid,st["competition"])
+                if key:
+                    try:
+                        ranking.set_method(self.bot.db,gid,key,planner.stage_method(st),s.user_id if hasattr(s,"user_id") else None)
+                    except (sqlite3.Error,ranking.RankingError):
+                        pass
         self.wake.set()
         await s.send("Tournament created! Open `+auto` and select Schedule, Standings or Record result.")
+
+    def stats_key_for(self,guild_id,competition):
+        """The stats competition a tournament competition is mapped to, or None."""
+        db=getattr(self.bot,"db",None)
+        if db is None:
+            return None
+        try:
+            chosen=self.flow.get(guild_id,"competition:"+competition.casefold())
+            catalog=comps.catalog(db,guild_id)
+            if chosen is None:
+                chosen=comps.resolve(db,guild_id,competition)
+                if chosen is None and competition.casefold()=="main league":
+                    chosen=comps.MAIN
+            return chosen if chosen in catalog else None
+        except sqlite3.Error:
+            return None
+
+    def apply_ranking(self,guild_id,key,method):
+        """Apply a +setranking choice to the active tournament's unfinished league stages of the
+        competitions mapped to ``key``. Finished stages and recorded results are never touched.
+        Returns ["Competition / Stage", ...] that changed."""
+        for _ in range(3):
+            active=self.store.current(guild_id)
+            if not active:
+                return []
+            sid,revision,plan=active
+            changed=[]
+            for name in dict.fromkeys(st["competition"] for st in plan["stages"]):
+                if self.stats_key_for(guild_id,name)==key:
+                    changed+=planner.set_ranking(plan,name,method)
+            if not changed:
+                return []
+            try:
+                self.store.save(guild_id,sid,revision,plan)
+            except planner.PlanError:
+                continue
+            for stage_id in changed:
+                self.flow.enqueue(guild_id,sid,"points",f"{stage_id}:{revision+1}:ranking",{"stage":stage_id})
+            self.wake.set()
+            return [f"{plan['stages'][i-1]['competition']} / {plan['stages'][i-1]['name']}" for i in changed]
+        raise planner.PlanError("The tournament kept changing; try again.")
 
     def require_active(self,gid):
         active = self.store.current(gid)
@@ -479,7 +547,11 @@ class TournamentAdmin(commands.Cog):
         stage = waiting[await s.integer("Choose a stage:\n" + "\n".join(f"{i}. {st['competition']} / {st['name']}" for i,st in enumerate(waiting,1)),1,len(waiting))-1]
         group = await s.integer(f"Which group? (1–{stage['groups']})",1,stage["groups"])
         rows = planner.standings(stage,group)
-        for part in chunks([f"{i}. {r['team']} — {r['points']} points" for i,r in enumerate(rows,1)]):
+        use_rpwr=planner.stage_method(stage)==ranking.RPWR
+        reasons=planner.waiting_reason(stage)
+        if reasons:
+            await s.send("**Why this stage is waiting**\n"+"\n".join(f"• {r}" for r in reasons))
+        for part in chunks([f"{i}. {r['team']} — {r['points']} points"+(f" · RPWR {ranking.display(r['rpwr'])}" if use_rpwr else "") for i,r in enumerate(rows,1)]):
             await s.send(part)
         def rank(raw):
             try:
@@ -493,7 +565,7 @@ class TournamentAdmin(commands.Cog):
             import copy
             planner.resolve_tie(copy.deepcopy(plan),stage["id"],group,names)
             return names
-        ordered = await s.ask("Enter the team numbers in final ranking order using your official tiebreak rules. Only equal-point teams may be reordered.",rank)
+        ordered = await s.ask("Enter the team numbers in final ranking order using your official tiebreak rules. Only teams level on points"+(" and RPWR" if use_rpwr else "")+" may be reordered.",rank)
         await s.confirm("Confirm group order: " + " → ".join(ordered))
         planner.resolve_tie(plan,stage["id"],group,ordered)
         self.store.save(s.guild.id,sid,revision,plan)

@@ -6,6 +6,7 @@ its database. All mutations are versioned; previewing a plan never writes it.
 from __future__ import annotations
 
 from collections import Counter
+from . import ranking
 from datetime import date, timedelta
 import json
 import sqlite3
@@ -104,6 +105,13 @@ def validate_plan(name, teams, specs):
             groups, legs, qualify, qualifiers = 1, 1, 1, 1
         else:
             raise PlanError("Format must be league or knockout.")
+        method = raw.get("ranking", ranking.TIEBREAK)
+        try:
+            ranking.require_selectable(method)
+        except ranking.RankingError as exc:
+            raise PlanError(str(exc)) from exc
+        if kind != "league":
+            method = ranking.TIEBREAK
         start = raw.get("start")
         interval = raw.get("interval", 1)
         if type(interval) is not int or not 1 <= interval <= 30:
@@ -119,7 +127,7 @@ def validate_plan(name, teams, specs):
                  "count": count, "kind": kind, "groups": groups, "legs": legs, "top": qualify,
                  "qualifiers": qualifiers, "start": start, "interval": interval,
                  "entrants": None, "pools": [], "fixtures": [], "qualified": None,
-                 "eliminated": None, "tie_orders": {}}
+                 "eliminated": None, "tie_orders": {}, "ranking": method}
         if start:
             try:
                 date.fromisoformat(start) + timedelta(days=(rounds_count(stage)-1)*interval)
@@ -192,6 +200,30 @@ def activate(stage, entrants):
         append_match(stage, 1, playing[i], playing[-1-i])
 
 
+def stage_method(stage):
+    """Ranking method of a stage; stages saved before RPWR existed use the old system."""
+    return ranking.normalize(stage.get("ranking")) if stage["kind"] == "league" else ranking.TIEBREAK
+
+
+def rpwr_values(stage, group):
+    """{team: exact RPWR | INF | None} from the stage's recorded match statistics.
+
+    A value exists only when *every* decided match of the team in this group has
+    valid statistics recorded; otherwise it is unavailable (None).
+    """
+    teams = stage["pools"][group-1]
+    matches, played = [], Counter()
+    for f in stage["fixtures"]:
+        if f["group"] != group or f["winner"] is None:
+            continue
+        played.update((f["a"], f["b"]))
+        stats = f.get("stats")
+        if stats and set(stats["teams"]) == {f["a"], f["b"]}:
+            matches.append(stats["teams"])
+    total = ranking.accumulate(matches)
+    return {t: ranking.team_value(total.get(t), played[t]) for t in teams}
+
+
 def standings(stage, group):
     if stage["kind"] != "league" or not stage["entrants"] or not 1 <= group <= len(stage["pools"]):
         raise PlanError("Unknown league group.")
@@ -204,9 +236,69 @@ def standings(stage, group):
             wins[f["winner"]] += 1
     tie_order = stage["tie_orders"].get(str(group), [])
     order = {v: i for i,v in enumerate(tie_order)}
-    ranked = sorted(teams, key=lambda t: (-wins[t], order.get(t, len(teams)), teams.index(t)))
-    return [{"team": t, "played": played[t], "wins": wins[t],
+    use_rpwr = stage_method(stage) == ranking.RPWR
+    rp = rpwr_values(stage, group) if use_rpwr else {}
+    def key(t):
+        # Points first, then RPWR (exact), then the staff-confirmed order, then seed.
+        if use_rpwr:
+            kind, value = ranking.sort_key(rp[t])
+            return (-wins[t], -kind, _neg(value), order.get(t, len(teams)), teams.index(t))
+        return (-wins[t], order.get(t, len(teams)), teams.index(t))
+    ranked = sorted(teams, key=key)
+    rows = [{"team": t, "played": played[t], "wins": wins[t],
              "losses": played[t]-wins[t], "points": 2*wins[t]} for t in ranked]
+    if use_rpwr:
+        for row in rows:
+            row["rpwr"] = rp[row["team"]]
+    return rows
+
+
+def _neg(value):
+    return -value
+
+
+def tie_key(stage, row):
+    """What must be equal for two teams to need a manual tie-break confirmation."""
+    if stage_method(stage) == ranking.RPWR:
+        kind, value = ranking.sort_key(row["rpwr"])
+        return (row["points"], kind, value)
+    return (row["points"],)
+
+
+def missing_rpwr(stage, group, rows=None):
+    """Teams level on points with an unavailable RPWR where RPWR is needed to order them."""
+    if stage_method(stage) != ranking.RPWR:
+        return []
+    rows = rows or standings(stage, group)
+    relevant = {r["points"] for r in rows[:stage["top"]]}
+    shared = [r for r in rows if r["points"] in relevant
+              and sum(o["points"] == r["points"] for o in rows) > 1]
+    return [r["team"] for r in shared if r["rpwr"] is None]
+
+
+def group_waiting(stage, group, rows=None):
+    """True when this group's qualifiers cannot be fixed without staff action."""
+    rows = rows or standings(stage, group)
+    relevant = {tie_key(stage, r) for r in rows[:stage["top"]]}
+    tied = any(sum(tie_key(stage, o) == k for o in rows) > 1 for k in relevant)
+    if str(group) in stage["tie_orders"]:
+        return False
+    return tied or bool(missing_rpwr(stage, group, rows))
+
+
+def waiting_reason(stage):
+    """Human-readable reason why a finished league stage has not qualified teams."""
+    reasons = []
+    for g in range(1, stage["groups"]+1):
+        rows = standings(stage, g)
+        if str(g) in stage["tie_orders"]:
+            continue
+        missing = missing_rpwr(stage, g, rows)
+        if missing:
+            reasons.append(f"Group {g}: RPWR statistics missing for {', '.join(missing)}")
+        elif group_waiting(stage, g, rows):
+            reasons.append(f"Group {g}: teams are tied and need a confirmed order")
+    return reasons
 
 
 def finish_stage(stage):
@@ -217,11 +309,9 @@ def finish_stage(stage):
     if stage["kind"] == "league":
         ranked_groups = [standings(stage, g) for g in range(1, stage["groups"]+1)]
         for g, rows in enumerate(ranked_groups, 1):
-            top = stage["top"]
-            # Require an explicit ranked order for tied qualifying seeds, including the cut.
-            relevant = [r["points"] for r in rows[:top]]
-            tied = any(sum(other["points"] == p for other in rows) > 1 for p in relevant)
-            if tied and str(g) not in stage["tie_orders"]:
+            # Require an explicit ranked order for tied qualifying seeds (and, for
+            # RPWR, never qualify automatically while RPWR statistics are missing).
+            if group_waiting(stage, g, rows):
                 return False
         # Interleave equal seed positions from different groups.
         stage["qualified"] = [rows[i]["team"] for i in range(stage["top"]) for rows in ranked_groups]
@@ -272,6 +362,45 @@ def record_result(plan, fixture_id, side):
     refresh(plan)
 
 
+def record_stats(plan, fixture_id, source, totals):
+    """Attach one match's validated team totals to its fixture (idempotent).
+
+    Returns True when stored/updated, False when another source is already
+    recorded (the first import wins, so a match is never counted twice).
+    """
+    _, f = find_match(plan, fixture_id)
+    if set(totals) != {f["a"], f["b"]}:
+        raise PlanError("Statistics teams do not match this fixture.")
+    for t in totals.values():
+        if set(t) != {"rs", "wl", "rc", "wt"} or any(type(v) is not int or v < 0 for v in t.values()):
+            raise PlanError("Invalid match statistics.")
+    current = f.get("stats")
+    if current and current["source"] != int(source):
+        return False
+    f["stats"] = {"source": int(source), "teams": {k: dict(v) for k, v in totals.items()}}
+    refresh(plan)
+    return True
+
+
+def set_ranking(plan, competition, method):
+    """Change the method of a competition's league stages that have not qualified teams yet.
+
+    Completed stages, fixtures and recorded results are never touched, so
+    history is preserved. Returns the stage ids changed.
+    """
+    ranking.require_selectable(method)
+    changed = []
+    for stage in plan["stages"]:
+        if (stage["kind"] == "league" and stage["competition"].casefold() == competition.casefold()
+                and stage["qualified"] is None and stage_method(stage) != method):
+            stage["ranking"] = method
+            stage["tie_orders"] = {}   # confirmed orders belonged to the previous method
+            changed.append(stage["id"])
+    if changed:
+        refresh(plan)
+    return changed
+
+
 def can_correct(plan, stage, fixture):
     if fixture["winner"] is None:
         return False
@@ -315,9 +444,10 @@ def resolve_tie(plan, stage_id, group, ordered):
         raise PlanError("Use the exact names from this group.") from exc
     if len(ordered) != len(rows) or len(set(ordered)) != len(rows):
         raise PlanError("Rank every team in the group exactly once.")
-    values = [canonical[t.casefold()]["points"] for t in ordered]
+    values = [tie_key(stage, canonical[t.casefold()]) for t in ordered]
     if values != sorted(values, reverse=True):
-        raise PlanError("Only teams tied on points can be reordered.")
+        raise PlanError("Only teams tied on points"
+                        + (" and RPWR" if stage_method(stage) == ranking.RPWR else "") + " can be reordered.")
     stage["tie_orders"][str(group)] = ordered
     refresh(plan)
 

@@ -82,8 +82,11 @@ def table_pages(stage, max_rows):
             history = ["W" if f["winner"]==row["team"] else "L"
                        for f in sorted(stage["fixtures"],key=lambda f:(f["round"],f["id"]))
                        if f["winner"] and row["team"] in (f["a"],f["b"])]
-            rows.append({"team_name":row["team"], "matches_won":row["wins"], "matches_lost":row["losses"],
-                         "points":row["points"],"history":history[-5:]})
+            item={"team_name":row["team"], "matches_won":row["wins"], "matches_lost":row["losses"],
+                  "points":row["points"],"history":history[-5:]}
+            if "rpwr" in row:
+                item["rpwr"]=row["rpwr"]
+            rows.append(item)
         for i in range(0,len(rows),max_rows):
             label = group_name(group)
             if len(rows)>max_rows:

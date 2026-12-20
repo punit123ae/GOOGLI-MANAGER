@@ -11,6 +11,8 @@ from discord.ext import commands
 from PIL import Image, ImageDraw, ImageFont
 
 from .groups import GROUP_DB, norm
+from . import ranking, competitions as comps
+from . import points_table_rpwr as rpwr_design
 from .result_scope import migrate_imported_results, unresolved_match
 from .utility import owner_or_whitelisted
 
@@ -557,7 +559,23 @@ class PointsTable(commands.Cog):
             print(f"[points] team_standing failed: {type(exc).__name__}: {exc}")
         return None
 
-    def _group_data(self, guild_id, group_key):
+    def _stage_competition(self, guild_id, group_key):
+        """Statistics competition a legacy stage belongs to: a competition named like the stage,
+        otherwise the server's default competition."""
+        try:
+            stage_key = str(group_key).split("::", 1)[0]
+            name = next((n for k, n in _stage_list(guild_id) if k == stage_key), stage_key)
+            return comps.resolve(self.bot.db, guild_id, name) or comps.default(self.bot.db, guild_id)
+        except (sqlite3.Error, AttributeError):
+            return None
+
+    def _group_method(self, guild_id, group_key):
+        competition = self._stage_competition(guild_id, group_key)
+        if competition is None:
+            return ranking.TIEBREAK
+        return ranking.get_method(self.bot.db, guild_id, competition)
+
+    def _group_data(self, guild_id, group_key, method=None):
         group_conn = sqlite3.connect(GROUP_DB)
         group_conn.row_factory = sqlite3.Row
         try:
@@ -652,13 +670,29 @@ class PointsTable(commands.Cog):
             })
 
         # KT rules: win = 2 points, loss = 0, no draws.
-        rows.sort(
-            key=lambda item: (
-                -item["points"],
-                -item["matches_won"],
-                item["team_name"].casefold(),
+        # bot.db is bound to the event-loop thread: worker threads must pass ``method``.
+        if method is None:
+            method = self._group_method(guild_id, group_key)
+        if method == ranking.RPWR:
+            competition = self._stage_competition(guild_id, group_key)
+            totals = ranking.legacy_team_totals(self.bot.db, guild_id, competition)
+            for item in rows:
+                played = item["matches_won"] + item["matches_lost"]
+                # Unavailable unless every played match has valid statistics of this competition.
+                item["rpwr"] = ranking.team_value(totals.get(" ".join(item["team_name"].split()).casefold()), played)
+
+            def rpwr_order(item):
+                kind, value = ranking.sort_key(item["rpwr"])
+                return (-item["points"], -kind, -value, -item["matches_won"], item["team_name"].casefold())
+            rows.sort(key=rpwr_order)
+        else:
+            rows.sort(
+                key=lambda item: (
+                    -item["points"],
+                    -item["matches_won"],
+                    item["team_name"].casefold(),
+                )
             )
-        )
 
         return group["group_name"], rows
 
@@ -690,13 +724,15 @@ class PointsTable(commands.Cog):
         finally:
             group_conn.close()
 
-    def _render_and_save_guild(self, guild_id):
+    def _render_and_save_guild(self, guild_id, methods=None):
         """Draw every group's table and save the PNGs. Runs in a worker thread."""
         ensure_cache_dir()
         from .brand import brand_for_id
         brand_name=brand_for_id(self.bot,guild_id)
         for group in self._configured_groups(guild_id):
-            group_name, rows = self._group_data(guild_id, group["group_key"])
+            if (methods or {}).get(group["group_key"]) == ranking.RPWR:
+                continue   # RPWR tables are drawn on demand: statistics can change without a result
+            group_name, rows = self._group_data(guild_id, group["group_key"], ranking.TIEBREAK)
             if not rows:
                 continue
             image = make_table_image(group_name, rows[:MAX_ROWS],brand_name)
@@ -704,7 +740,9 @@ class PointsTable(commands.Cog):
 
     async def _sync_points_images(self, guild_id):
         """Re-draw and save the points-table images (only called when results change)."""
-        await asyncio.to_thread(self._render_and_save_guild, guild_id)
+        methods = {g["group_key"]: self._group_method(guild_id, g["group_key"])
+                   for g in self._configured_groups(guild_id)}
+        await asyncio.to_thread(self._render_and_save_guild, guild_id, methods)
 
     @commands.command(name="setpt")
     @commands.guild_only()
@@ -1817,6 +1855,24 @@ class PointsTable(commands.Cog):
         await ctx.reply(f"✅ Points stage is now **{stage[1]}**. `+points`, `+setpt`, `+addresult` and "
                         "`+syncresult` use it.", mention_author=False)
 
+    async def _rpwr_pages(self, guild_id, group):
+        """[(label, png)] pages (10 teams each) of one group in the RPWR design."""
+        from .tournament_publish import team_logos
+        group_name, rows = self._group_data(guild_id, group["group_key"], ranking.RPWR)
+        if not rows:
+            return []
+        logos = await asyncio.to_thread(team_logos, guild_id)
+        pages = rpwr_design.paginate(rows)
+        output = []
+        for part, chunk in pages:
+            chunk = [dict(r, logo=logos.get(r["team_name"].casefold())) for r in chunk]
+            image = await asyncio.to_thread(
+                rpwr_design.make_rpwr_table_image, group_name, chunk,
+                rank_offset=part * rpwr_design.ROWS_PER_PAGE)
+            label = group_name if len(pages) == 1 else f"{group_name} ({part + 1}/{len(pages)})"
+            output.append((label, image.getvalue()))
+        return output
+
     @commands.command(name="points")
     @commands.guild_only()
     async def points(self, ctx, *, stage_name: str = None):
@@ -1853,6 +1909,9 @@ class PointsTable(commands.Cog):
             groups_changed = Path(GROUP_DB).stat().st_mtime
             redrawn = False
             for group in configured:
+                if self._group_method(ctx.guild.id, group["group_key"]) == ranking.RPWR:
+                    pages.extend(await self._rpwr_pages(ctx.guild.id, group))
+                    continue
                 path = cache_file(ctx.guild.id, group["group_key"],__import__("cogs.brand",fromlist=["display_brand"]).display_brand(ctx.guild))
                 if not redrawn and (not path.exists() or path.stat().st_mtime < groups_changed):
                     await self._sync_points_images(ctx.guild.id)

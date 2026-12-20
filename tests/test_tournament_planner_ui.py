@@ -49,7 +49,7 @@ class PlannerUITest(unittest.IsolatedAsyncioTestCase):
 
     def wizard_answers(self):
         # Four teams, one league, then knockout from the top two.
-        return ["Test Cup","all","Main","Groups",1,1,1,1,2,"none",1,
+        return ["Test Cup","all","Main","Groups",1,1,1,1,2,"1","none",1,
                 "Main","Final",3,2,"none",2]
 
     async def test_complete_setup_with_preview(self):

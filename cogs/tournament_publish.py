@@ -21,6 +21,8 @@ from . import tournament_flow as flow, tournament_planner as planner
 from .brand import display_brand
 from . import competitions as comps
 from . import tournament_winner as winner
+from . import ranking
+from . import points_table_rpwr as rpwr_design
 
 NONE = discord.AllowedMentions.none()
 TRUSTED_STATS_AUTHOR = 753191385296928808
@@ -113,11 +115,38 @@ def points_module(bot):
     return sys.modules[type(cog).__module__]
 
 
+def team_logos(guild_id):
+    """{team name casefold: saved logo bytes} from the approved registrations (no network)."""
+    try:
+        from .lb import _team_db_path
+        path=_team_db_path()
+        if path is None:
+            return {}
+        with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro",uri=True,timeout=3)) as db:
+            if "logo_data" not in {r[1] for r in db.execute("PRAGMA table_info(registered_teams)")}:
+                return {}
+            return {str(n).casefold():bytes(b) for n,b in db.execute(
+                "SELECT name,logo_data FROM registered_teams WHERE guild_id=? AND status='approved' "
+                "AND logo_data IS NOT NULL AND length(logo_data)<=2000000",(int(guild_id),))}
+    except Exception:
+        return {}
+
+
 async def point_pages(bot,guild,plan,stage_id=None):
     mod=points_module(bot)
     pages=[]
+    logos=None
     for stage in plan["stages"]:
         if stage_id is not None and stage["id"]!=stage_id:
+            continue
+        if planner.stage_method(stage)==ranking.RPWR:
+            # New design: exactly 10 positions per page.
+            if logos is None:
+                logos=await asyncio.to_thread(team_logos,guild.id)
+            for group,part,label,rows in flow.table_pages(stage,rpwr_design.ROWS_PER_PAGE):
+                rows=[dict(r,logo=logos.get(r["team_name"].casefold())) for r in rows]
+                buf=await asyncio.to_thread(rpwr_design.make_rpwr_table_image,label,rows,rank_offset=part*rpwr_design.ROWS_PER_PAGE)
+                pages.append((stage,group,part,label,buf.getvalue()))
             continue
         for group,part,label,rows in flow.table_pages(stage,mod.MAX_ROWS):
             buf=await asyncio.to_thread(mod.make_table_image,label,rows,display_brand(guild),rank_offset=part*mod.MAX_ROWS)
@@ -424,10 +453,12 @@ class Publisher:
         if not prior:
             snapshot=cog._match_team_snapshot(guild.id,[row[0] for row in rows])
             cog.store_import(message.id,guild.id,self.bot.user.id,key,rows,{}, {},snapshot)
+        rpwr_note=await self.record_rpwr(guild,season,f,message.id,rows,rosters)
         text=(f"**Raw Stats Report — Match {flow.match_no(current[2],f['id'])}**\n"
               f"**Competition:** {comps.label(self.bot.db,guild.id,key)}\n"
               f"**Teams:** {f['a']} vs {f['b']}\n**Players:** {len(rows)} · {'Already imported; no duplicate saved' if prior else 'Imported'}\n"
               f"**Source:** [Raw statistics]({message.jump_url})\n"
+              f"**RPWR statistics:** {rpwr_note}\n"
               "**Catch scan:** Not included in automatic import.")
         from .stats import fantasy_raw_points
         reports=[text]
@@ -446,6 +477,34 @@ class Publisher:
         for metric in ("highest","wickets","fantasy"):
             self.store.enqueue(guild.id,season,metric,str(message.id),{"competition":key})
         return f"Imported {len(rows)} players and posted report"
+
+    async def record_rpwr(self,guild,season,fixture,source,rows,rosters):
+        """Store this match's team totals on the fixture so RPWR updates (idempotent, one source per match)."""
+        a,b=fixture["a"],fixture["b"]
+        ra,rb=rosters.get(a.casefold(),set()),rosters.get(b.casefold(),set())
+        totals=ranking.match_totals(rows,lambda u:a if u in ra else b if u in rb else None)
+        if totals is None:
+            return "Incomplete batting/bowling data; RPWR unavailable for this match"
+        for _ in range(3):
+            current=self.cog.store.current(guild.id)
+            if not current or current[0]!=season:
+                return "Tournament changed; not recorded"
+            _,revision,plan=current
+            stage,f=planner.find_match(plan,fixture["id"])
+            before=json.dumps(f.get("stats"),sort_keys=True)
+            if not planner.record_stats(plan,f["id"],source,totals):
+                return "Another source is already recorded for this match; not counted twice"
+            if json.dumps(f.get("stats"),sort_keys=True)==before:
+                return "Already recorded; not counted twice"
+            if f["winner"] is not None and stage["kind"]=="league" and self.store.mode(guild.id,"points")!="stopped":
+                f["flow_event"]={"revision":revision+1,"features":["points"]}
+            try:
+                self.cog.store.save(guild.id,season,revision,plan)
+            except planner.PlanError:
+                continue   # the plan changed meanwhile; re-read and retry
+            self.cog.wake.set()
+            return "Recorded"
+        return "Could not record (tournament kept changing); import again to retry"
 
     async def leaderboard(self,guild,season,metric,competition):
         from .lb import LeaderboardView, METRICS, LAST_GATE_METRICS
