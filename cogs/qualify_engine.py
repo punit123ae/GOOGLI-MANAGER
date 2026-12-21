@@ -26,8 +26,10 @@ def win_chance(a, b, prior=1.0):
 class Group:
     """Points table + remaining fixtures of one group."""
 
-    def __init__(self, points, fixtures, prob):
-        """points {team: points}; fixtures [(team a, team b, chance a wins)]; prob(a, b) -> chance a beats b."""
+    def __init__(self, points, fixtures, prob, win_points=2, loss_points=0):
+        """points {team: points}; fixtures [(team a, team b, chance a wins)]; prob(a, b) -> chance a beats b.
+        win_points / loss_points follow the competition's settings (default: win 2, loss 0)."""
+        self.win_points, self.loss_points = win_points, loss_points
         self.names = list(points)
         self.ix = {n: i for i, n in enumerate(self.names)}
         self.n = len(self.names)
@@ -45,9 +47,11 @@ class Group:
             else:
                 win_a = rand() < p
             if win_a:
-                pts[a] += 2
+                pts[a] += self.win_points
+                pts[b] += self.loss_points
             else:
-                pts[b] += 2
+                pts[b] += self.win_points
+                pts[a] += self.loss_points
         return pts
 
     def tiebreak(self, tied, need, rng):
@@ -148,9 +152,10 @@ def team_stats(group, team, spots, sims, rng, own_wins=None, forced=None, bonus=
             "tie_win": (won / tied if tied else None), "bonus": b_through / sims if bonus else None}
 
 
-def analyse(points, fixtures, prob, team, spots, bonus, seed, sims=4000, scen_sims=1000, else_sims=600):
+def analyse(points, fixtures, prob, team, spots, bonus, seed, sims=4000, scen_sims=1000, else_sims=600,
+            win_points=2, loss_points=0):
     """Everything +qualify shows. Returns plain dicts keyed by team name."""
-    group = Group(points, fixtures, prob)
+    group = Group(points, fixtures, prob, win_points, loss_points)
     rng = random.Random(seed)
     names = group.names
     base = simulate(group, spots, sims, rng, bonus)
@@ -184,5 +189,5 @@ def analyse(points, fixtures, prob, team, spots, bonus, seed, sims=4000, scen_si
     mine_pts = group.pts[t]
     return {"teams": per_team, "scen": scen, "swings": swings, "elsewhere": elsewhere, "left": k,
             "scenes": [s for s in base["scenes"] if team in s["teams"]][:4],
-            "all_scenes": base["scenes"][:4], "best": mine_pts + 2 * k, "worst": mine_pts,
+            "all_scenes": base["scenes"][:4], "best": mine_pts + win_points * k, "worst": mine_pts + loss_points * k,
             "pair": {(a, b): group.pair[idx[a]][idx[b]] for a in names for b in names if a != b}}

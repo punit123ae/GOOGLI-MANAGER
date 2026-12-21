@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .groups import GROUP_DB, norm
 from . import ranking, competitions as comps
+from . import comp_settings, match_scores
 from . import points_table_designs as designs
 from . import tournament_bridge as bridge
 from . import tournament_planner as planner
@@ -384,7 +385,7 @@ def make_table_image(group_name, rows, brand_name=None, *, rank_offset=0):
         name = str(row["team_name"])
         wins = int(row["matches_won"])
         losses = int(row["matches_lost"])
-        played = wins + losses
+        played = wins + losses + int(row.get("matches_tied", 0)) + int(row.get("no_results", 0))
         points = int(row["points"])
 
         # Page 1 keeps the original artwork. Later pages need absolute positions.
@@ -571,6 +572,13 @@ class PointsTable(commands.Cog):
         except (sqlite3.Error, AttributeError):
             return None
 
+    def _active_settings(self, guild_id):
+        """Settings of the competition the current +points stage uses (defaults when none)."""
+        target = self.ranking_target(guild_id)
+        if not target or target[1] is None:
+            return comp_settings.CompetitionSettings(int(guild_id), "")
+        return comp_settings.get(self.bot.db, guild_id, target[1])
+
     def ranking_target(self, guild_id):
         """The legacy stage and actual competition consumed by +points."""
         stage = get_active_stage(guild_id)
@@ -584,7 +592,21 @@ class PointsTable(commands.Cog):
             return ranking.TIEBREAK
         return ranking.get_method(self.bot.db, guild_id, competition)
 
-    def _group_data(self, guild_id, group_key, method=None):
+    def _group_context(self, guild_id, group_key):
+        """Competition, its settings and recorded tie/no-result counts. Reads bot.db: main thread only."""
+        competition = self._stage_competition(guild_id, group_key)
+        if competition is None:
+            return {"competition": None, "settings": comp_settings.CompetitionSettings(int(guild_id), ""), "extras": {}}
+        return {"competition": competition,
+                "settings": comp_settings.get(self.bot.db, guild_id, competition),
+                "extras": match_scores.legacy_extra_results(self.bot.db, guild_id, competition,
+                                                            str(group_key).split("::", 1)[0])}
+
+    def _group_data(self, guild_id, group_key, method=None, context=None):
+        # bot.db is bound to the event-loop thread: worker threads must pass ``method`` and ``context``.
+        if context is None:
+            context = self._group_context(guild_id, group_key)
+        settings, extras = context["settings"], context["extras"]
         group_conn = sqlite3.connect(GROUP_DB)
         group_conn.row_factory = sqlite3.Row
         try:
@@ -669,24 +691,30 @@ class PointsTable(commands.Cog):
             missing_l = max(0, losses - history.count("L"))
             history = ["W"] * missing_w + ["L"] * missing_l + history
 
+            # Ties and no-results are kept in the recorded scorecards, never as fake W/L.
+            extra = extras.get(" ".join(team["team_name"].split()).casefold(), {})
+            ties, no_results = extra.get("ties", 0), extra.get("nr", 0)
             rows.append({
                 "team_name": team["team_name"],
                 "team_name_key": team["team_name_key"],
                 "matches_won": wins,
                 "matches_lost": losses,
-                "points": wins * POINTS_PER_WIN,
+                "matches_tied": ties,
+                "no_results": no_results,
+                # Points follow this competition's own scheme (default: win 2, loss 0).
+                "points": settings.points(wins, losses, ties, no_results),
                 "history": history[-5:],
             })
 
-        # KT rules: win = 2 points, loss = 0, no draws.
-        # bot.db is bound to the event-loop thread: worker threads must pass ``method``.
+        # Default KT rules: win = 2 points, loss = 0 (tie / no result only exist via recorded scorecards).
         if method is None:
             method = self._group_method(guild_id, group_key)
         if method in (ranking.RPWR, ranking.NRR):
-            competition = self._stage_competition(guild_id, group_key)
+            competition = context["competition"]
             totals = ranking.legacy_team_totals(self.bot.db, guild_id, competition)
             for item in rows:
-                played = item["matches_won"] + item["matches_lost"]
+                # A tie is a played match with statistics; a no-result match is not counted.
+                played = item["matches_won"] + item["matches_lost"] + item["matches_tied"]
                 # Unavailable unless every played match has valid statistics of this competition.
                 item[method] = ranking.metric_value(
                     method, totals.get(" ".join(item["team_name"].split()).casefold()), played)
@@ -734,7 +762,7 @@ class PointsTable(commands.Cog):
         finally:
             group_conn.close()
 
-    def _render_and_save_guild(self, guild_id, methods=None):
+    def _render_and_save_guild(self, guild_id, methods=None, contexts=None):
         """Draw every group's table and save the PNGs. Runs in a worker thread."""
         ensure_cache_dir()
         from .brand import brand_for_id
@@ -742,7 +770,8 @@ class PointsTable(commands.Cog):
         for group in self._configured_groups(guild_id):
             if not designs.CLASSIC_NORMAL or (methods or {}).get(group["group_key"]) != ranking.TIEBREAK:
                 continue   # the new designs are drawn on demand: statistics can change without a result
-            group_name, rows = self._group_data(guild_id, group["group_key"], ranking.TIEBREAK)
+            group_name, rows = self._group_data(guild_id, group["group_key"], ranking.TIEBREAK,
+                                                (contexts or {}).get(group["group_key"]))
             if not rows:
                 continue
             image = make_table_image(group_name, rows[:MAX_ROWS],brand_name)
@@ -750,9 +779,11 @@ class PointsTable(commands.Cog):
 
     async def _sync_points_images(self, guild_id):
         """Re-draw and save the points-table images (only called when results change)."""
-        methods = {g["group_key"]: self._group_method(guild_id, g["group_key"])
-                   for g in self._configured_groups(guild_id)}
-        await asyncio.to_thread(self._render_and_save_guild, guild_id, methods)
+        groups = self._configured_groups(guild_id)
+        methods = {g["group_key"]: self._group_method(guild_id, g["group_key"]) for g in groups}
+        # bot.db is read here, on the event-loop thread, never in the render thread.
+        contexts = {g["group_key"]: self._group_context(guild_id, g["group_key"]) for g in groups}
+        await asyncio.to_thread(self._render_and_save_guild, guild_id, methods, contexts)
 
     @commands.command(name="setpt")
     @commands.guild_only()
@@ -857,7 +888,8 @@ class PointsTable(commands.Cog):
         await ctx.reply(
             f"✅ Updated **{team['team_name']}** in **{stage_label}** · Group **{group_name}**.\n"
             f"Wins: **{wins}** | Losses: **{losses}** | "
-            f"Points: **{wins * POINTS_PER_WIN}** (2 per win).",
+            f"Points: **{self._active_settings(ctx.guild.id).points(wins, losses)}** "
+            f"({self._active_settings(ctx.guild.id).win_points} per win).",
             mention_author=False,
         )
 
@@ -1150,8 +1182,8 @@ class PointsTable(commands.Cog):
         verb = "Corrected" if status == "corrected" else "Imported"
         await ctx.reply(
             f"✅ {verb} **Match {match_no}**.\n"
-            f"🏆 **{winner}**: +1 Win, +{POINTS_PER_WIN} Points\n"
-            f"**{loser}**: +1 Loss, +0 Points\n"
+            f"🏆 **{winner}**: +1 Win, +{self._active_settings(ctx.guild.id).win_points} Points\n"
+            f"**{loser}**: +1 Loss, +{self._active_settings(ctx.guild.id).loss_points} Points\n"
             "PL/W/L/PTS and recent form are updated.",
             mention_author=False,
         )
@@ -1865,7 +1897,7 @@ class PointsTable(commands.Cog):
         await ctx.reply(
             f"✅ Recorded **{result}** for **{team['team_name']}**.\n"
             f"PL: **{wins + losses}** | W: **{wins}** | "
-            f"L: **{losses}** | PTS: **{wins * POINTS_PER_WIN}**",
+            f"L: **{losses}** | PTS: **{self._active_settings(ctx.guild.id).points(wins, losses)}**",
             mention_author=False,
         )
 

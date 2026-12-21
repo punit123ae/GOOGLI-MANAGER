@@ -13,6 +13,7 @@ from discord.ext import commands
 
 from . import tournament_planner as planner
 from . import ranking
+from . import comp_settings
 from . import competitions as comps
 from . import tournament_flow as flow
 from . import tournament_publish as publish
@@ -319,10 +320,30 @@ class TournamentAdmin(commands.Cog):
                 mode=self.flow.mode(gid,key)
                 mode_lines.append(f"{icons[mode]} **{label}** — {mode.title()}")
             embed.add_field(name="Automation modes",value="\n".join(mode_lines),inline=False)
+            settings_lines=self.settings_lines(active,gid)
+            if settings_lines:
+                embed.add_field(name="Competition settings · change with +setranking",
+                                value="\n".join(settings_lines)[:1024],inline=False)
             if active:
                 pending=self.flow.rows(gid,active[0],("approval","error"))
                 embed.set_footer(text=f"{len(pending)} jobs awaiting approval/review · Modes first, then Setup or Schedule")
         return embed
+
+    def settings_lines(self,active,gid):
+        """One line per competition of the active tournament: its own ranking, fielding, format and points."""
+        db=getattr(self.bot,"db",None)
+        if not active or db is None:
+            return []
+        lines=[]
+        for name in dict.fromkeys(st["competition"] for st in active[2]["stages"]):
+            key=self.stats_key_for(gid,name)
+            if key is None:
+                continue
+            st=comp_settings.get(db,gid,key)
+            lines.append(f"**{discord.utils.escape_markdown(name)}** — {ranking.METHODS[st.ranking][0]} · "
+                         f"Fielding {'on' if st.fielding_enabled else 'off'} · {st.format_label()} · "
+                         f"W{st.win_points}/L{st.loss_points}")
+        return lines
 
     async def run_session(self, interaction, action):
         gid = interaction.guild.id
@@ -493,6 +514,10 @@ class TournamentAdmin(commands.Cog):
                     method=next((planner.stage_method(st) for st in preview["stages"] if st["competition"].casefold()==name.casefold() and st["kind"]=="league"),None)
                     if method:
                         ranking.set_method(db,gid,key,method,s.user_id if hasattr(s,"user_id") else None)
+                    saved=comp_settings.get(db,gid,key)
+                    if (saved.win_points,saved.loss_points)!=(comp_settings.DEFAULT_WIN,comp_settings.DEFAULT_LOSS):
+                        # This competition already has its own points scheme: new stages use it.
+                        self.apply_points(gid,key,saved.win_points,saved.loss_points)
                 except (sqlite3.Error,ValueError,ranking.RankingError,planner.PlanError) as exc:
                     await s.send(f"Competition **{name}** needs review in +auto → Channels before importing statistics: "+str(exc))
             if linked:
@@ -515,6 +540,36 @@ class TournamentAdmin(commands.Cog):
             return chosen if chosen in catalog else None
         except sqlite3.Error:
             return None
+
+    def apply_points(self,guild_id,key,win,loss,*,competition=None,season=None):
+        """Push a competition's win/loss points into its tournament league stages that have not
+        qualified teams yet (completed stages and qualification never change). Returns stage labels."""
+        for _ in range(3):
+            active=self.store.current(guild_id)
+            if not active:
+                if season is not None:
+                    raise planner.PlanError("The tournament changed. Run +setranking again.")
+                return []
+            sid,revision,plan=active
+            if season is not None and sid != season:
+                raise planner.PlanError("The tournament changed. Run +setranking again.")
+            changed=[]
+            for name in dict.fromkeys(st["competition"] for st in plan["stages"]):
+                matches = (name.casefold() == competition.casefold() if competition is not None
+                           else key is not None and self.stats_key_for(guild_id,name)==key)
+                if matches:
+                    changed+=planner.set_points(plan,name,win,loss)
+            if not changed:
+                return []
+            try:
+                self.store.save(guild_id,sid,revision,plan)
+            except planner.PlanError:
+                continue
+            for stage_id in changed:
+                self.flow.enqueue(guild_id,sid,"points",f"{stage_id}:{revision+1}:points",{"stage":stage_id})
+            self.wake.set()
+            return [f"{plan['stages'][i-1]['competition']} / {plan['stages'][i-1]['name']}" for i in changed]
+        raise planner.PlanError("The tournament kept changing; try again.")
 
     def apply_ranking(self,guild_id,key,method,*,competition=None,season=None):
         """Update the mapped tournament's ranking and finalized table designs.

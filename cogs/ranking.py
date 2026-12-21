@@ -53,9 +53,11 @@ balls actually faced and bowled, not the scheduled overs:
 * Overs faced / bowled are the **actual** balls. This is the standard treatment
   of a successful chase and of a shortened or curtailed match, and no Duckworth
   adjustment is invented.
-* The "all out counts as the full quota of overs" rule is **not** applied: the
-  scheduled overs of a match are not recorded with the statistics, and are
-  never assumed.
+* The "all out counts as the full quota of overs" rule is applied **only to
+  matches with a staff-recorded scorecard** (see ``match_scores.py``), which
+  holds the scheduled overs and all-out flags.  Raw statistics imports do not
+  record them, so for those the rule is not applied and nothing is assumed.
+  A recorded all-out innings without known scheduled overs makes NRR N/A.
 * An abandoned or undecided match has no official result and is not counted.
 * No balls faced or bowled in the cumulative totals, or any played match
   without valid statistics, makes NRR unavailable (``N/A``).
@@ -256,8 +258,13 @@ def legacy_team_totals(db, guild_id, competition):
             (int(guild_id), competition)).fetchall()
     except sqlite3.Error:
         return {}
+    from . import match_scores      # lazy: match_scores imports this module
+    # An import that a staff-recorded scorecard replaces must not be counted a second time.
+    replaced = match_scores.linked_sources(db, guild_id, competition)
     matches, seen = [], set()
     for (source,) in imports:
+        if int(source) in replaced:
+            continue
         try:
             rows = [tuple(int(v) for v in r) for r in db.execute(
                 "SELECT user_id,runs,balls_faced,runs_conceded,balls_bowled,wickets,not_out "
@@ -276,6 +283,7 @@ def legacy_team_totals(db, guild_id, competition):
             continue
         seen.add(signature)
         matches.append({_key(name): t for name, t in totals.items()})
+    matches.extend(match_scores.legacy_match_totals(db, guild_id, competition))
     return accumulate(matches)
 
 

@@ -6,7 +6,7 @@ its database. All mutations are versioned; previewing a plan never writes it.
 from __future__ import annotations
 
 from collections import Counter
-from . import ranking
+from . import match_scores, ranking
 from datetime import date, timedelta
 import json
 import sqlite3
@@ -112,6 +112,14 @@ def validate_plan(name, teams, specs):
             raise PlanError(str(exc)) from exc
         if kind != "league":
             method = ranking.TIEBREAK
+        points = raw.get("points")
+        if points is not None:
+            try:
+                points = {"win": int(points["win"]), "loss": int(points["loss"])}
+            except (KeyError, TypeError, ValueError) as exc:
+                raise PlanError("Points must give a win and a loss value.") from exc
+            if not 0 <= points["loss"] < points["win"] <= 20:
+                raise PlanError("A win must be worth more than a loss (0 to 20 points).")
         start = raw.get("start")
         interval = raw.get("interval", 1)
         if type(interval) is not int or not 1 <= interval <= 30:
@@ -128,6 +136,8 @@ def validate_plan(name, teams, specs):
                  "qualifiers": qualifiers, "start": start, "interval": interval,
                  "entrants": None, "pools": [], "fixtures": [], "qualified": None,
                  "eliminated": None, "tie_orders": {}, "ranking": method}
+        if points is not None and kind == "league":
+            stage["points"] = points
         if start:
             try:
                 date.fromisoformat(start) + timedelta(days=(rounds_count(stage)-1)*interval)
@@ -200,6 +210,32 @@ def activate(stage, entrants):
         append_match(stage, 1, playing[i], playing[-1-i])
 
 
+def stage_points(stage):
+    """(win, loss) points of a stage; plans saved before settings existed use 2 and 0."""
+    p = stage.get("points") or {}
+    return int(p.get("win", 2)), int(p.get("loss", 0))
+
+
+def set_points(plan, competition, win, loss):
+    """Change win/loss points of a competition's stages that have not qualified teams yet.
+
+    Qualified (completed) stages are never touched: their official order stays as it was.
+    Returns the stage ids changed.
+    """
+    if type(win) is not int or type(loss) is not int or not 0 <= loss < win <= 20:
+        raise PlanError("A win must be worth more than a loss (0 to 20 points).")
+    changed = []
+    for stage in plan["stages"]:
+        if (stage["kind"] == "league" and stage["competition"].casefold() == competition.casefold()
+                and stage["qualified"] is None and stage_points(stage) != (win, loss)):
+            stage["points"] = {"win": win, "loss": loss}
+            stage["tie_orders"] = {}   # confirmed orders belonged to the previous points
+            changed.append(stage["id"])
+    if changed:
+        refresh(plan)
+    return changed
+
+
 def stage_method(stage):
     """Ranking method of a stage; stages saved before RPWR existed use the old system."""
     return ranking.normalize(stage.get("ranking")) if stage["kind"] == "league" else ranking.TIEBREAK
@@ -238,8 +274,13 @@ def metric_values(stage, group, method=None):
         if f["group"] != group or f["winner"] is None:
             continue
         played.update((f["a"], f["b"]))
-        stats = f.get("stats")
-        if stats and set(stats["teams"]) == {f["a"], f["b"]}:
+        score, stats = f.get("score"), f.get("stats")
+        if score:
+            # A staff-recorded scorecard replaces the raw-statistics import of the same fixture.
+            totals = match_scores.match_totals(match_scores.from_payload(score))
+            if totals and set(totals) == {f["a"], f["b"]}:
+                matches.append(totals)
+        elif stats and set(stats["teams"]) == {f["a"], f["b"]}:
             matches.append(stats["teams"])
     total = ranking.accumulate(matches)
     return {t: ranking.metric_value(method, total.get(t), played[t]) for t in teams}
@@ -261,6 +302,8 @@ def standings(stage, group):
             wins[f["winner"]] += 1
     tie_order = stage["tie_orders"].get(str(group), [])
     order = {v: i for i,v in enumerate(tie_order)}
+    pw, pl = stage_points(stage)
+    pts = {t: wins[t]*pw + (played[t]-wins[t])*pl for t in teams}
     metric = metric_method(stage)
     use_rpwr = metric is not None
     rp = metric_values(stage, group, metric) if use_rpwr else {}
@@ -268,11 +311,11 @@ def standings(stage, group):
         # Points first, then RPWR (exact), then the staff-confirmed order, then seed.
         if use_rpwr:
             kind, value = ranking.sort_key(rp[t])
-            return (-wins[t], -kind, _neg(value), order.get(t, len(teams)), teams.index(t))
-        return (-wins[t], order.get(t, len(teams)), teams.index(t))
+            return (-pts[t], -kind, _neg(value), order.get(t, len(teams)), teams.index(t))
+        return (-pts[t], order.get(t, len(teams)), teams.index(t))
     ranked = sorted(teams, key=key)
     rows = [{"team": t, "played": played[t], "wins": wins[t],
-             "losses": played[t]-wins[t], "points": 2*wins[t]} for t in ranked]
+             "losses": played[t]-wins[t], "points": pts[t]} for t in ranked]
     if use_rpwr:
         for row in rows:
             row[metric] = rp[row["team"]]
@@ -410,6 +453,24 @@ def record_stats(plan, fixture_id, source, totals):
     f["stats"] = {"source": int(source), "teams": {k: dict(v) for k, v in totals.items()}}
     refresh(plan)
     return True
+
+
+def record_score(plan, fixture_id, payload):
+    """Attach a staff-recorded scorecard to a fixture (replaces any earlier one: one per match).
+
+    The scorecard supersedes the raw-statistics totals of that fixture for RPWR/NRR, so the
+    match is never counted twice.  Returns (stage, fixture).
+    """
+    stage, f = find_match(plan, fixture_id)
+    try:
+        rec = match_scores.validate(match_scores.from_payload(payload))
+    except (match_scores.ScoreError, KeyError, TypeError, IndexError) as exc:
+        raise PlanError(str(exc)) from exc
+    if {rec.team_a, rec.team_b} != {f["a"], f["b"]}:
+        raise PlanError("Scorecard teams do not match this fixture.")
+    f["score"] = match_scores.payload(rec)
+    refresh(plan)
+    return stage, f
 
 
 def set_ranking(plan, competition, method):

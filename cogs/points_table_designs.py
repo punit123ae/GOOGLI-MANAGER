@@ -205,7 +205,7 @@ def render(design, group_name, rows, *, rank_offset=0):
         team_font, name = fit(draw, name, design.team_right - left, 30)
         draw.text((left, y), name, font=team_font, fill=WHITE, anchor="lm")
         wins, losses = int(row["matches_won"]), int(row["matches_lost"])
-        for x, text, colour in zip(design.stat_x, (wins + losses, wins, losses, int(row["points"])),
+        for x, text, colour in zip(design.stat_x, (wins + losses + int(row.get("matches_tied", 0)) + int(row.get("no_results", 0)), wins, losses, int(row["points"])),
                                    (WHITE, GREEN, RED, WHITE)):
             draw.text((x, y), str(text), font=font(30), fill=colour, anchor="mm")
         if design.metric:

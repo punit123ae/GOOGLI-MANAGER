@@ -25,6 +25,7 @@ from .brand import display_brand
 from discord.ext import commands
 
 from . import qualify_engine as engine
+from . import ranking
 from .awards import _glow_text, _halo, _icon, _tile_glass
 from .h2h import ImagePager, on_cooldown, render_png, team_role_color
 from .qualify_engine import win_chance
@@ -452,8 +453,18 @@ class Qualify(commands.Cog):
         row = self.bot.db.execute("SELECT spots FROM qualify_settings WHERE guild_id=?", (guild_id,)).fetchone()
         return int(row[0]) if row else DEFAULT_SPOTS
 
+    def _contexts(self, guild_id):
+        """Competition settings of the active stage's groups. Reads bot.db: event-loop thread only."""
+        pts = self.bot.get_cog("PointsTable")
+        if pts is None:
+            return {}
+        mod = sys.modules[type(pts).__module__]
+        stage = mod.get_active_stage(guild_id)
+        groups = pts._configured_groups(guild_id, stage[0]) if stage else pts._configured_groups(guild_id)
+        return {g["group_key"]: pts._group_context(guild_id, g["group_key"]) for g in groups}
+
     # ---- reading the group (blocking, run in a thread)
-    def _group(self, guild_id, team_name):
+    def _group(self, guild_id, team_name, contexts=None):
         """(group name, rows, fixtures) of the team's group in the active stage, or None.
 
         rows = points-table rows; fixtures = remaining (team a, team b, day) with played ones removed."""
@@ -480,7 +491,9 @@ class Qualify(commands.Cog):
                                 (guild_id, stage_key)).fetchone()
         finally:
             gconn.close()
-        group_name, rows = pts._group_data(guild_id, group_key)
+        # Worker thread: never touch bot.db here. Points need no ranking metric, and the competition's
+        # settings were read on the event-loop thread (``contexts``).
+        group_name, rows = pts._group_data(guild_id, group_key, ranking.TIEBREAK, (contexts or {}).get(group_key))
         if not rows:
             return None
         names = {norm(r["team_name"]): r["team_name"] for r in rows}
@@ -534,7 +547,8 @@ class Qualify(commands.Cog):
     async def _data(self, ctx, team, want_team=True):
         compare, guild = self.compare, ctx.guild
         core = compare.core
-        got = await asyncio.to_thread(self._group, guild.id, team["name"])
+        contexts = self._contexts(guild.id)
+        got = await asyncio.to_thread(self._group, guild.id, team["name"], contexts)
         if got is None:
             return None
         group_name, rows, remaining = got
@@ -547,13 +561,15 @@ class Qualify(commands.Cog):
         points = {r["team_name"]: int(r["points"]) for r in rows}
         prob = lambda a, b: win_chance(record[a], record[b])
         fixtures = [(a, b, prob(a, b)) for a, b, _ in remaining]
+        scheme = next((c["settings"] for c in contexts.values()), None)
         seed = hash((guild.id, team["name"], tuple(sorted(points.items())), tuple(f[:2] for f in fixtures),
-                     spots)) & 0xFFFFFFFF
+                     spots, scheme.points_key if scheme else "2-0-1-1")) & 0xFFFFFFFF
         key = (guild.id, team["name"], seed)
         analysis = self._cache.get(key)
         if analysis is None:
-            analysis = await asyncio.to_thread(engine.analyse, points, fixtures, prob, team["name"], spots,
-                                               0, seed)
+            analysis = await asyncio.to_thread(
+                engine.analyse, points, fixtures, prob, team["name"], spots, 0, seed,
+                win_points=scheme.win_points if scheme else 2, loss_points=scheme.loss_points if scheme else 0)
             self._cache = {key: analysis}
         shim = types.SimpleNamespace(guild=guild)
         by_name = {str(t["name"]).casefold(): t for t in core.db.execute(
