@@ -141,11 +141,16 @@ class TeamInfoMixedView(discord.ui.View):
     def page_count(self):
         return 1 + self.renderer.page_count
 
+    def _first_history(self):
+        """View index of the first history page (embed is index 0); past the end when there is none."""
+        first = getattr(self.renderer, "first_history", None)
+        return 1 + first if first is not None else self.page_count
+
     def _sync(self):
         self.previous.disabled = self.index == 0
         self.next.disabled = self.index >= self.page_count - 1
         self.counter.label = f"{self.index + 1}/{self.page_count}"
-        first_history = 1 + self.renderer.first_history      # embed page 0, then renderer pages 1..n
+        first_history = self._first_history()
         if self.index < 3:
             active = self.index
         elif self.index < first_history:
@@ -155,6 +160,7 @@ class TeamInfoMixedView(discord.ui.View):
         for position, button in enumerate((self.roster_btn, self.overview_btn, self.stats_btn,
                                            self.squad_btn, self.history_btn)):
             button.style = discord.ButtonStyle.success if position == active else discord.ButtonStyle.secondary
+        self.history_btn.disabled = first_history >= self.page_count
 
     async def interaction_check(self, interaction):
         if interaction.user.id != self.owner_id:
@@ -217,7 +223,7 @@ class TeamInfoMixedView(discord.ui.View):
 
     @discord.ui.button(label="History", emoji="🏆", style=discord.ButtonStyle.secondary, row=1)
     async def history_btn(self, interaction, button):
-        await self._show(interaction, 1 + self.renderer.first_history)
+        await self._show(interaction, self._first_history())
 
     async def on_timeout(self):
         async with self._page_lock:
