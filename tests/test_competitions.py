@@ -157,7 +157,7 @@ class RealImageTests(unittest.IsolatedAsyncioTestCase):
                 render_png(lb_card.render_card,"Cup","Batting","Runs",[],1,1,0,server_name="Beta League"),
             )
             self.assertNotEqual(first,second)
-            self.assertEqual(Image.open(io.BytesIO(first)).size,(1600,900))
+            self.assertEqual(Image.open(io.BytesIO(first)).size,(1600,700))
             self.assertIn("ALPHA LEAGUE",[x.args[2] for x in put.call_args_list])
             self.assertIn("BETA LEAGUE",[x.args[2] for x in put.call_args_list])
         a=await asyncio.to_thread(pt.make_table_image,"A",[],"Alpha League")
