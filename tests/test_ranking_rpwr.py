@@ -496,18 +496,22 @@ class IntegrationTest(unittest.IsolatedAsyncioTestCase):
         admin = a.TournamentAdmin(SimpleNamespace(get_cog=lambda n: None, db=db), self.store)
         bot = SimpleNamespace(db=db, get_cog=lambda n: admin if n == "TournamentAdmin" else None)
         view = setranking.RankingView(SimpleNamespace(bot=bot), 5, SimpleNamespace(id=1), "MAIN TOURNAMENT")
-        self.assertEqual([o.label for o in view.method_menu.options], ["Tie Breakers", "RPWR", "NRR"])
+        self.assertEqual([o.label for o in view.method_menu.options], ["TBS", "RPWR", "NRR"])
         self.assertFalse(any("Coming Soon" in o.label for o in view.method_menu.options))
-        inter = lambda: SimpleNamespace(user=SimpleNamespace(id=5), response=SimpleNamespace(edit_message=AsyncMock()))
+        inter = lambda: SimpleNamespace(guild=SimpleNamespace(id=1),
+                                        user=SimpleNamespace(id=5, guild_permissions=SimpleNamespace(manage_guild=True)),
+                                        response=SimpleNamespace(edit_message=AsyncMock(), send_message=AsyncMock()))
+        await view.choose_fielding(inter(), True)
         for method in ("rpwr", "nrr", "tiebreak"):
             await view.choose_method(inter(), method)
+            await view.save.callback(inter())
             self.assertEqual(ranking.get_method(db, 1, "MAIN TOURNAMENT"), method)
             self.assertEqual(ranking.get_method(db, 1, "THE LAST GATE"), "tiebreak")
             self.assertEqual(ranking.get_method(db, 2, "MAIN TOURNAMENT"), "tiebreak")
         i = inter()
         await view.choose_method(i, "bogus")
         self.assertEqual(ranking.get_method(db, 1, "MAIN TOURNAMENT"), "tiebreak")          # unchanged
-        self.assertIn("❌", i.response.edit_message.call_args.kwargs["content"])
+        self.assertIn("Choose Tie Breakers", i.response.edit_message.call_args.kwargs["content"])
 
 
 @unittest.skipUnless(HAS_DISCORD, "discord.py is not installed")

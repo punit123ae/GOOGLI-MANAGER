@@ -431,20 +431,29 @@ class SettingsPanelTest(unittest.IsolatedAsyncioTestCase):
         bot = SimpleNamespace(db=db, get_cog=lambda name: None)
         view = setranking.RankingView(SimpleNamespace(bot=bot), 5, SimpleNamespace(id=1), MAIN)
         self.assertEqual([c.placeholder for c in view.children if hasattr(c, "options")][1:],
-                         ["Ranking method", "Fielding & catches", "Match format & scheduled overs", "Points for match results"])
-        inter = lambda: SimpleNamespace(user=SimpleNamespace(id=5), response=SimpleNamespace(edit_message=AsyncMock()))
+                         ["Ranking method", "Fielding & catches", "Match format or result points"])
+        inter = lambda: SimpleNamespace(guild=SimpleNamespace(id=1),
+                                        user=SimpleNamespace(id=5, guild_permissions=SimpleNamespace(manage_guild=True)),
+                                        response=SimpleNamespace(edit_message=AsyncMock(), send_message=AsyncMock()))
+        self.assertTrue(view.save.disabled)
+        self.assertEqual([o.value for o in view.method_menu.options if o.default], [])
         await view.choose_fielding(inter(), False)
+        self.assertTrue(view.save.disabled)
         await view.choose_format(inter(), 10)
         await view.choose_points(inter(), "3-0-1-1")
         await view.choose_method(inter(), "nrr")
+        self.assertFalse(cs.get(db, 1, MAIN).configured)
+        self.assertFalse(view.save.disabled)
+        await view.save.callback(inter())
         s = cs.get(db, 1, MAIN)
+        self.assertTrue(s.configured)
         self.assertEqual((s.fielding_enabled, s.scheduled_overs, s.win_points, s.ranking), (False, 10, 3, "nrr"))
         for guild, comp in ((1, "OTHER"), (2, MAIN)):
             o = cs.get(db, guild, comp)
             self.assertEqual((o.fielding_enabled, o.scheduled_overs, o.win_points, o.ranking), (True, None, 2, "tiebreak"))
         i = inter()
         await view.choose_points(i, "bogus")
-        self.assertIn("❌", i.response.edit_message.call_args.kwargs["content"])
+        self.assertIn("listed points schemes", i.response.edit_message.call_args.kwargs["content"])
         self.assertEqual(cs.get(db, 1, MAIN).win_points, 3)
         # The text always shows the current values.
         text = view.text()
@@ -453,8 +462,7 @@ class SettingsPanelTest(unittest.IsolatedAsyncioTestCase):
         # Current selections are marked in every dropdown.
         defaults = {c.placeholder: [o.value for o in c.options if o.default] for c in view.children if hasattr(c, "options")}
         self.assertEqual(defaults["Fielding & catches"], ["off"])
-        self.assertEqual(defaults["Match format & scheduled overs"], ["10"])
-        self.assertEqual(defaults["Points for match results"], ["3-0-1-1"])
+        self.assertEqual(defaults["Ranking method"], ["nrr"])
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ import discord
 from discord.ext import commands
 
 from .utility import is_bot_owner_id
+from . import comp_settings
 
 from .catch_parsing import (
     HANDCRICKET_BOT_ID,
@@ -154,6 +155,9 @@ class BatterCatches(commands.Cog):
             (int(guild_id), int(channel_id)),
         ).fetchone()
         competition = str(scope[0]) if scope else "MAIN TOURNAMENT"
+        settings = comp_settings.get(self.bot.db, guild_id, competition)
+        if not settings.configured or not settings.fielding_enabled:
+            return False
         cur = self.bot.db.execute(
             "INSERT OR IGNORE INTO batter_catch_events "
             "(message_id, guild_id, channel_id, user_id, result, created_at, competition) VALUES (?,?,?,?,?,?,?)",
@@ -267,6 +271,11 @@ class BatterCatches(commands.Cog):
         normalized_competition = comps.resolve(self.bot.db,ctx.guild.id,competition) or comps.resolve(self.bot.db,ctx.guild.id,competition.replace("_"," "))
         if normalized_competition is None:
             return await ctx.reply("Unknown or archived competition. See +competition list.",mention_author=False)
+        settings = comp_settings.get(self.bot.db, ctx.guild.id, normalized_competition)
+        if not settings.configured:
+            return await ctx.reply(comp_settings.setup_message(self.bot, ctx.guild, ctx.author), mention_author=False)
+        if not settings.fielding_enabled:
+            return await ctx.reply("Catches are disabled for this competition.", mention_author=False)
         apply = mode.lower() in ("apply", "confirm")
         hours = max(1, min(int(hours), 24 * 120))
         guild, db = ctx.guild, self.bot.db
@@ -358,6 +367,11 @@ class BatterCatches(commands.Cog):
             summary.append(f"Nothing was written. Back up the database, then run `+scanbatcatches {hours} apply`.")
             return await ctx.reply("\n".join(summary), file=file, mention_author=False)
 
+        settings = comp_settings.get(db, guild.id, normalized_competition)
+        if not settings.configured or not settings.fielding_enabled:
+            message = (comp_settings.setup_message(self.bot, guild, ctx.author) if not settings.configured
+                       else "Catches are disabled for this competition.")
+            return await ctx.reply(message, mention_author=False)
         db.execute("BEGIN IMMEDIATE")
         try:
             db.executemany(

@@ -64,11 +64,18 @@ _TEAMINFO_CACHE = {}          # (guild, team, roster) -> (timestamp, images)
 _TEAMINFO_TTL = 120           # seconds a finished set of team images is reused
 
 
+def invalidate_profile_cache(guild_id):
+    for key in tuple(_TEAMINFO_CACHE):
+        if key[0] == guild_id:
+            _TEAMINFO_CACHE.pop(key, None)
+
+
 class TestTeamInfoView(discord.ui.View):
-    def __init__(self, ctx, pages):
+    def __init__(self, ctx, pages, *, scope=None):
         super().__init__(timeout=120)
         self.owner_id = ctx.author.id
         self.pages = pages
+        self.scope = scope
         self._page_lock = asyncio.Lock()
         self.index = 0
         self.message = None
@@ -89,6 +96,8 @@ class TestTeamInfoView(discord.ui.View):
         await interaction.response.defer()
         async with self._page_lock:
             if not self.pages:
+                return
+            if self.scope and not await _current_profile_settings(interaction, *self.scope):
                 return
             self.index = max(0, min(self.index + index if relative else index, len(self.pages) - 1))
             self._sync()
@@ -124,13 +133,27 @@ async def _controlled_team_render(func, *args):
     return await render_png(func, *args)
 
 
+async def _current_profile_settings(interaction, ctx, settings):
+    db, guild = ctx.bot.db, ctx.guild
+    current = comp_settings.get(db, guild.id, settings.competition)
+    if not current.configured:
+        message = comp_settings.setup_message(ctx.bot, guild, interaction.user)
+    elif current != settings or settings.competition not in comps.catalog(db, guild.id):
+        message = "Competition settings changed. Open +teaminfo again."
+    else:
+        return True
+    await interaction.followup.send(message, ephemeral=True)
+    return False
+
+
 class TeamInfoMixedView(discord.ui.View):
     """Original roster embed followed by the image-based profile pages (drawn on demand)."""
-    def __init__(self, ctx, roster_embed, renderer):
+    def __init__(self, ctx, roster_embed, renderer, *, settings=None):
         super().__init__(timeout=120)
         self.owner_id = ctx.author.id
         self.roster_embed = roster_embed
         self.renderer = renderer
+        self.ctx, self.settings = ctx, settings
         self._page_lock = asyncio.Lock()
         self._page_expired = False
         self.index = 0
@@ -181,12 +204,16 @@ class TeamInfoMixedView(discord.ui.View):
                 self._sync()
                 await interaction.edit_original_response(embed=self.roster_embed, attachments=[], view=self)
                 return
+            if self.settings is not None and not await _current_profile_settings(interaction, self.ctx, self.settings):
+                return
             try:
                 from .h2h import render_png
                 png = await render_png(self.renderer.render, page)
             except Exception as exc:
                 print(f"[teaminfo] page render failed: {type(exc).__name__}: {exc}", flush=True)
                 await interaction.followup.send("I couldn't draw that page. Check the bot logs.", ephemeral=True)
+                return
+            if self.settings is not None and not await _current_profile_settings(interaction, self.ctx, self.settings):
                 return
             self.index = page
             self._sync()
@@ -1095,12 +1122,48 @@ class TeamCommandsB:
                 await asyncio.sleep(0.25 * (index + 1))
         return None
 
-    async def _team_profile_data(self, ctx, team, ordered_ids, fetch_avatars=True):
+    def _team_profile_scope(self, guild, team):
+        from . import tournament_bridge as bridge, tournament_planner as planner
+        points = self.bot.get_cog("PointsTable")
+        standing = points.team_standing(guild.id, team["name"]) if hasattr(points, "team_standing") else None
+        current = bridge.active(self.bot, guild.id)
+        if current:
+            admin, _, _, plan = current
+            name = bridge.norm(team["name"])
+            assigned = [stage for stage in plan["stages"] if any(bridge.norm(n) == name for n in stage["entrants"] or [])]
+            if assigned:
+                selected = bridge.selected_stage(current, guild.id, league_only=False)
+                if selected not in assigned:
+                    selected = next((stage for stage in assigned if stage["qualified"] is None), assigned[-1])
+                key = admin.stats_key_for(guild.id, selected["competition"])
+                settings = comp_settings.require(self.db, guild.id, key)
+                if selected["kind"] == "league":
+                    group, actual = next((i, n) for i, pool in enumerate(selected["pools"], 1)
+                                         for n in pool if bridge.norm(n) == name)
+                    table = planner.standings(selected, group)
+                    position, row = next((i, row) for i, row in enumerate(table, 1) if row["team"] == actual)
+                    method = planner.stage_method(selected)
+                    from . import ranking, tournament_flow
+                    form = ["W" if f["winner"] == actual else "L" for f in selected["fixtures"]
+                            if f["winner"] and actual in (f["a"], f["b"])]
+                    standing = {"stage": selected["name"], "group": f"Group {tournament_flow.group_name(group)}",
+                                "rank": position, "of": len(table), "won": row["wins"], "lost": row["losses"],
+                                "points": row["points"], "history": form[-5:], "method": method,
+                                "metric": ranking.display_metric(method, row.get(method))}
+                else:
+                    standing = None
+                return standing, settings
+        competition = (standing or {}).get("competition") or comps.default(self.db, guild.id)
+        return standing, comp_settings.require(self.db, guild.id, competition)
+
+    async def _team_profile_data(self, ctx, team, ordered_ids, fetch_avatars=True, *, scope=None):
         """Everything the premium team-profile images need, gathered from the bot's own data."""
         from .lb import _totals
         from .stats import fantasy_raw_points
 
         guild = ctx.guild
+        standing, settings = scope if scope is not None else self._team_profile_scope(guild, team)
+        competition = settings.competition
         member_ids = list(dict.fromkeys(
             [int(team["captain_id"])]
             + ([int(team["vice_captain_id"])] if team["vice_captain_id"] else [])
@@ -1119,19 +1182,14 @@ class TeamCommandsB:
         # Everything below is scoped to ONE competition: the one the team's current stage belongs
         # to (the server default when it has no stage), with that competition's own settings.
         points_cog = self.bot.get_cog("PointsTable")
-        standing = None
-        history = []
-        if points_cog is not None and hasattr(points_cog, "team_standing"):
-            standing = points_cog.team_standing(guild.id, team["name"])
-            if hasattr(points_cog, "team_history"):
-                history = points_cog.team_history(guild.id, team["name"])
+        history = points_cog.team_history(guild.id, team["name"]) if hasattr(points_cog, "team_history") else []
         from . import tournament_bridge
-        history = tournament_bridge.team_history(self.bot, guild.id, team["name"]) + [
+        admin = self.bot.get_cog("TournamentAdmin")
+        history = [entry for entry in tournament_bridge.team_history(self.bot, guild.id, team["name"])
+                   if comp_settings.get(self.db, guild.id, admin.stats_key_for(guild.id, entry["competition_label"])).configured] + [
             dict(entry, legacy=True, competition_label=comps.label(self.db, guild.id, entry["competition"]))
-            for entry in history
+            for entry in history if comp_settings.get(self.db, guild.id, entry["competition"]).configured
         ]
-        competition = (standing or {}).get("competition") or comps.default(self.db, guild.id)
-        settings = (standing or {}).get("settings") or comp_settings.get(self.db, guild.id, competition)
         fielding_on = bool(settings.fielding_enabled)
         stat_rows = self._team_stat_rows(guild.id, team, competition)
         fielding = self._team_fielding_totals(guild.id, team, competition) if fielding_on else {}
@@ -1314,7 +1372,7 @@ class TeamCommandsB:
             "roster_size": len(ordered_ids), "roster_max": self._max_players(guild.id),
             "standing": standing, "sections": sections, "leaders": leaders,
             "competition": comps.label(self.db, guild.id, competition),
-            "ranking": settings.ranking, "fielding_enabled": fielding_on,
+            "ranking": (standing or {}).get("method", settings.ranking), "fielding_enabled": fielding_on,
             "history": history,
             "totals": {
                 "runs": tt["runs"] if tt else None, "bat_avg": tt["bat_avg"] if tt else None,
@@ -1374,14 +1432,19 @@ class TeamCommandsB:
             # The image builder expects a context-like object with the target guild
             # and requesting user; the command itself remains in the owner's DM.
             profile_ctx = type("TeamProfileContext", (), {
-                "guild": guild, "author": ctx.author
+                "guild": guild, "author": ctx.author, "bot": self.bot,
             })()
-            data = await self._team_profile_data(profile_ctx, team, ordered_ids)
+            scope = self._team_profile_scope(guild, team)
+            data = await self._team_profile_data(profile_ctx, team, ordered_ids, scope=scope)
             images = await _controlled_team_render(render_team_pages, data)
-            view = TestTeamInfoView(ctx, images)
+            if comp_settings.get(self.db, guild.id, scope[1].competition) != scope[1]:
+                return await loading.edit(content="Competition settings changed. Open +testteaminfo again.")
+            view = TestTeamInfoView(ctx, images, scope=(profile_ctx, scope[1]))
             view.message = await loading.edit(
                 content=None, attachments=[discord.File(io.BytesIO(images[0]), filename="teaminfo.png")], view=view
             )
+        except comp_settings.NotConfigured:
+            await loading.edit(content=comp_settings.setup_message(self.bot, guild, ctx.author))
         except Exception as exc:
             print(f"[testteaminfo] image generation failed: {type(exc).__name__}: {exc}")
             try:
@@ -1480,7 +1543,10 @@ class TeamCommandsB:
         from . import tournament_bridge as bridge
         current=bridge.active(self.bot,ctx.guild.id)
         if current:
-            statuses=bridge.team_status(current[3],str(team["name"]))
+            admin, _, _, plan = current
+            stages = [stage for stage in plan["stages"] if comp_settings.get(
+                self.db, ctx.guild.id, admin.stats_key_for(ctx.guild.id, stage["competition"])).configured]
+            statuses = bridge.team_status(dict(plan, stages=stages), str(team["name"])) if stages else []
             if statuses:
                 roster_embed.add_field(name="Active tournament",value="\n".join(statuses)[:1024],inline=False)
         if team["logo_url"]:
@@ -1488,22 +1554,26 @@ class TeamCommandsB:
 
         loading = await ctx.send("⏳ Building the team profile...")
         try:
-            cache_key = (int(ctx.guild.id), int(team["id"]), tuple(int(u) for u in ordered_ids))
+            scope = self._team_profile_scope(ctx.guild, team)
+            settings = scope[1]
+            cache_key = (int(ctx.guild.id), int(team["id"]), tuple(int(u) for u in ordered_ids), settings)
             hit = _TEAMINFO_CACHE.get(cache_key)
             if hit and time.time() - hit[0] < _TEAMINFO_TTL:
                 renderer = hit[1]
             else:
                 started = time.perf_counter()
-                data = await self._team_profile_data(ctx, team, ordered_ids)
+                data = await self._team_profile_data(ctx, team, ordered_ids, scope=scope)
                 renderer = await _controlled_team_render(TeamPageRenderer, data)
                 print(f"[teaminfo] data ready in {time.perf_counter()-started:.1f}s (pages draw on demand)", flush=True)
                 if len(_TEAMINFO_CACHE) >= 2:
                     _TEAMINFO_CACHE.pop(next(iter(_TEAMINFO_CACHE)))
                 _TEAMINFO_CACHE[cache_key] = (time.time(), renderer)
-            view = TeamInfoMixedView(ctx, roster_embed, renderer)
+            view = TeamInfoMixedView(ctx, roster_embed, renderer, settings=settings)
             view.message = await loading.edit(
                 content=None, embed=roster_embed, attachments=[], view=view
             )
+        except comp_settings.NotConfigured:
+            await loading.edit(content=comp_settings.setup_message(self.bot, ctx.guild, ctx.author), embed=roster_embed)
         except Exception as exc:
             print(f"[teaminfo] image generation failed: {type(exc).__name__}: {exc}")
             try:

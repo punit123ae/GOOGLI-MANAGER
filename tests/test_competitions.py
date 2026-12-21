@@ -91,6 +91,7 @@ class BrandTests(unittest.IsolatedAsyncioTestCase):
 
 class RealImportTests(unittest.IsolatedAsyncioTestCase):
     async def test_custom_import_callback_and_two_leaderboard_views(self):
+        from cogs import comp_settings
         from cogs.stats import Stats
         from cogs.lb import LeaderboardView
         from cogs.fielding import CatchTracker
@@ -108,10 +109,14 @@ class RealImportTests(unittest.IsolatedAsyncioTestCase):
         key=c.create(db,10,"Summer Cup")
         bot=NS(db=db)
         guild=NS(id=10,name="League A",get_member=lambda _:None)
-        ctx=NS(guild=guild,author=NS(id=9),reply=AsyncMock(),send=AsyncMock())
+        ctx=NS(guild=guild,author=NS(id=9,guild_permissions=NS(manage_guild=True)),reply=AsyncMock(),send=AsyncMock())
         stats=NS(bot=bot,db=db,command_allowed=AsyncMock(return_value=True),replied_message=AsyncMock(return_value=NS(id=4,guild=guild,content="synthetic")),
                  _match_team_snapshot=Mock(return_value={}),send_raw_stats_report=AsyncMock())
         with patch("cogs.stats.parse_raw_stats",return_value=[(5,44,6,0,0,0,0)]),patch("cogs.stats.CatchSyncView",return_value=NS(choice=False,wait=AsyncMock())),patch("cogs.stats.CompetitionImportView",return_value=NS(choice=key,wait=AsyncMock())):
+            await Stats.add_stats.callback(stats,ctx)
+            self.assertIsNone(db.execute("SELECT 1 FROM stats_imports WHERE source_message_id=4").fetchone())
+            self.assertEqual(ctx.reply.call_args.args[0],comp_settings.ADMIN_MESSAGE)
+            comp_settings.confirm(db,10,key,9,ranking="nrr",fielding_enabled=True)
             await Stats.add_stats.callback(stats,ctx)
         self.assertEqual(db.execute("SELECT competition FROM stats_imports WHERE source_message_id=4").fetchone()[0],key)
         self.assertEqual(Stats.get_player_rows(stats,10,5,key)[0]["runs"],44)
@@ -120,9 +125,12 @@ class RealImportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lb._rows(10,c.GATE)[5][0]["runs"],22)
         self.assertEqual(lb._rows(10,key)[5][0]["runs"],44)
         self.assertEqual(lb._rows(20,key),{})
-        view=LeaderboardView(lb,ctx)
+        view=LeaderboardView(lb,ctx,competition=key)
         other=LeaderboardView(lb,NS(guild=NS(id=20,name="League B"),author=NS(id=9)))
-        self.assertEqual(view.rows_by_user[5][0]["runs"],11)
+        self.assertEqual(view.rows_by_user[5][0]["runs"],44)
+        self.assertEqual(other.rows_by_user,{})
+        comp_settings.confirm(db,20,c.MAIN,9,ranking="tiebreak",fielding_enabled=False)
+        other.sync_settings()
         self.assertEqual(other.rows_by_user[5][0]["runs"],33)
         for v in (view,other):v.stop()
         tracker=NS(bot=bot)
@@ -133,7 +141,7 @@ class RealImportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.execute("SELECT COUNT(*) FROM fielding_stats").fetchone()[0],0)
 
 class RealImageTests(unittest.IsolatedAsyncioTestCase):
-    async def test_classic_lb_render_and_cache_identity(self):
+    async def test_branded_lb_render_and_cache_identity(self):
         import io
         import importlib
         from PIL import Image
@@ -143,12 +151,15 @@ class RealImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(pt.cache_file(1,"a::b","Alpha"),pt.cache_file(1,"a::b","Beta"))
         self.assertNotEqual(pt.cache_file(1,"a::b","Alpha"),pt.cache_file(2,"a::b","Alpha"))
         self.assertNotEqual(pt.cache_file(1,"a::b","Alpha"),pt.cache_file(1,"a__b","Alpha"))
-        with patch("cogs.lb_card._put",wraps=lb_card._put) as put:
-            first,second=await asyncio.gather(render_png(lb_card.render_card,"Cup","Runs",None,[],None,server_name="Alpha League"),render_png(lb_card.render_card,"Cup","Runs",None,[],None,server_name="Beta League"))
+        with patch("cogs.teaminfo_image._profile_text",wraps=lb_card.ti._profile_text) as put:
+            first,second=await asyncio.gather(
+                render_png(lb_card.render_card,"Cup","Batting","Runs",[],1,1,0,server_name="Alpha League"),
+                render_png(lb_card.render_card,"Cup","Batting","Runs",[],1,1,0,server_name="Beta League"),
+            )
             self.assertNotEqual(first,second)
-            self.assertEqual(Image.open(io.BytesIO(first)).size,(1024,1535))
-            self.assertIn("ALPHA LEAGUE",[x.args[1] for x in put.call_args_list])
-            self.assertIn("BETA LEAGUE",[x.args[1] for x in put.call_args_list])
+            self.assertEqual(Image.open(io.BytesIO(first)).size,(1600,900))
+            self.assertIn("ALPHA LEAGUE",[x.args[2] for x in put.call_args_list])
+            self.assertIn("BETA LEAGUE",[x.args[2] for x in put.call_args_list])
         a=await asyncio.to_thread(pt.make_table_image,"A",[],"Alpha League")
         b=await asyncio.to_thread(pt.make_table_image,"A",[],"Beta League")
         self.assertNotEqual(a.getvalue(),b.getvalue())

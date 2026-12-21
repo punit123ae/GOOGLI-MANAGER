@@ -13,6 +13,8 @@ import time
 import discord
 from discord.ext import commands
 
+from . import comp_settings
+
 from .utility import is_bot_owner_id
 
 HANDCRICKET_BOT_ID = 753191385296928808
@@ -156,10 +158,11 @@ class _FdDesignView(discord.ui.View):
 class PagedEmbedView(discord.ui.View):
     """Previous / next buttons for a fixed list of embeds, usable only by the requester."""
 
-    def __init__(self, ctx, embeds):
+    def __init__(self, ctx, embeds, *, catch_settings=None):
         super().__init__(timeout=120)
         self.owner_id = ctx.author.id
         self.embeds = embeds
+        self.ctx, self.catch_settings = ctx, catch_settings
         self.index = 0
         self.message = None
         self._sync()
@@ -176,6 +179,13 @@ class PagedEmbedView(discord.ui.View):
                 ephemeral=True,
             )
             return False
+        if self.catch_settings is not None:
+            current = comp_settings.get(self.ctx.bot.db, self.ctx.guild.id, self.catch_settings.competition)
+            if current != self.catch_settings:
+                message = (comp_settings.setup_message(self.ctx.bot, self.ctx.guild, interaction.user)
+                           if not current.configured else "Competition settings changed. Open +fdstats again.")
+                await interaction.response.send_message(message, ephemeral=True)
+                return False
         return True
 
     @discord.ui.button(label="◀", style=discord.ButtonStyle.secondary)
@@ -304,6 +314,11 @@ class SyncConfirmView(discord.ui.View):
         self.stop()
         try:
             ok = self.cog._apply_match_sync(self.ctx.guild.id, self.match_id, self.rows)
+        except comp_settings.SettingsError as exc:
+            text = (comp_settings.setup_message(self.cog.bot, self.ctx.guild, interaction.user)
+                    if isinstance(exc, comp_settings.NotConfigured) else str(exc))
+            await interaction.response.edit_message(content=text, embed=None, view=self)
+            return
         except Exception as exc:
             await interaction.response.edit_message(
                 content=f"❌ Sync failed, nothing was changed (`{type(exc).__name__}`).",
@@ -436,19 +451,26 @@ class CatchTracker(commands.Cog):
         )
         self.bot.db.commit()
 
+    @staticmethod
+    def _live_main_channel(db, guild_id, channel_id):
+        # Other competitions use competition-tagged match imports.
+        try:
+            scope = db.execute(
+                "SELECT competition FROM batter_catch_channel_competition WHERE guild_id=? AND channel_id=?",
+                (int(guild_id), int(channel_id)),
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc):
+                raise
+            return True
+        return not scope or scope[0] == "MAIN TOURNAMENT"
+
     def _increment(self, guild_id, user_id, result, channel_id=None):
-        # Live aggregate fielding totals remain MAIN-only. Last Gate fielding is
-        # calculated from the competition-tagged match imports instead.
-        if channel_id is not None:
-            try:
-                scope = self.bot.db.execute(
-                    "SELECT competition FROM batter_catch_channel_competition WHERE guild_id=? AND channel_id=?",
-                    (int(guild_id), int(channel_id)),
-                ).fetchone()
-                if scope and str(scope[0]) != "MAIN TOURNAMENT":
-                    return
-            except sqlite3.Error:
-                pass
+        if channel_id is not None and not CatchTracker._live_main_channel(self.bot.db, guild_id, channel_id):
+            return
+        settings = comp_settings.get(self.bot.db, guild_id, "MAIN TOURNAMENT")
+        if not settings.configured or not settings.fielding_enabled:
+            return
         caught = 1 if result == "taken" else 0
         dropped = 1 if result == "dropped" else 0
         self.bot.db.execute(
@@ -502,6 +524,15 @@ class CatchTracker(commands.Cog):
     def _apply_match_sync(self, guild_id, match_id, rows):
         """Add a match's catches to the totals. Returns False if it was already synced."""
         db = self.bot.db
+        competition_row = db.execute(
+            "SELECT competition FROM stats_imports WHERE source_message_id=? AND guild_id=?",
+            (int(match_id), int(guild_id)),
+        ).fetchone()
+        if not competition_row:
+            raise ValueError("Match is not an imported match in this server")
+        competition = competition_row[0] or "MAIN TOURNAMENT"
+        if not comp_settings.require(db, guild_id, competition).fielding_enabled:
+            raise comp_settings.SettingsError("Catches are disabled for this competition.")
         try:
             with db:  # one transaction: the mark and the totals succeed or fail together
                 db.execute(
@@ -509,13 +540,6 @@ class CatchTracker(commands.Cog):
                     "VALUES (?, ?, ?)",
                     (int(match_id), int(guild_id), time.time()),
                 )
-                competition_row = db.execute(
-                    "SELECT competition FROM stats_imports WHERE source_message_id=? AND guild_id=?",
-                    (int(match_id), int(guild_id)),
-                ).fetchone()
-                if not competition_row:
-                    raise ValueError("Match is not an imported match in this server")
-                competition = str(competition_row[0])
                 if competition == "MAIN TOURNAMENT":
                     db.executemany(
                         """
@@ -1028,6 +1052,11 @@ class CatchTracker(commands.Cog):
         +fieldingstats          -> server overview, your stats, your team comparison
         +fieldingstats <user>   -> their stats, their team comparison
         """
+        settings = comp_settings.get(self.bot.db, ctx.guild.id, "MAIN TOURNAMENT")
+        if not settings.configured:
+            return await ctx.reply(comp_settings.setup_message(self.bot, ctx.guild, ctx.author), mention_author=False)
+        if not settings.fielding_enabled:
+            return await ctx.reply("Catches are disabled for this competition.", mention_author=False)
         if member is not None:
             pages = [
                 self._build_stats_embed(ctx.guild, member.id, recent=True),
@@ -1040,7 +1069,7 @@ class CatchTracker(commands.Cog):
                 self._build_team_embed(ctx.guild, ctx.author.id),
             ]
 
-        view = PagedEmbedView(ctx, pages)
+        view = PagedEmbedView(ctx, pages, catch_settings=settings)
         view.message = await ctx.reply(
             embed=pages[0],
             view=view,
@@ -1077,6 +1106,12 @@ class CatchTracker(commands.Cog):
         if found is None:
             await ctx.send("I couldn't find that user.")
             return
+        guild = found[0]
+        settings = comp_settings.get(self.bot.db, guild.id, "MAIN TOURNAMENT")
+        if not settings.configured:
+            return await ctx.send(comp_settings.setup_message(self.bot, guild, ctx.author))
+        if not settings.fielding_enabled:
+            return await ctx.send("Catches are disabled for this competition.")
         loading = await ctx.send("⏳ Building the fielding image...")
         try:
             data = await self._fielding_image_data(*found[:2])
@@ -1166,6 +1201,15 @@ class CatchTracker(commands.Cog):
                 )
                 return
             match_id = ref.message_id
+
+        scope = self.bot.db.execute("SELECT competition FROM stats_imports WHERE source_message_id=? AND guild_id=?",
+                                    (match_id, ctx.guild.id)).fetchone()
+        if scope:
+            settings = comp_settings.get(self.bot.db, ctx.guild.id, scope[0] or "MAIN TOURNAMENT")
+            if not settings.configured:
+                return await ctx.reply(comp_settings.setup_message(self.bot, ctx.guild, ctx.author), mention_author=False)
+            if not settings.fielding_enabled:
+                return await ctx.reply("Catches are disabled for this competition.", mention_author=False)
 
         if self._is_match_synced(match_id):
             await ctx.reply(
@@ -1331,6 +1375,12 @@ class CatchTracker(commands.Cog):
         if channel_id not in self.enabled_channels:
             return
 
+        settings = comp_settings.get(self.bot.db, message.guild.id, "MAIN TOURNAMENT")
+        if (not settings.configured or not settings.fielding_enabled
+                or not self._live_main_channel(self.bot.db, message.guild.id, channel_id)):
+            self.pending.pop(channel_id, None)
+            return
+
         opportunity = self._parse_opportunity(message)
         if opportunity:
             fielder_id, batsman_id = opportunity
@@ -1357,7 +1407,7 @@ class CatchTracker(commands.Cog):
         if time.monotonic() - pending["created"] > PENDING_TTL_SECONDS:
             return
 
-        self._increment(message.guild.id, pending["fielder_id"], result, channel_id)
+        self._increment(message.guild.id, pending["fielder_id"], result)
 
         # Post a separate embed showing updated stats and result colour.
         await self._send_stats_embed(message.channel, pending["fielder_id"], result=result)

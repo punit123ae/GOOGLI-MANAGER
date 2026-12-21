@@ -167,7 +167,7 @@ class Competitions(commands.Cog):
                 return await ctx.send(lines[0],allowed_mentions=discord.AllowedMentions.none())
             if action=="create":
                 key=create(db,gid,argument)
-                msg=f"Created **{label(db,gid,key)}**. Reply to raw stats with +as and select this competition."
+                msg=f"Created **{label(db,gid,key)}**. Run +compsettings to confirm its settings before importing with +as."
             elif action=="rename":
                 old,sep,new=argument.partition("|")
                 key=resolve(db,gid,old.strip())

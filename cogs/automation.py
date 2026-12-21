@@ -22,6 +22,7 @@ import discord
 from discord.ext import commands
 
 from . import competitions as comps
+from . import comp_settings
 from . import tournament_core as tc
 from .automation_steps import Pipeline, StepError, drain, read_fixtures
 from .utility import owner_or_whitelisted
@@ -200,18 +201,24 @@ class BotServices:
         stats = self.bot.get_cog("Stats")
         if stats is None:
             raise StepError("the statistics cog is not loaded")
+        try:
+            settings = comp_settings.require(self.bot.db, match["guild_id"], competition)
+        except comp_settings.NotConfigured as exc:
+            raise StepError(str(exc)) from exc
         message = await self._stats_message(match, source)
         rows = parse_raw_stats(message.content)
         guild = self.guild(match["guild_id"])
         catch_points, catch_counts, catch_opp, note = {}, {}, {}, "catch points not included (set +automation catchhours)"
         hours = int(self.cog.core.config(guild.id, "catch_hours", "0") or 0)
-        if hours > 0:
+        if hours > 0 and settings.fielding_enabled:
             shim = types.SimpleNamespace(channel=message.channel, guild=guild)
             catch_points, catch_counts, catch_opp = await stats.scan_recent_catches(shim, hours)
             note = f"catch sync {hours}h included"
         snapshot = stats._match_team_snapshot(guild.id, [r[0] for r in rows])
         try:
             stats.store_import(int(source), guild.id, self.bot.user.id, competition, rows, catch_counts, catch_opp, snapshot)
+        except comp_settings.NotConfigured as exc:
+            raise StepError(str(exc)) from exc
         except sqlite3.IntegrityError:
             return "already imported"
         return f"{len(rows)} players imported into {comps.label(self.bot.db, guild.id, competition)}; {note}"

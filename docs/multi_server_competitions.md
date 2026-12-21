@@ -12,10 +12,13 @@ Commands:
 - +competition default Winter Cup
 - +competition archive Winter Cup | confirm (also delete; never erases statistics)
 - +competition restore Winter Cup
-- Reply to raw stats with +as and select a category.
+- Run +compsettings, select the competition, choose TBS, NRR, or RPWR and catches ON or OFF, then select **Save settings**. Existing competitions also require confirmation. Use the same panel to edit scheduled overs and result points.
+- Reply to raw stats with +as and select the configured competition.
 - +stats @player (switch with the dropdown)
 - +lb, +testlb (switch with the dropdown)
 - +setcatchcompetition #channel Winter Cup
+
+Manual and automatic stats imports, player stats, leaderboards and team-profile images require the selected competition to be configured. A competition's catches setting controls which stats are imported and shown. Existing catch records stay available if tracking is turned on again.
 
 Menus provide Previous/Next competition options when there are more than 25 active competitions. Custom competitions use the existing main metric thresholds and the match-scoped catch totals, as Last Gate does; existing Main and Last Gate scoring is unchanged. Main-only team analytics remain main-only; the competition registry does not merge or reassign their data. Archive protects stored data, rather than deleting it; already sent Discord messages cannot be revoked automatically. Older commands cannot interpret new custom keys after a code rollback, so back up before and after deploying and do not roll back by deleting the new tables or their stats rows.
 

@@ -1,8 +1,4 @@
-"""Kashmir Titans paginated leaderboard for GOOGLI MANAGER.
-
-Uses the existing stats_imports/player_match_stats tables. +lb now sends the
-Kashmir Titans card image (cogs/lb_card.py) for every category and statistic.
-"""
+"""Competition leaderboards backed by recorded player and team statistics."""
 from __future__ import annotations
 
 import asyncio
@@ -21,7 +17,6 @@ from discord.ext import commands
 from .stats import fantasy_raw_points
 from .lb_card import render_card
 
-BLUE = discord.Colour.from_rgb(20, 117, 255)
 
 # Batter-side catch metrics live in the Batting category but come from batcatches' table.
 # Value = index into (catches_dropped, catches_taken) as a batter.
@@ -30,9 +25,7 @@ BATTER_IMPACT_KEYS = {"bc_dropped": 0, "bc_taken": 1}
 # made after a longer gap starts a new matchday, and the movement arrows then
 # show how the latest matchday changed the standings.
 MATCHDAY_GAP_MINUTES = 30
-PAGE_SIZE = 10  # players per card page: the gold box (first of the page) + 9 rows
-EMBED_PAGE_SIZE = 10  # Fielding and Team Fielding stay as the classic embed
-EMBED_CATEGORIES = ("Fielding", "Team Fielding")
+PAGE_SIZE = 10
 
 METRICS = {
     "Batting": [
@@ -96,10 +89,12 @@ LAST_GATE_METRICS = {
     ],
     "Fantasy Points": [("fantasy", "Total Fantasy Points")],
 }
-COMPETITION_LABELS = {
-    "KASHMIR TITANS S1": "MAIN TOURNAMENT",
-    "THE LAST GATE": "THE LAST GATE",
-}
+def competition_metrics(competition, fielding_enabled):
+    metrics = LAST_GATE_METRICS if competition == "THE LAST GATE" else METRICS
+    if fielding_enabled:
+        return metrics
+    return {category: [item for item in items if item[0] not in BATTER_IMPACT_KEYS]
+            for category, items in metrics.items() if category not in ("Fielding", "Team Fielding")}
 
 
 def _ensure_rank_tables(db) -> None:
@@ -409,7 +404,48 @@ def _display_plain(key: str, value: Any) -> str:
     return _display(key, value)
 
 
-from . import competitions as comps
+def _recent_values(values, label):
+    return f"LAST {len(values)} {label}  {' · '.join(map(str, values))}" if values else None
+
+
+def _fielding_support(key, caught, dropped):
+    chances = caught + dropped
+    metrics = [("fld_caught", "CAUGHT", caught), ("fld_dropped", "DROPPED", dropped),
+               ("fld_eff", "CATCH RATE", f"{caught / chances:.0%}" if chances else None),
+               ("team_opps", "CHANCES", chances)]
+    selected = {"team_caught": "fld_caught", "team_dropped": "fld_dropped", "team_eff": "fld_eff"}.get(key, key)
+    return [(label, value) for kind, label, value in metrics if kind != selected and value is not None][:3]
+
+
+def _player_support(category, key, rows):
+    if not rows or key in BATTER_IMPACT_KEYS:
+        return [], None
+    t = _totals(rows)
+    if category == "Batting":
+        played = [r["runs"] for r in rows if r["balls_faced"] or r["runs"]]
+        metrics = [("bat_avg", "AVERAGE", f"{t['bat_avg']:.1f}"),
+                   ("strike_rate", "STRIKE RATE", f"{t['strike_rate']:.1f}" if t["balls_faced"] else None),
+                   ("highest", "HIGH SCORE", max(played) if played else None)]
+        if not played:
+            return [], None
+        if key == "lowest_strike_rate":
+            key = "strike_rate"
+        return [(label, value) for kind, label, value in metrics if key != kind and value is not None][:2], _recent_values(played[-5:], "RUNS")
+    if category == "Bowling":
+        bowled = [r for r in rows if r["balls_bowled"] or r["wickets"]]
+        if not bowled:
+            return [], None
+        best = max(bowled, key=lambda r: (r["wickets"], -r["runs_conceded"]))
+        metrics = [("economy", "ECONOMY", f"{t['economy']:.1f}" if t["balls_bowled"] else None),
+                   ("best_figures", "BEST", f"{best['wickets']}/{best['runs_conceded']}"),
+                   ("runs_leaked", "CONCEDED", t["runs_conceded"])]
+        recent = _recent_values([r["wickets"] for r in bowled[-5:]], "WKTS")
+        return [(label, value) for kind, label, value in metrics if key != kind and value is not None][:2], recent
+    return [("RUNS", t["runs"]), ("WICKETS", t["wickets"]), ("MATCHES", len(rows))], _recent_values(
+        [f"{r['runs']}/{r['wickets']}" for r in rows[-5:]], "R/W")
+
+
+from . import competitions as comps, comp_settings
 
 def competition_title(view):
     return comps.label(view.cog.bot.db,view.ctx.guild.id,view.competition)
@@ -426,20 +462,15 @@ class CompetitionSelect(comps.CompetitionMenu):
         view = self.parent_view
         if await self.navigate(interaction):
             return
-        if self.values[0] not in comps.catalog(view.cog.bot.db,view.ctx.guild.id):
+        selected = self.values[0]
+        if selected not in comps.catalog(view.cog.bot.db,view.ctx.guild.id):
             return await interaction.response.send_message("Competition archived or unavailable. Open +lb again.",ephemeral=True)
         await interaction.response.defer()
         async with view.page_lock:
-            if self.values[0] not in comps.catalog(view.cog.bot.db,view.ctx.guild.id):
+            if selected not in comps.catalog(view.cog.bot.db,view.ctx.guild.id):
                 return await interaction.followup.send("Competition unavailable.",ephemeral=True)
-            view.competition = self.values[0]
-            view.metrics = LAST_GATE_METRICS if view.competition == comps.GATE else METRICS
-            view.category = "Batting"
-            view.metric_key, view.metric_label = view.metrics[view.category][0]
-            view.rows_by_user = view.cog._rows(view.ctx.guild.id, view.competition)
-            view.fielding_by_user = view.cog._fielding_rows(view.ctx.guild.id, view.competition)
-            view.batter_impact_by_user = view.cog._batter_impact_rows(view.ctx.guild.id, view.competition)
-            view.page = 0
+            view.competition_page = self.competition_page
+            view.select_competition(selected)
             await view.refresh(interaction)
 
 
@@ -463,7 +494,9 @@ class CategorySelect(discord.ui.Select):
         view = self.parent_view
         await interaction.response.defer()
         async with view.page_lock:
+            view.sync_settings()
             if self.values[0] not in view.metrics:
+                await view.refresh(interaction)
                 return await interaction.followup.send("Menu changed. Choose a current category.",ephemeral=True)
             view.category = self.values[0]
             view.metric_key, view.metric_label = view.metrics[view.category][0]
@@ -483,8 +516,10 @@ class MetricSelect(discord.ui.Select):
         view=self.parent_view
         await interaction.response.defer()
         async with view.page_lock:
+            view.sync_settings()
             available=dict(view.metrics[view.category])
             if self.values[0] not in available:
+                await view.refresh(interaction)
                 return await interaction.followup.send("Menu changed. Choose a current statistic.",ephemeral=True)
             view.metric_key=self.values[0]
             view.metric_label=available[view.metric_key]
@@ -515,74 +550,68 @@ class PageButton(discord.ui.Button):
 
 
 class LeaderboardView(discord.ui.View):
-    def __init__(self, cog: "LeaderboardCog", ctx: commands.Context, modern_background: bool = True):
+    def __init__(self, cog: "LeaderboardCog", ctx: commands.Context, *, competition=None, personal=True):
         super().__init__(timeout=300)
-        self.cog = cog
-        self.modern_background = bool(modern_background)
-        self.ctx = ctx
+        self.cog, self.ctx, self.personal = cog, ctx, personal
         self.owner_id = ctx.author.id
-        self.page_lock=asyncio.Lock()
-        self.competition = comps.default(cog.bot.db,ctx.guild.id)
-        self.metrics = LAST_GATE_METRICS if self.competition == comps.GATE else METRICS
-        self.category = "Batting"
-        self.metric_key, self.metric_label = self.metrics[self.category][0]
-        self.page = 0
-        self.team_names: dict[int, str] = {}
+        self.page_lock = asyncio.Lock()
         self._rank_delta_cache: dict[tuple[str, str, str], dict[int, int | None]] = {}
-        # Every +lb message owns its own competition data; one user's menu cannot
-        # change the rows displayed by another user's leaderboard.
-        self.rows_by_user = cog._rows(ctx.guild.id,self.competition)
-        self.fielding_by_user = cog._fielding_rows(ctx.guild.id,self.competition)
-        self.batter_impact_by_user = cog._batter_impact_rows(ctx.guild.id,self.competition)
+        self.select_competition(competition or comps.default(cog.bot.db, ctx.guild.id))
         self._rebuild_items()
 
+    def select_competition(self, competition):
+        self.competition = competition
+        self.category, self.metric_key = "Batting", "runs"
+        self.page = 0
+        self.settings = None
+        self.sync_settings()
+
+    def sync_settings(self):
+        """Reload the selected competition after settings change; never reuse stale catch totals."""
+        db, gid = self.cog.bot.db, self.ctx.guild.id
+        settings = comp_settings.get(db, gid, self.competition)
+        if settings == self.settings:
+            return
+        self.settings = settings
+        self._rank_delta_cache.clear()
+        enabled = settings.configured and settings.fielding_enabled
+        self.metrics = competition_metrics(self.competition, enabled)
+        if self.category not in self.metrics:
+            self.category = "Batting"
+        available = dict(self.metrics[self.category])
+        if self.metric_key not in available:
+            self.metric_key = next(iter(available))
+            self.page = 0
+        self.metric_label = available[self.metric_key]
+        self.rows_by_user = self.cog._rows(gid, self.competition) if settings.configured else {}
+        self.fielding_by_user = self.cog._fielding_rows(gid, self.competition) if enabled else {}
+        self.batter_impact_by_user = self.cog._batter_impact_rows(gid, self.competition) if enabled else {}
+
     def _rebuild_items(self):
+        position = getattr(self, "competition_page", None)
         self.clear_items()
-        self.add_item(CompetitionSelect(self))
+        menu = CompetitionSelect(self)
+        if position is not None:
+            menu.competition_page = position
+            menu.options = comps.options(menu.db, menu.gid, menu.selected, position)
+        self.add_item(menu)
         self.add_item(CategorySelect(self))
         self.add_item(MetricSelect(self))
         for kind in ("first", "prev", "next", "last"):
             self.add_item(PageButton(kind))
+        if not self.settings.configured:
+            for child in self.children[1:]:
+                child.disabled = True
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if self.competition not in comps.catalog(self.cog.bot.db,self.ctx.guild.id):
-            await interaction.response.send_message("This competition is archived. Open a new leaderboard.",ephemeral=True)
-            return False
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Only the person who ran `+lb` can use these menus.", ephemeral=True)
+                "Only the person who ran +lb can use these menus.", ephemeral=True)
             return False
         return True
 
-    def _classic_embed(self, computed: list) -> discord.Embed:
-        """The original embed leaderboard, still used for Fielding and Team Fielding."""
-        guild = self.ctx.guild
-        total = len(computed)
-        pages = max(1, (total + EMBED_PAGE_SIZE - 1) // EMBED_PAGE_SIZE)
-        self.page = max(0, min(self.page, pages - 1))
-        current = computed[self.page * EMBED_PAGE_SIZE:(self.page + 1) * EMBED_PAGE_SIZE]
-
-        noun = "teams" if self.category == "Team Fielding" else "players"
-        embed = discord.Embed(
-            title=f"# **`{competition_title(self)}`**",
-            description=f"**{self.category.upper()} LEADERBOARD — {self.metric_label.upper()}**\n"
-                        f"**{total} {noun} in this category**\n\n",
-            colour=BLUE,
-        )
-        lines = []
-        for index, (uid, value) in enumerate(current, start=self.page * EMBED_PAGE_SIZE + 1):
-            if self.category == "Team Fielding":
-                username = self.team_names.get(uid, f"Team {uid}")
-            else:
-                member = guild.get_member(uid) if guild else None
-                username = member.name if member else f"Unknown player ({str(uid)[-4:]})"
-            lines.append(f"`{index}.` **{discord.utils.escape_markdown(username)}** → `{_display(self.metric_key, value)}`")
-        embed.description += "\n".join(lines) if lines else "No players qualify for this statistic yet."
-        embed.set_footer(text=f"{competition_title(self)} • Page {self.page + 1}/{pages} • {EMBED_PAGE_SIZE} {noun} per page")
-        for child in self.children:
-            if isinstance(child, PageButton):
-                child.disabled = (self.page == 0) if child.kind in ("first", "prev") else (self.page >= pages - 1)
-        return embed
+    def setup_message(self, member):
+        return comp_settings.setup_message(self.cog.bot, self.ctx.guild, member)
 
     def _generic_ranking(self, rows_by_user: dict[int, list[dict]]) -> list[tuple[int, Any]]:
         """Ranking for the metrics that come from imported match rows (everything except fielding/batter-catches)."""
@@ -714,126 +743,96 @@ class LeaderboardView(discord.ui.View):
         return result
 
     async def make_payload(self) -> tuple[discord.Embed | None, discord.File | None]:
-        """(embed, None) for Fielding / Team Fielding, otherwise (None, card image file)."""
+        self.sync_settings()
+        if not self.settings.configured:
+            return None, None
+        settings = self.settings
         guild = self.ctx.guild
-        rows_by_user = self.rows_by_user
+        key = self.metric_key
+        is_team = self.category == "Team Fielding"
+        is_fielding = self.category == "Fielding"
+        team_stats = {}
         computed = []
-        if self.category == "Fielding":
-            # Fielding data is loaded from the active competition's own records.
-            active_competition = self.competition
-            self.fielding_by_user = self.cog._fielding_rows(guild.id, active_competition)
-            for uid, rec in self.fielding_by_user.items():
-                if not _fielding_eligible(self.metric_key, rec):
-                    continue
-                computed.append((uid, _fielding_value(self.metric_key, rec)))
-        elif self.category == "Team Fielding":
-            # Re-read both databases on every render so new catches and roster changes show up.
+        if is_fielding or is_team or (key == "fantasy" and settings.fielding_enabled):
             self.fielding_by_user = self.cog._fielding_rows(guild.id, self.competition)
-            teams = _team_fielding(guild.id, self.fielding_by_user)
-            self.team_names = {team_id: t["name"] for team_id, t in teams.items()}
-            for team_id, t in teams.items():
-                value = _team_value(self.metric_key, t, guild)
-                if value is not None:
-                    computed.append((team_id, value))
-        elif self.metric_key in BATTER_IMPACT_KEYS:
-            # Re-read the database on every render so owner edits/resets appear
-            # when the leaderboard is refreshed, not only after a bot restart.
-            active_competition = self.competition
-            self.batter_impact_by_user = self.cog._batter_impact_rows(guild.id, active_competition)
-            index = BATTER_IMPACT_KEYS[self.metric_key]
-            for uid, rec in self.batter_impact_by_user.items():
-                value = int(rec[index])
-                if value > 0:
-                    computed.append((uid, value))
+        if is_fielding:
+            computed = [(uid, _fielding_value(key, rec)) for uid, rec in self.fielding_by_user.items()
+                        if _fielding_eligible(key, rec)]
+        elif is_team:
+            team_stats = _team_fielding(guild.id, self.fielding_by_user)
+            computed = [(team_id, value) for team_id, team in team_stats.items()
+                        if (value := _team_value(key, team, guild)) is not None]
+        elif key in BATTER_IMPACT_KEYS:
+            self.batter_impact_by_user = self.cog._batter_impact_rows(guild.id, self.competition)
+            index = BATTER_IMPACT_KEYS[key]
+            computed = [(uid, rec[index]) for uid, rec in self.batter_impact_by_user.items() if rec[index] > 0]
         else:
-            if self.metric_key == "fantasy":
-                # Re-read the fielding totals for the active competition.
-                active_competition = self.competition
-                self.fielding_by_user = self.cog._fielding_rows(guild.id, active_competition)
-            computed = self._generic_ranking(rows_by_user)
-        computed.sort(key=lambda item: (_sort_key(self.metric_key, item[1]), item[0]))
-        if self.category in EMBED_CATEGORIES:
-            return self._classic_embed(computed), None
-
-        # All image leaderboard metrics use saved rank snapshots. Match-based
-        # metrics bootstrap their first snapshot from the standings before the
-        # latest import session; batter-catch metrics start with a neutral baseline.
-        rank_deltas = self._rank_deltas(computed)
+            computed = self._generic_ranking(self.rows_by_user)
+        computed.sort(key=lambda item: (_sort_key(key, item[1]), item[0]))
+        deltas = {} if is_fielding or is_team else self._rank_deltas(computed)
         total = len(computed)
         pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
         self.page = max(0, min(self.page, pages - 1))
-        first = self.page * PAGE_SIZE              # index of the first player on this page (shown in the gold box)
-        current = computed[first + 1:first + PAGE_SIZE]
-        is_team = self.category == "Team Fielding"
-        key = self.metric_key
+        first = self.page * PAGE_SIZE
+        current = computed[first:first + PAGE_SIZE]
+        rosters = _team_rosters(guild.id)
+        team_by_player = {uid: team_id for team_id, team in rosters.items() for uid in team["members"]}
+        teams = {uid if is_team else team_by_player.get(uid) for uid, _ in current}
+        logos = await self.cog.team_logos(self.ctx, {tid: rosters[tid]["name"] for tid in teams if tid in rosters})
+        field_form = (self.cog.catch_form(guild.id, self.competition, [uid for uid, _ in current])
+                      if is_fielding else {})
 
-        async def entry(rank: int, uid: int, value: Any) -> dict:
+        async def entry(rank, uid, value):
+            tid = uid if is_team else team_by_player.get(uid)
+            team = rosters.get(tid, {})
+            common = {"rank": rank, "value": _display_plain(key, value), "logo": logos.get(tid),
+                      "delta": deltas.get(uid)}
             if is_team:
-                return {"rank": rank, "name": self.team_names.get(uid, f"Team {uid}"),
-                        "value": _display_plain(key, value), "avatar": None,
-                        "delta": rank_deltas.get(uid)}
-            member = guild.get_member(uid) if guild else None
-            name = member.name if member else f"Unknown player ({str(uid)[-4:]})"
-            return {"rank": rank, "name": name, "value": _display_plain(key, value),
-                    "avatar": await self.cog.avatar_bytes(member), "delta": rank_deltas.get(uid)}
+                rec = team_stats[uid]
+                details = _fielding_support(key, rec["caught"], rec["dropped"])
+                return dict(common, name=rec["name"], is_team=True, support=details)
+            member = guild.get_member(uid)
+            name = member.name if member else f"Player {str(uid)[-4:]}"
+            rows = self.rows_by_user.get(uid, [])
+            if is_fielding:
+                details = _fielding_support(key, *self.fielding_by_user[uid])
+                recent = _recent_values(field_form.get(uid, []), "CATCHES") if key == "fld_caught" else None
+            else:
+                details, recent = _player_support(self.category, key, rows)
+            return dict(common, name=name, team=team.get("name"), avatar=await self.cog.avatar_bytes(member),
+                        support=details, recent=recent)
 
-        author = self.ctx.author
-        top, *rows, you_avatar = await asyncio.gather(
-            entry(first + 1, *computed[first]) if computed else asyncio.sleep(0),
-            *[entry(first + i + 2, uid, value) for i, (uid, value) in enumerate(current)],
-            self.cog.avatar_bytes(author),
-        )
-        rows = list(rows)
-
-        # The bottom YOU row: the person who ran +lb, wherever they rank in this statistic.
-        you_uid = author.id
-        if is_team:
-            you_uid = next((tid for tid, info in _team_rosters(guild.id).items()
-                            if author.id in info["members"]), None)
-        you = {"rank": "-", "name": author.name, "value": "-",
-               "avatar": you_avatar, "delta": None}
-        for index, (uid, value) in enumerate(computed, start=1):
-            if uid == you_uid:
-                you.update(rank=index, value=_display_plain(key, value),
-                           delta=rank_deltas.get(uid))
-                if is_team:
-                    you["name"] = self.team_names.get(uid, you["name"])
-                break
-
-        # Recent form: last five imported match performances, weighted toward wickets.
-        watch_uid = None
-        watch_score = None
-        for uid, player_rows in self.rows_by_user.items():
-            recent = player_rows[-5:]
-            if not recent:
-                continue
-            score = sum(int(r["runs"]) + 20 * int(r["wickets"]) for r in recent)
-            runs = sum(int(r["runs"]) for r in recent)
-            wickets = sum(int(r["wickets"]) for r in recent)
-            candidate = (score, runs, wickets, -int(uid))
-            if score > 0 and (watch_score is None or candidate > watch_score):
-                watch_score, watch_uid = candidate, uid
-        watch_member = guild.get_member(watch_uid) if guild and watch_uid is not None else None
-        watch_name = watch_member.name if watch_member else (
-            f"Player {str(watch_uid)[-4:]}" if watch_uid is not None else "—"
-        )
-        guild_icon = await self.cog.guild_icon_bytes(guild)
-        page_text = f"PAGE {self.page + 1}/{pages}"
+        entries = await asyncio.gather(*(entry(i, *item) for i, item in enumerate(current, first + 1)))
+        author_id = self.ctx.author.id
+        user_id = team_by_player.get(author_id) if is_team else author_id
+        you = None
+        if self.personal:
+            you = next(({"rank": i, "value": _display_plain(key, value)}
+                        for i, (uid, value) in enumerate(computed, start=1) if uid == user_id), {})
         from .h2h import render_png
         from .brand import display_brand
-        png = await render_png(render_card, f"{competition_title(self)} • {self.category}", self.metric_label,
-                               top, rows, you, page_text, guild_icon, watch_name, self.modern_background, display_brand(guild))
+        png = await render_png(render_card, competition_title(self), self.category, self.metric_label,
+                               entries, self.page + 1, pages, total, server_name=display_brand(guild), you=you)
+        if (comp_settings.get(self.cog.bot.db, guild.id, self.competition) != settings
+                or self.competition not in comps.catalog(self.cog.bot.db, guild.id)):
+            return None, None
         for child in self.children:
             if isinstance(child, PageButton):
                 child.disabled = (self.page == 0) if child.kind in ("first", "prev") else (self.page >= pages - 1)
-        return None, discord.File(io.BytesIO(png), filename="leaderboard.jpg")
+        return None, discord.File(io.BytesIO(png), filename="leaderboard.png")
 
     async def refresh(self, interaction: discord.Interaction):
-        if self.competition not in comps.catalog(self.cog.bot.db,self.ctx.guild.id):
-            return await interaction.followup.send("Competition archived. Open a new leaderboard.",ephemeral=True)
+        if self.competition not in comps.catalog(self.cog.bot.db, self.ctx.guild.id):
+            return await interaction.followup.send("Competition archived. Open a new leaderboard.", ephemeral=True)
+        self.sync_settings()
         self._rebuild_items()
         embed, card = await self.make_payload()
-        await interaction.message.edit(embed=embed, attachments=[card] if card else [], view=self)
+        content = None
+        if card is None:
+            self.sync_settings()
+            self._rebuild_items()
+            content = self.setup_message(interaction.user) if not self.settings.configured else "Competition settings changed. Refresh the leaderboard."
+        await interaction.message.edit(content=content, embed=embed, attachments=[card] if card else [], view=self)
 
 
 class LeaderboardCog(commands.Cog):
@@ -862,6 +861,39 @@ class LeaderboardCog(commands.Cog):
     async def avatar_bytes(self, member) -> bytes | None:
         """Small PNG of a member's avatar, cached so flipping pages stays fast."""
         return await self._asset_bytes(member.display_avatar if member is not None else None)
+
+    async def team_logos(self, ctx, names):
+        teams = getattr(self.bot, "get_cog", lambda _: None)("TeamRegistration")
+        if not teams or not names:
+            return {}
+
+        async def load(tid, name):
+            team, error = teams._resolve_team(ctx.guild.id, name)
+            if team is None or error:
+                return tid, None
+            try:
+                return tid, await asyncio.wait_for(teams._team_logo_bytes(ctx, team), timeout=4)
+            except (OSError, sqlite3.Error, asyncio.TimeoutError, discord.HTTPException):
+                return tid, None
+
+        return dict(await asyncio.gather(*(load(tid, name) for tid, name in names.items())))
+
+    def catch_form(self, guild_id, competition, users):
+        if not users:
+            return {}
+        placeholders = ",".join("?" for _ in users)
+        result = defaultdict(list)
+        try:
+            records = self.bot.db.execute(f"""SELECT f.user_id, f.catches_taken FROM player_match_fielding f
+                JOIN stats_imports i ON i.source_message_id=f.source_message_id
+                WHERE i.guild_id=? AND i.competition=? AND f.user_id IN ({placeholders})
+                ORDER BY i.imported_at DESC, i.source_message_id DESC""", (guild_id, competition, *users))
+            for uid, taken in records:
+                if taken is not None and len(result[uid]) < 5:
+                    result[uid].append(taken)
+        except sqlite3.Error:
+            return {}
+        return {uid: values[::-1] for uid, values in result.items()}
 
     async def guild_icon_bytes(self, guild) -> bytes | None:
         """Fetch the server icon for the card's top-left corner."""
@@ -932,20 +964,18 @@ class LeaderboardCog(commands.Cog):
             # Batter-catch stats keep saved ranks: seed them with the current
             # positions and zero movement for both competitions independently.
             seeded = 0
-            reset_scopes = [(key,LAST_GATE_METRICS if key==comps.GATE else METRICS) for key in comps.catalog(db,guild_id)]
+            reset_scopes = [(key, competition_metrics(key, settings.fielding_enabled))
+                            for key in comps.catalog(db, guild_id)
+                            if (settings := comp_settings.get(db, guild_id, key)).configured]
             for competition_name, metric_groups in reset_scopes:
                 competition_label = rank_scope(competition_name)
                 self.rows_by_user = self._rows(guild_id, competition_name)
                 self.fielding_by_user = self._fielding_rows(guild_id, competition_name)
                 self.batter_impact_by_user = self._batter_impact_rows(guild_id, competition_name)
-                reset_view = LeaderboardView(self,ctx)
-                reset_view.competition = competition_name
-                reset_view.rows_by_user = self.rows_by_user
+                reset_view = LeaderboardView(self, ctx, competition=competition_name)
                 day_token = reset_view._checkpoints(db, guild_id)[0]
                 competition_rows = self.batter_impact_by_user
                 for category, metrics in metric_groups.items():
-                    if category in EMBED_CATEGORIES:
-                        continue
                     for metric_key, _label in metrics:
                         seeded += 1
                         if metric_key not in BATTER_IMPACT_KEYS:
@@ -995,6 +1025,10 @@ class LeaderboardCog(commands.Cog):
 
     def competition_ranks(self, guild_id, competition, metrics, *, fielding_enabled=True):
         """Position by metric and user ID, using the leaderboard's eligibility and tie order."""
+        settings = comp_settings.get(self.bot.db, guild_id, competition)
+        if not settings.configured:
+            return {key: {} for key in metrics}
+        fielding_enabled = fielding_enabled and settings.fielding_enabled
         last_gate = competition == "THE LAST GATE"
         rows_by_user = self._rows(guild_id, competition)
         fielding = self._fielding_rows(guild_id, competition) if fielding_enabled else {}
@@ -1043,38 +1077,33 @@ class LeaderboardCog(commands.Cog):
         self.latest_match_id = latest_match
         return result
 
-    @commands.command(name="lb", aliases=["leaderboard", "leaderboards"])
-    @commands.guild_only()
-    async def leaderboard(self, ctx: commands.Context):
+    async def _send_leaderboard(self, ctx):
         try:
-            self.rows_by_user = self._rows(ctx.guild.id, "MAIN TOURNAMENT")
-            self.fielding_by_user = self._fielding_rows(ctx.guild.id, "MAIN TOURNAMENT")
-            self.batter_impact_by_user = self._batter_impact_rows(ctx.guild.id, "MAIN TOURNAMENT")
             view = LeaderboardView(self, ctx)
             async with ctx.typing():
                 embed, card = await view.make_payload()
-            message = await ctx.send(embed=embed, file=card, view=view)
+            if card is None:
+                view.sync_settings()
+                view._rebuild_items()
+                content = view.setup_message(ctx.author) if not view.settings.configured else "Competition settings changed. Open +lb again."
+                message = await ctx.send(content, view=view)
+            else:
+                message = await ctx.send(embed=embed, file=card, view=view)
             view.message = message
         except Exception as exc:
             print(f"[lb] Failed to generate leaderboard: {type(exc).__name__}: {exc}")
             await ctx.send("I couldn't generate the leaderboard. Check the bot console for the error.")
 
+    @commands.command(name="lb", aliases=["leaderboard", "leaderboards"])
+    @commands.guild_only()
+    async def leaderboard(self, ctx: commands.Context):
+        await self._send_leaderboard(ctx)
+
     @commands.command(name="testlb")
     @commands.guild_only()
     async def test_leaderboard(self, ctx: commands.Context):
-        """Preview the experimental glass background without changing +lb."""
-        try:
-            self.rows_by_user = self._rows(ctx.guild.id, "MAIN TOURNAMENT")
-            self.fielding_by_user = self._fielding_rows(ctx.guild.id, "MAIN TOURNAMENT")
-            self.batter_impact_by_user = self._batter_impact_rows(ctx.guild.id, "MAIN TOURNAMENT")
-            view = LeaderboardView(self, ctx, modern_background=True)
-            async with ctx.typing():
-                embed, card = await view.make_payload()
-            message = await ctx.send(embed=embed, file=card, view=view)
-            view.message = message
-        except Exception as exc:
-            print(f"[testlb] Failed to generate leaderboard preview: {type(exc).__name__}: {exc}")
-            await ctx.send("I couldn't generate the test leaderboard. Check the bot console for the error.")
+        """Render a test leaderboard with the same competition controls as +lb."""
+        await self._send_leaderboard(ctx)
 
 
 async def setup(bot: commands.Bot):

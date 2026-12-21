@@ -322,7 +322,7 @@ class TournamentAdmin(commands.Cog):
             embed.add_field(name="Automation modes",value="\n".join(mode_lines),inline=False)
             settings_lines=self.settings_lines(active,gid)
             if settings_lines:
-                embed.add_field(name="Competition settings · change with +setranking",
+                embed.add_field(name="Competition settings · change with +compsettings",
                                 value="\n".join(settings_lines)[:1024],inline=False)
             if active:
                 pending=self.flow.rows(gid,active[0],("approval","error"))
@@ -340,6 +340,9 @@ class TournamentAdmin(commands.Cog):
             if key is None:
                 continue
             st=comp_settings.get(db,gid,key)
+            if not st.configured:
+                lines.append(f"**{discord.utils.escape_markdown(name)}** — setup required in +compsettings")
+                continue
             lines.append(f"**{discord.utils.escape_markdown(name)}** — {ranking.METHODS[st.ranking][0]} · "
                          f"Fielding {'on' if st.fielding_enabled else 'off'} · {st.format_label()} · "
                          f"W{st.win_points}/L{st.loss_points}")
@@ -431,6 +434,12 @@ class TournamentAdmin(commands.Cog):
                 top = await s.integer("How many teams qualify **per group**?",1,count//groups)
                 spec.update(groups=groups,legs=legs,top=top)
                 same=next((x["ranking"] for x in specs if x["competition"].casefold()==competition.casefold() and "ranking" in x),None)
+                db = getattr(self.bot, "db", None)
+                key = self.stats_key_for(gid, competition) if db is not None else None
+                if key:
+                    saved = comp_settings.get(db, gid, key)
+                    if saved.configured:
+                        same = saved.ranking
                 if same is None:
                     def pick_ranking(raw):
                         choice={"1":ranking.TIEBREAK,"2":ranking.RPWR,"3":ranking.NRR}.get(raw.strip())
@@ -492,7 +501,7 @@ class TournamentAdmin(commands.Cog):
             raise planner.PlanError("Approved teams changed during setup. Start Setup again with the current registered teams.")
         await s.check_staff()
         self.store.create(gid,preview,expected=expected)
-        # Bind the same statistics competition used by +as, +lb and +setranking
+        # Bind the same statistics competition used by +as, +lb and +compsettings
         # by its stable catalog key. Create new named competitions only after
         # explicit tournament confirmation; never rename or erase old records.
         db=getattr(self.bot,"db",None)
@@ -512,9 +521,12 @@ class TournamentAdmin(commands.Cog):
                     self.flow.put(gid,"competition:"+name.casefold(),key)
                     linked[name]=key
                     method=next((planner.stage_method(st) for st in preview["stages"] if st["competition"].casefold()==name.casefold() and st["kind"]=="league"),None)
-                    if method:
-                        ranking.set_method(db,gid,key,method,s.user_id if hasattr(s,"user_id") else None)
                     saved=comp_settings.get(db,gid,key)
+                    if saved.configured:
+                        self.apply_ranking(gid, key, saved.ranking)
+                    elif method:
+                        # A wizard ranking choice can seed the editor; it cannot confirm catches setup.
+                        comp_settings.update(db, gid, key, getattr(s, "user_id", None), ranking=method)
                     if (saved.win_points,saved.loss_points)!=(comp_settings.DEFAULT_WIN,comp_settings.DEFAULT_LOSS):
                         # This competition already has its own points scheme: new stages use it.
                         self.apply_points(gid,key,saved.win_points,saved.loss_points)
@@ -522,6 +534,8 @@ class TournamentAdmin(commands.Cog):
                     await s.send(f"Competition **{name}** needs review in +auto → Channels before importing statistics: "+str(exc))
             if linked:
                 await s.send("**Linked statistics competitions:** "+", ".join(f"{n} → {comps.label(db,gid,k)}" for n,k in linked.items()))
+                if any(not comp_settings.get(db, gid, key).configured for key in linked.values()):
+                    await s.send("Run +compsettings to confirm ranking and catches for each new competition before importing statistics.")
         self.wake.set()
         await s.send("Tournament created! Open `+auto` or use the existing tournament commands.")
 
@@ -548,11 +562,11 @@ class TournamentAdmin(commands.Cog):
             active=self.store.current(guild_id)
             if not active:
                 if season is not None:
-                    raise planner.PlanError("The tournament changed. Run +setranking again.")
+                    raise planner.PlanError("The tournament changed. Run +compsettings again.")
                 return []
             sid,revision,plan=active
             if season is not None and sid != season:
-                raise planner.PlanError("The tournament changed. Run +setranking again.")
+                raise planner.PlanError("The tournament changed. Run +compsettings again.")
             changed=[]
             for name in dict.fromkeys(st["competition"] for st in plan["stages"]):
                 matches = (name.casefold() == competition.casefold() if competition is not None
@@ -579,11 +593,11 @@ class TournamentAdmin(commands.Cog):
             active=self.store.current(guild_id)
             if not active:
                 if season is not None:
-                    raise planner.PlanError("The tournament changed. Run +setranking again.")
+                    raise planner.PlanError("The tournament changed. Run +compsettings again.")
                 return []
             sid,revision,plan=active
             if season is not None and sid != season:
-                raise planner.PlanError("The tournament changed. Run +setranking again.")
+                raise planner.PlanError("The tournament changed. Run +compsettings again.")
             changed=[]
             for name in dict.fromkeys(st["competition"] for st in plan["stages"]):
                 matches = (name.casefold() == competition.casefold() if competition is not None
@@ -697,7 +711,14 @@ class TournamentAdmin(commands.Cog):
             if self.stats_key_for(s.guild.id,other)==keys[target-1]:
                 raise planner.PlanError(f"{other} already uses that stats competition. Choose a distinct one.")
         self.flow.put(s.guild.id,"competition:"+name,keys[target-1])
-        await s.send("Stats competition mapping saved.")
+        key = keys[target - 1]
+        settings = comp_settings.get(self.bot.db, s.guild.id, key)
+        if settings.configured:
+            self.apply_ranking(s.guild.id, key, settings.ranking)
+            self.apply_points(s.guild.id, key, settings.win_points, settings.loss_points)
+            await s.send("Stats competition mapping saved. Its settings now apply to unfinished stages.")
+        else:
+            await s.send("Stats competition mapping saved. Run +compsettings before importing statistics.")
 
     async def show(self,interaction,kind):
         try:

@@ -10,7 +10,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
 from PIL import Image
-from cogs import competitions as comps, ranking, setranking, tournament_admin as admin
+from cogs import competitions as comps, comp_settings, ranking, setranking, tournament_admin as admin
 from cogs import tournament_planner as planner, tournament_flow as flow, tournament_publish as publish
 from cogs import points_table_designs as designs
 from tests.test_ranking_rpwr import league_plan, play_all
@@ -30,21 +30,26 @@ class RankingCommandTests(unittest.IsolatedAsyncioTestCase):
         self.mod = importlib.import_module("cogs.points table")
         self.points = self.mod.PointsTable.__new__(self.mod.PointsTable)
         self.points.bot = self.bot
+        self.points._sync_points_images = AsyncMock()
         self.cogs.update(TournamentAdmin=self.admin, PointsTable=self.points)
-        self.ctx = NS(guild=NS(id=1, name="Test"), author=NS(id=7), channel=NS(id=2),
+        self.ctx = NS(guild=NS(id=1, name="Test"), author=NS(id=7,guild_permissions=NS(manage_guild=True)), channel=NS(id=2),
                       reply=AsyncMock(), send=AsyncMock())
         self.cmd = setranking.SetRanking(self.bot)
 
     async def open_view(self):
-        with patch.object(setranking, "staff", new=AsyncMock(return_value=True)):
-            await self.cmd.set_ranking.callback(self.cmd, self.ctx)
+        await self.cmd.set_ranking.callback(self.cmd, self.ctx)
         return self.ctx.reply.call_args.kwargs["view"]
 
     async def choose(self, view, method):
-        inter = NS(user=self.ctx.author, response=NS(edit_message=AsyncMock()))
+        inter = NS(guild=self.ctx.guild, user=self.ctx.author,
+                   response=NS(edit_message=AsyncMock(), send_message=AsyncMock()))
         await view.choose_method(inter, method)
-        self.assertIn("✅", view.notice)
-        self.assertEqual(view.current(), method)
+        if not view.unlinked and not view.settings().configured:
+            await view.choose_fielding(inter, True)
+        await view.save.callback(inter)
+        self.assertIn("Settings saved", view.notice)
+        if not view.unlinked:
+            self.assertEqual(comp_settings.require(self.db, 1, view.selected).ranking, method)
 
     async def points_header(self):
         self.ctx.send.reset_mock()

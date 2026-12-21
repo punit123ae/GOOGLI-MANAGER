@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from cogs import tournament_bridge as bridge, tournament_flow as flow, tournament_planner as p
+from cogs import comp_settings, tournament_bridge as bridge, tournament_flow as flow, tournament_planner as p
 
 HAS_DISCORD = importlib.util.find_spec("discord") is not None
 if HAS_DISCORD:
@@ -31,7 +31,10 @@ class BridgeTests(unittest.TestCase):
         self.store=p.TournamentStore(path)
         self.flow=flow.FlowStore(path)
         self.cog=SimpleNamespace(store=self.store,flow=self.flow)
-        self.bot=SimpleNamespace(get_cog=lambda _:self.cog)
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        self.bot=SimpleNamespace(db=db,get_cog=lambda _:self.cog)
+        self.cog.bot=self.bot
         self.store.create(1,make())
         self.sid,self.rev,self.plan=self.store.current(1)
 
@@ -79,6 +82,10 @@ class BridgeTests(unittest.TestCase):
         source=SimpleNamespace(id=123,channel=SimpleNamespace(id=99))
         target=(self.cog,self.sid,fixture,"MAIN",{})
         guild=SimpleNamespace(id=1)
+        with self.assertRaisesRegex(p.PlanError,"Run \\+compsettings first"):
+            bridge.reserve_manual_stats(guild,source,target)
+        self.assertIsNone(self.flow.raw_binding(1,self.sid,fid))
+        comp_settings.confirm(self.bot.db,1,"MAIN",5,ranking="tiebreak",fielding_enabled=False)
         bridge.reserve_manual_stats(guild,source,target)
         bridge.reserve_manual_stats(guild,source,target)
         self.assertEqual(self.flow.raw_binding(1,self.sid,fid),(123,99))
@@ -179,6 +186,7 @@ class CommandBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog.publisher.stats_competition(self.ctx.guild,self.plan["stages"][0]),comps.MAIN)
 
     async def test_manual_stats_link_released_fixture_once(self):
+        from cogs import comp_settings
         fixture=self.plan["stages"][0]["fixtures"][0]
         self.cog.flow.release(1,self.sid,[(fixture["id"],99)])
         rosters={i:{"name":name,"members":[100+i]} for i,name in enumerate(self.plan["teams"])}
@@ -192,6 +200,9 @@ class CommandBridgeTests(unittest.IsolatedAsyncioTestCase):
             target=await bridge.stats_target(self.bot,self.ctx.guild,source,rows)
             self.assertEqual(target[2]["id"],fixture["id"])
             self.assertEqual(target[3],comps.MAIN)
+            with self.assertRaisesRegex(p.PlanError, "Run \\+compsettings first"):
+                bridge.reserve_manual_stats(self.ctx.guild, source, target)
+            comp_settings.confirm(self.db, 1, comps.MAIN, ranking="tiebreak", fielding_enabled=True)
             bridge.reserve_manual_stats(self.ctx.guild,source,target)
             self.assertIn("Recorded",await bridge.link_manual_stats(self.ctx.guild,source,rows,target))
             rev=self.store.current(1)[1]

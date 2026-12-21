@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from cogs import tournament_planner as p, tournament_flow as flow
+from cogs import tournament_planner as p, tournament_flow as flow, comp_settings
 from PIL import Image
 
 HAS_DISCORD=importlib.util.find_spec("discord") is not None
@@ -158,6 +158,11 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
              patch.object(stats,"parse_raw_stats",return_value=[row_a,row_b]), \
              patch.object(lb,"_team_rosters",return_value=roster), \
              patch.object(self.pub,"upsert",AsyncMock()) as send:
+            with self.assertRaisesRegex(p.PlanError, "Run \\+compsettings first"):
+                await self.pub.import_stats(self.guild,self.sid,self.plan["stages"][0],fixture,payload)
+            self.channel.fetch_message.assert_not_awaited()
+            cog.store_import.assert_not_called()
+            comp_settings.confirm(self.db, 1, "MAIN TOURNAMENT", ranking="nrr", fielding_enabled=True)
             await self.pub.import_stats(self.guild,self.sid,self.plan["stages"][0],fixture,payload)
             await self.pub.import_stats(self.guild,self.sid,self.plan["stages"][0],fixture,payload)
             self.assertIn("30 runs",send.call_args.kwargs["embed"].description)
@@ -166,6 +171,7 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_leaderboard_uses_original_view_and_three_metrics(self):
         from cogs import lb
+        comp_settings.confirm(self.db, 1, "MAIN TOURNAMENT", ranking="nrr", fielding_enabled=True)
         self.admin.flow.put(1,"channel:leaderboards",55)
         cog=SimpleNamespace(bot=self.bot,_rows=lambda *args:{},
                             _fielding_rows=lambda *args:{},_batter_impact_rows=lambda *args:{},
@@ -186,6 +192,7 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_runs_aggregate_ranking_not_best_innings(self):
         from cogs import lb
+        comp_settings.confirm(self.db, 1, "MAIN TOURNAMENT", ranking="nrr", fielding_enabled=False)
         self.admin.flow.put(1,"channel:leaderboards",55)
         row={"match":1,"imported_at":1.0,"runs":60,"balls_faced":24,
              "runs_conceded":20,"balls_bowled":12,"wickets":2,"not_out":False}
@@ -260,19 +267,20 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_leaderboard_images(self):
         from cogs import lb
+        comp_settings.confirm(self.db, 1, "MAIN TOURNAMENT", ranking="nrr", fielding_enabled=False)
         self.admin.flow.put(1,"channel:leaderboards",55)
         row={"match":1,"imported_at":1.0,"runs":48,"balls_faced":24,
              "runs_conceded":20,"balls_bowled":12,"wickets":2,"not_out":False}
         cog=SimpleNamespace(bot=self.bot,_rows=lambda *args:{1:[row]},
                             _fielding_rows=lambda *args:{},_batter_impact_rows=lambda *args:{},
-                            avatar_bytes=AsyncMock(return_value=None),guild_icon_bytes=AsyncMock(return_value=None))
+                            avatar_bytes=AsyncMock(return_value=None),team_logos=AsyncMock(return_value={}))
         self.cogs["LeaderboardCog"]=cog
         with patch("cogs.brand.display_brand",return_value="Kashmir Titans"),patch.object(self.pub,"upsert",AsyncMock()) as send:
             for metric in ("highest","wickets","fantasy"):
                 await self.pub.leaderboard(self.guild,self.sid,metric,"MAIN TOURNAMENT")
                 card=send.call_args.args[5]
                 im=Image.open(card.fp)
-                self.assertEqual(im.format,"JPEG")
+                self.assertEqual(im.format,"PNG")
                 self.assertGreater(im.width,600)
                 im.verify()
 

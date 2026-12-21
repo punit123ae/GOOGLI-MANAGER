@@ -191,7 +191,7 @@ class ScopingTest(unittest.TestCase):
 
 
     def test_overview_leaders_rank_against_the_competition_and_respect_catches_setting(self):
-        from cogs.comp_settings import CompetitionSettings
+        from cogs import comp_settings
         from cogs.lb import LeaderboardCog
 
         db = self.cog.db
@@ -209,7 +209,7 @@ class ScopingTest(unittest.TestCase):
         self.cog._max_players = lambda _: 20
 
         for fielding in (False, True):
-            settings = CompetitionSettings(1, "Season 4", fielding_enabled=fielding)
+            settings = comp_settings.confirm(db, 1, "Season 4", ranking="nrr", fielding_enabled=fielding)
             standing = {"competition": "Season 4", "settings": settings}
             cogs = {"LeaderboardCog": lb, "PointsTable": SimpleNamespace(team_standing=lambda *_: standing)}
             self.cog.bot.get_cog = cogs.get

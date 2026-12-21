@@ -306,11 +306,16 @@ def get_method(db, guild_id, competition):
 
 
 def set_method(db, guild_id, competition, method, user_id=None):
+    with db:
+        write_method(db, guild_id, competition, method, user_id)
+
+
+def write_method(db, guild_id, competition, method, user_id=None):
+    """Write within the caller's transaction."""
     import time
     require_selectable(method)
     ensure(db)
-    with db:
-        db.execute("""INSERT INTO ranking_settings(guild_id,competition,method,updated_by,updated_at)
-            VALUES(?,?,?,?,?) ON CONFLICT(guild_id,competition) DO UPDATE SET
-            method=excluded.method,updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
-                   (int(guild_id), competition, method, user_id, time.time()))
+    db.execute("""INSERT INTO ranking_settings(guild_id,competition,method,updated_by,updated_at)
+        VALUES(?,?,?,?,?) ON CONFLICT(guild_id,competition) DO UPDATE SET
+        method=excluded.method,updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
+               (int(guild_id), competition, method, user_id, time.time()))

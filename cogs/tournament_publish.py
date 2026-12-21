@@ -21,6 +21,7 @@ import discord
 from . import tournament_flow as flow, tournament_planner as planner
 from .brand import display_brand
 from . import competitions as comps
+from . import comp_settings
 from . import tournament_winner as winner
 from . import ranking
 from . import points_table_designs as designs
@@ -507,6 +508,11 @@ class Publisher:
         cog=self.bot.get_cog("Stats")
         if cog is None:
             raise planner.PlanError("Stats module unavailable.")
+        key=self.stats_competition(guild,stage)
+        try:
+            comp_settings.require(self.bot.db, guild.id, key)
+        except comp_settings.NotConfigured as exc:
+            raise planner.PlanError(str(exc)) from exc
         _,stadiums=await asyncio.to_thread(team_locations,guild.id)
         channel=guild.get_channel(payload["channel"])
         if not isinstance(channel,discord.TextChannel) or stadiums.get(norm(f["a"]))!=channel.id:
@@ -519,7 +525,6 @@ class Publisher:
         current=self.cog.store.current(guild.id)
         if not current or current[0]!=season or not flow.identify_fixture(current[2],[(f["id"],channel.id)],channel.id,[row[0] for row in rows],rosters):
             raise planner.PlanError("Raw stats no longer match the two teams' approved rosters.")
-        key=self.stats_competition(guild,stage)
         report=self.channel(guild,"stats")
         prior=cog.db.execute("SELECT guild_id,competition,imported_by FROM stats_imports WHERE source_message_id=?",(message.id,)).fetchone()
         if prior and (prior[0]!=guild.id or prior[1]!=key):
@@ -581,23 +586,22 @@ class Publisher:
         return "Could not record (tournament kept changing); import again to retry"
 
     async def leaderboard(self,guild,season,metric,competition):
-        from .lb import LeaderboardView, METRICS, LAST_GATE_METRICS
+        from .lb import LeaderboardView
         cog=self.bot.get_cog("LeaderboardCog")
         if cog is None:
             raise planner.PlanError("Leaderboard module unavailable.")
         if competition not in comps.catalog(self.bot.db,guild.id):
             raise planner.PlanError("Stats competition is archived.")
-        view=LeaderboardView(cog,SimpleNamespace(guild=guild,author=SimpleNamespace(id=0,name="Use +lb for your rank",display_avatar=None)),modern_background=True)
         try:
-            view.competition=competition
-            view.metrics=LAST_GATE_METRICS if competition==comps.GATE else METRICS
+            comp_settings.require(self.bot.db, guild.id, competition)
+        except comp_settings.NotConfigured as exc:
+            raise planner.PlanError(str(exc)) from exc
+        ctx = SimpleNamespace(guild=guild, author=SimpleNamespace(id=0, name="Leaderboard", display_avatar=None))
+        view = LeaderboardView(cog, ctx, competition=competition, personal=False)
+        try:
             view.category={"highest":"Batting","wickets":"Bowling","fantasy":"Fantasy Points"}[metric]
             view.metric_key={"highest":"runs","wickets":"wickets","fantasy":"fantasy"}[metric]
             view.metric_label=dict(view.metrics[view.category])[view.metric_key]
-            view.page=0
-            view.rows_by_user=cog._rows(guild.id,competition)
-            view.fielding_by_user=cog._fielding_rows(guild.id,competition)
-            view.batter_impact_by_user=cog._batter_impact_rows(guild.id,competition)
             view._rebuild_items()
             _,card=await view.make_payload()
         finally:

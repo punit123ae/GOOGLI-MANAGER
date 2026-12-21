@@ -1,4 +1,4 @@
-"""+setranking: the per-competition settings panel (per server).
+"""+compsettings: the per-competition settings panel (per server).
 
 One dropdown-based command configures a competition's ranking method, fielding &
 catch tracking, match format / scheduled overs and points for match results.
@@ -7,6 +7,10 @@ never changes another competition or another server.
 """
 from __future__ import annotations
 
+from dataclasses import replace
+import sqlite3
+import sys
+
 import discord
 from discord.ext import commands
 
@@ -14,7 +18,6 @@ from . import comp_settings
 from . import competitions as comps
 from . import ranking
 from . import tournament_planner as planner, tournament_bridge as bridge
-from .tournament_admin import staff
 
 
 def points_target(bot, gid):
@@ -40,16 +43,16 @@ def method_options(current):
     options = []
     for key, (label, description, available) in ranking.METHODS.items():
         options.append(discord.SelectOption(
-            label=label + ("" if available else " — Coming Soon"),
+            label=("TBS" if key == ranking.TIEBREAK else label) + ("" if available else " — Coming Soon"),
             description=description[:100], value=key, default=key == current))
     return options
 
 
 def fielding_options(enabled):
     return [
-        discord.SelectOption(label="Fielding & catches: Enabled", value="on", default=enabled,
+        discord.SelectOption(label="Fielding & catches: Enabled", value="on", default=enabled is True,
                              description="Catch statistics and leaderboards are shown"),
-        discord.SelectOption(label="Fielding & catches: Disabled", value="off", default=not enabled,
+        discord.SelectOption(label="Fielding & catches: Disabled", value="off", default=enabled is False,
                              description="Fielding is hidden everywhere for this competition"),
     ]
 
@@ -92,23 +95,26 @@ class FieldingSelect(discord.ui.Select):
         await self.view.choose_fielding(interaction, self.values[0] == "on")
 
 
-class FormatSelect(discord.ui.Select):
-    def __init__(self, settings):
-        super().__init__(placeholder="Match format & scheduled overs", min_values=1, max_values=1,
-                         options=format_options(settings), row=3)
+class OptionalSelect(discord.ui.Select):
+    def __init__(self, settings, unlinked):
+        options = points_options(settings)
+        for option in options:
+            option.value = "points:" + option.value
+            option.default = False
+        if not unlinked:
+            formats = format_options(settings)
+            for option in formats:
+                option.value = "format:" + option.value
+                option.default = False
+            options = formats + options
+        super().__init__(placeholder="Match format or result points", options=options, row=3)
 
     async def callback(self, interaction):
-        value = self.values[0]
-        await self.view.choose_format(interaction, None if value == "none" else int(value))
-
-
-class PointsSelect(discord.ui.Select):
-    def __init__(self, settings):
-        super().__init__(placeholder="Points for match results", min_values=1, max_values=1,
-                         options=points_options(settings), row=4)
-
-    async def callback(self, interaction):
-        await self.view.choose_points(interaction, self.values[0])
+        kind, value = self.values[0].split(":", 1)
+        if kind == "format":
+            await self.view.choose_format(interaction, None if value == "none" else int(value))
+        else:
+            await self.view.choose_points(interaction, value)
 
 
 class RankingView(discord.ui.View):
@@ -117,76 +123,69 @@ class RankingView(discord.ui.View):
         self.cog, self.author_id, self.guild, self.selected = cog, author_id, guild, selected
         self.notice = ""
         self.unlinked = unlinked
-        if not unlinked:
-            self.competition_menu = comps.CompetitionMenu(cog.bot.db, guild.id, selected,
-                                                          placeholder="Competition", row=0)
-            self.competition_menu.callback = self.choose_competition
-            self.add_item(self.competition_menu)
-        self.method_menu = MethodSelect(self.current())
+        self.draft = {}
+        self.competition_menu = comps.CompetitionMenu(cog.bot.db, guild.id, None if unlinked else selected,
+                                                      placeholder="Competition", row=0)
+        self.competition_menu.callback = self.choose_competition
+        self.add_item(self.competition_menu)
+        self.method_menu = MethodSelect(None)
         self.add_item(self.method_menu)
-        self.fielding_menu = self.format_menu = None
-        if not unlinked:     # these settings live with the statistics competition
-            settings = self.settings()
-            self.fielding_menu = FieldingSelect(settings.fielding_enabled)
-            self.format_menu = FormatSelect(settings)
+        self.fielding_menu = FieldingSelect(None)
+        if not unlinked:
             self.add_item(self.fielding_menu)
-            self.add_item(self.format_menu)
-        self.points_menu = PointsSelect(self.settings())
-        self.add_item(self.points_menu)
+        self.optional = OptionalSelect(self.settings(), bool(unlinked))
+        self.add_item(self.optional)
+        self.refresh()
 
     def settings(self):
-        """Settings shown in the panel: of the selected competition (defaults for an unlinked tournament)."""
         if self.unlinked:
-            return comp_settings.CompetitionSettings(self.guild.id, "", ranking=self.current())
+            target = points_target(self.cog.bot, self.guild.id)
+            method = target[4] if target and (target[2], target[3]) == self.unlinked else ranking.TIEBREAK
+            return comp_settings.CompetitionSettings(self.guild.id, "", ranking=method)
         return comp_settings.get(self.cog.bot.db, self.guild.id, self.selected)
 
-    def current(self):
-        target = points_target(self.cog.bot, self.guild.id)
-        if self.unlinked:
-            if target and (target[2], target[3]) == self.unlinked:
-                return target[4]
-            return ranking.TIEBREAK
-        if target and target[1] == self.selected:
-            return target[4]
-        return ranking.get_method(self.cog.bot.db, self.guild.id, self.selected)
+    def ready(self):
+        return (bool(self.draft) and
+                (self.unlinked or self.settings().configured or {"ranking", "fielding_enabled"} <= self.draft.keys()))
 
     def text(self):
-        target = points_target(self.cog.bot, self.guild.id)
+        saved = self.settings()
+        settings = replace(saved, **self.draft)
         name = self.unlinked[1] if self.unlinked else comps.label(self.cog.bot.db, self.guild.id, self.selected)
-        label, description, _ = ranking.METHODS[self.current()]
-        body = (f"**Competition settings** · {discord.utils.escape_markdown(name)}\n"
-                f"Ranking: **{label}** — {description}\n")
-        if not self.unlinked:
-            s = self.settings()
-            body += (f"Fielding & catches: **{'Enabled' if s.fielding_enabled else 'Disabled'}**\n"
-                     f"Match format: **{s.format_label()}**\n")
-        body += (f"Points: **{self.settings().points_label()}**\n"
-                 + ("Change any setting below. " if self.unlinked else "Choose a competition, then change its settings. ")
-                 + "Each competition keeps its own settings.")
+        body = f"**Competition settings** · {discord.utils.escape_markdown(name)}\n"
         if self.unlinked:
-            body += "\nThis older tournament competition is not linked to a statistics competition. The stage's ranking and points still change; link stats in +auto → Channels."
-        if target:
-            body += f"\nCurrent +points stage: **{discord.utils.escape_markdown(target[0])}**."
-            if not self.unlinked and target[1] != self.selected:
-                body += "\nThis is a different competition. Its settings will not change the current +points stage."
+            body += "\n".join(settings.summary_lines()[::3])
+            body += "\nLink this older tournament in +auto → Channels to configure its statistics."
+        else:
+            lines = settings.summary_lines()
+            if not saved.configured:
+                if "ranking" not in self.draft:
+                    lines[0] = "Ranking: Choose TBS, NRR, or RPWR"
+                if "fielding_enabled" not in self.draft:
+                    lines[1] = "Fielding & catches: Choose ON or OFF"
+            body += "\n".join(lines)
+            if not saved.configured:
+                body += "\nChoose both required settings, then select **Save settings**."
+        if self.draft:
+            body += "\nUnsaved changes."
         return body + (f"\n\n{self.notice}" if self.notice else "")
 
     async def interaction_check(self, interaction):
         if interaction.user.id != self.author_id:
-            await interaction.response.send_message("Run `+setranking` yourself to change this.", ephemeral=True)
+            await interaction.response.send_message("Run `+compsettings` yourself to change this.", ephemeral=True)
             return False
-        if not await staff(self.cog.bot, interaction.user, interaction.guild, interaction.channel_id):
+        if not comp_settings.can_configure(self.cog.bot, interaction.guild, interaction.user):
             await interaction.response.send_message("You need Manage Server permission.", ephemeral=True)
             return False
         return True
 
     def refresh(self):
-        self.method_menu.options = method_options(self.current())
-        settings = self.settings()
-        if self.fielding_menu is not None:
-            self.fielding_menu.options = fielding_options(settings.fielding_enabled)
-            self.format_menu.options = format_options(settings)
-        self.points_menu.options = points_options(settings)
+        saved = self.settings()
+        settings = replace(saved, **self.draft)
+        self.method_menu.options = method_options(settings.ranking if self.unlinked or saved.configured or "ranking" in self.draft else None)
+        self.fielding_menu.options = fielding_options(
+            settings.fielding_enabled if saved.configured or "fielding_enabled" in self.draft else None)
+        self.save.disabled = not self.ready()
 
     async def _finish(self, interaction):
         self.refresh()
@@ -195,92 +194,89 @@ class RankingView(discord.ui.View):
     async def choose_competition(self, interaction):
         if await self.competition_menu.navigate(interaction):
             return
-        self.selected = self.competition_menu.values[0]
-        self.competition_menu.selected = self.selected
-        self.competition_menu.options = comps.options(self.cog.bot.db, self.guild.id, self.selected,
+        selected = self.competition_menu.values[0]
+        if selected not in comps.catalog(self.cog.bot.db, self.guild.id):
+            return await interaction.response.send_message("Competition unavailable. Run +compsettings again.", ephemeral=True)
+        if selected != self.selected or self.unlinked:
+            self.notice = "Unsaved changes discarded." if self.draft else ""
+            self.draft.clear()
+        if self.unlinked:
+            self.unlinked = None
+            self.add_item(self.fielding_menu)
+            self.remove_item(self.optional)
+            self.optional = OptionalSelect(self.settings(), False)
+            self.add_item(self.optional)
+        self.selected = self.competition_menu.selected = selected
+        self.competition_menu.options = comps.options(self.cog.bot.db, self.guild.id, selected,
                                                       self.competition_menu.competition_page)
-        self.notice = ""
         await self._finish(interaction)
-
-    def _known_competition(self):
-        if self.selected not in comps.catalog(self.cog.bot.db, self.guild.id):
-            raise planner.PlanError("Competition unavailable; run +setranking again.")
 
     async def choose_method(self, interaction, method):
         try:
             ranking.require_selectable(method)
-            admin = self.cog.bot.get_cog("TournamentAdmin")
-            if self.unlinked:
-                if not admin:
-                    raise planner.PlanError("Tournament unavailable; run +setranking again.")
-                season, competition = self.unlinked
-                changed = admin.apply_ranking(self.guild.id, None, method, competition=competition, season=season)
-            else:
-                self._known_competition()
-                changed = admin.apply_ranking(self.guild.id, self.selected, method) if admin else []
-                ranking.set_method(self.cog.bot.db, self.guild.id, self.selected, method, interaction.user.id)
-            label = ranking.METHODS[method][0]
-            self.notice = f"✅ Ranking set to **{label}**."
-            if changed:
-                self.notice += "\nUpdated tables: " + ", ".join(changed) + ". Finished-stage tables are alternate views; official qualification stays unchanged."
-            elif admin and bridge.active(self.cog.bot, self.guild.id):
-                self.notice += "\nNo tournament tables needed updating for this selection. Check the current +points stage above."
-        except (ranking.RankingError, planner.PlanError) as exc:
-            self.notice = f"❌ {exc}"
+        except ranking.RankingError as exc:
+            self.notice = str(exc)
+        else:
+            self.draft["ranking"] = method
+            self.notice = ""
         await self._finish(interaction)
 
     async def choose_fielding(self, interaction, enabled):
-        try:
-            if self.unlinked:
-                raise planner.PlanError("Link this tournament to a statistics competition first (+auto → Channels).")
-            self._known_competition()
-            comp_settings.update(self.cog.bot.db, self.guild.id, self.selected, interaction.user.id,
-                                 fielding_enabled=bool(enabled))
-            self.notice = (f"✅ Fielding & catches **{'enabled' if enabled else 'disabled'}** for this competition only. "
-                           "Existing catch records are kept; they are simply hidden while disabled."
-                           if not enabled else "✅ Fielding & catches **enabled** for this competition only.")
-        except (comp_settings.SettingsError, planner.PlanError) as exc:
-            self.notice = f"❌ {exc}"
+        self.draft["fielding_enabled"] = enabled
+        self.notice = ""
         await self._finish(interaction)
 
     async def choose_format(self, interaction, overs):
-        try:
-            if self.unlinked:
-                raise planner.PlanError("Link this tournament to a statistics competition first (+auto → Channels).")
-            self._known_competition()
-            s = comp_settings.set_format(self.cog.bot.db, self.guild.id, self.selected, overs, interaction.user.id)
-            self.notice = ("✅ Match format cleared. Recorded scorecards must state their own overs; an all-out innings "
-                           "without scheduled overs makes NRR N/A." if overs is None else
-                           f"✅ Match format set to **{s.format_label()}**. +recordscore uses it as the default; "
-                           "already recorded scorecards keep their own overs.")
-        except (comp_settings.SettingsError, planner.PlanError) as exc:
-            self.notice = f"❌ {exc}"
+        if not self.unlinked:
+            self.draft.update(scheduled_overs=overs, match_format=f"T{overs}" if overs is not None else None)
+        self.notice = ""
         await self._finish(interaction)
 
     async def choose_points(self, interaction, key):
-        try:
-            if key not in comp_settings.POINT_PRESETS:
-                raise comp_settings.SettingsError("Choose one of the listed points schemes.")
+        if key in comp_settings.POINT_PRESETS:
             _, win, loss, tie, nr = comp_settings.POINT_PRESETS[key]
-            admin = self.cog.bot.get_cog("TournamentAdmin")
-            if self.unlinked:
-                if not admin:
-                    raise planner.PlanError("Tournament unavailable; run +setranking again.")
-                season, competition = self.unlinked
-                changed = admin.apply_points(self.guild.id, None, win, loss, competition=competition, season=season)
-            else:
-                self._known_competition()
-                comp_settings.set_points_preset(self.cog.bot.db, self.guild.id, self.selected, key, interaction.user.id)
-                changed = admin.apply_points(self.guild.id, self.selected, win, loss) if admin else []
-                legacy = self.cog.bot.get_cog("PointsTable")
-                if legacy is not None and hasattr(legacy, "_sync_points_images"):
-                    await legacy._sync_points_images(self.guild.id)      # cached +points images use the new points
-            self.notice = f"✅ Points set to **{comp_settings.POINT_PRESETS[key][0]}**."
-            if changed:
-                self.notice += "\nUpdated tournament stages: " + ", ".join(changed) + ". Completed stages keep their official table."
-        except (comp_settings.SettingsError, planner.PlanError) as exc:
-            self.notice = f"❌ {exc}"
+            self.draft.update(win_points=win, loss_points=loss, tie_points=tie, nr_points=nr)
+            self.notice = ""
+        else:
+            self.notice = "Choose one of the listed points schemes."
         await self._finish(interaction)
+
+    @discord.ui.button(label="Save settings", style=discord.ButtonStyle.success, row=4)
+    async def save(self, interaction, _button):
+        bot, gid = self.cog.bot, self.guild.id
+        if not comp_settings.can_configure(bot, interaction.guild, interaction.user):
+            return await interaction.response.send_message("You need Manage Server permission.", ephemeral=True)
+        if not self.ready():
+            return await interaction.response.send_message("Select the required settings before saving.", ephemeral=True)
+        admin = bot.get_cog("TournamentAdmin")
+        try:
+            if not self.unlinked and self.selected not in comps.catalog(bot.db, gid):
+                raise comp_settings.SettingsError("Competition unavailable. Run +compsettings again.")
+            settings = comp_settings.validate(replace(self.settings(), **self.draft))
+            season, name = self.unlinked or (None, None)
+            if self.unlinked and admin is None:
+                raise planner.PlanError("Tournament unavailable. Run +compsettings again.")
+            if admin is not None:
+                if "ranking" in self.draft:
+                    admin.apply_ranking(gid, None if name else self.selected, settings.ranking,
+                                        competition=name, season=season)
+                if "win_points" in self.draft:
+                    admin.apply_points(gid, None if name else self.selected, settings.win_points, settings.loss_points,
+                                       competition=name, season=season)
+            if not self.unlinked:
+                comp_settings.confirm(bot.db, gid, self.selected, interaction.user.id, **self.draft)
+                teaminfo = sys.modules.get(f"{__package__}.teams3")
+                if teaminfo is not None:
+                    teaminfo.invalidate_profile_cache(gid)
+            self.draft.clear()
+            self.notice = "Settings saved. You can change them anytime using +compsettings."
+        except (comp_settings.SettingsError, ranking.RankingError, planner.PlanError, sqlite3.Error) as exc:
+            self.notice = f"Could not save settings. {exc}"
+            return await self._finish(interaction)
+        await self._finish(interaction)
+        legacy = bot.get_cog("PointsTable")
+        if legacy is not None and hasattr(legacy, "_sync_points_images"):
+            await legacy._sync_points_images(gid)
 
     async def on_timeout(self):
         for child in self.children:
@@ -291,11 +287,11 @@ class SetRanking(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.command(name="setranking", aliases=["compsettings", "competitionsettings"])
+    @commands.command(name="compsettings", aliases=["setranking", "competitionsettings"])
     @commands.guild_only()
     async def set_ranking(self, ctx):
         """Change a competition's ranking, fielding, match format and points."""
-        if not await staff(self.bot, ctx.author, ctx.guild, ctx.channel.id):
+        if not comp_settings.can_configure(self.bot, ctx.guild, ctx.author):
             return await ctx.reply("You need Manage Server permission to change competition settings.", mention_author=False)
         target = points_target(self.bot, ctx.guild.id)
         selected = target[1] if target and target[1] else comps.default(self.bot.db, ctx.guild.id)

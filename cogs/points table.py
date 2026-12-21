@@ -783,7 +783,9 @@ class PointsTable(commands.Cog):
             method = self._group_method(guild_id, group_key)
         if method in (ranking.RPWR, ranking.NRR):
             competition = context["competition"]
-            totals = ranking.legacy_team_totals(self.bot.db, guild_id, competition)
+            totals = context.get("ranking_totals")
+            if totals is None:
+                totals = ranking.legacy_team_totals(self.bot.db, guild_id, competition)
             for item in rows:
                 # A tie is a played match with statistics; a no-result match is not counted.
                 played = item["matches_won"] + item["matches_lost"] + item["matches_tied"]

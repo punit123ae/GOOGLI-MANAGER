@@ -461,7 +461,16 @@ class Qualify(commands.Cog):
         mod = sys.modules[type(pts).__module__]
         stage = mod.get_active_stage(guild_id)
         groups = pts._configured_groups(guild_id, stage[0]) if stage else pts._configured_groups(guild_id)
-        return {g["group_key"]: pts._group_context(guild_id, g["group_key"]) for g in groups}
+        contexts = {g["group_key"]: pts._group_context(guild_id, g["group_key"]) for g in groups}
+        totals = {}
+        for context in contexts.values():
+            competition, settings = context["competition"], context["settings"]
+            if settings.ranking in (ranking.NRR, ranking.RPWR):
+                if competition not in totals:
+                    totals[competition] = (ranking.legacy_team_totals(self.bot.db, guild_id, competition)
+                                           if settings.configured else {})
+                context["ranking_totals"] = totals[competition]
+        return contexts
 
     # ---- reading the group (blocking, run in a thread)
     def _group(self, guild_id, team_name, contexts=None):
@@ -491,9 +500,10 @@ class Qualify(commands.Cog):
                                 (guild_id, stage_key)).fetchone()
         finally:
             gconn.close()
-        # Worker thread: never touch bot.db here. Points need no ranking metric, and the competition's
-        # settings were read on the event-loop thread (``contexts``).
-        group_name, rows = pts._group_data(guild_id, group_key, ranking.TIEBREAK, (contexts or {}).get(group_key))
+        # Settings and ranking totals are read on the event-loop thread.
+        context = (contexts or {}).get(group_key)
+        method = context["settings"].ranking if context else ranking.TIEBREAK
+        group_name, rows = pts._group_data(guild_id, group_key, method, context)
         if not rows:
             return None
         names = {norm(r["team_name"]): r["team_name"] for r in rows}
@@ -563,7 +573,7 @@ class Qualify(commands.Cog):
         fixtures = [(a, b, prob(a, b)) for a, b, _ in remaining]
         scheme = next((c["settings"] for c in contexts.values()), None)
         seed = hash((guild.id, team["name"], tuple(sorted(points.items())), tuple(f[:2] for f in fixtures),
-                     spots, scheme.points_key if scheme else "2-0-1-1")) & 0xFFFFFFFF
+                     spots, scheme)) & 0xFFFFFFFF
         key = (guild.id, team["name"], seed)
         analysis = self._cache.get(key)
         if analysis is None:

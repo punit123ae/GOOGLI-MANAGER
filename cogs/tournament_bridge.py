@@ -6,7 +6,7 @@ or mutate unrelated result systems.
 """
 from __future__ import annotations
 
-from . import tournament_planner as planner, tournament_flow as flow, match_scores, ranking
+from . import tournament_planner as planner, tournament_flow as flow, comp_settings, match_scores, ranking
 
 
 def norm(value):
@@ -298,7 +298,9 @@ async def stats_target(bot,guild,source,rows):
 
 def reserve_manual_stats(guild,source,target):
     """Reserve the released fixture before writing the player-stat import."""
-    cog,sid,fixture,_,_=target
+    cog,sid,fixture,key,_=target
+    if not comp_settings.get(cog.bot.db, guild.id, key).configured:
+        raise planner.PlanError(comp_settings.ADMIN_MESSAGE)
     current=cog.store.current(guild.id)
     if not current or current[0]!=sid:
         raise planner.PlanError("Tournament changed; no statistics imported.")
@@ -313,6 +315,8 @@ def reserve_manual_stats(guild,source,target):
 
 async def link_manual_stats(guild,source,rows,target):
     cog,sid,fixture,key,rosters=target
+    if not comp_settings.get(cog.bot.db, guild.id, key).configured:
+        raise planner.PlanError(comp_settings.ADMIN_MESSAGE)
     fresh=cog.store.current(guild.id)
     if not fresh or fresh[0]!=sid:
         return "Tournament changed; imported player statistics were preserved but no active fixture was updated."

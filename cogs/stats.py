@@ -2158,7 +2158,7 @@ class StatsPageButton(discord.ui.Button):
 class StatsView(discord.ui.View):
     def __init__(self, requester_id, member_id, overall_image, overview_embed, deep_embed,
                  cog=None, ctx=None, has_last_gate=False, graph_image=None,
-                 graph_rows=None, graph_member=None, graph_avatar=None, competition=None):
+                 graph_rows=None, graph_member=None, graph_avatar=None, competition=None, settings=None):
         # Keep the interactive menu alive for two minutes after the last interaction.
         super().__init__(timeout=120)
         self.graph_image = graph_image
@@ -2173,6 +2173,7 @@ class StatsView(discord.ui.View):
         self.cog = cog
         self.ctx = ctx
         self.competition = competition
+        self.settings = settings
         self.has_graph = graph_rows is not None or bool(graph_image)
         self.add_item(StatsSelect(has_graph=self.has_graph))
         if cog is not None and ctx is not None:
@@ -2210,6 +2211,13 @@ class StatsView(discord.ui.View):
     async def _show_page(self, interaction, selected):
         if self.cog and self.ctx and self.competition is not None and self.competition not in comps.catalog(self.cog.db,self.ctx.guild.id):
             return await interaction.response.send_message("Competition archived. Open +stats again.",ephemeral=True)
+        if self.cog and self.ctx and self.competition is not None:
+            current = comp_settings.get(self.cog.db, self.ctx.guild.id, self.competition)
+            if not current.configured:
+                message = comp_settings.setup_message(self.cog.bot, self.ctx.guild, interaction.user)
+                return await interaction.response.send_message(message, ephemeral=True)
+            if self.settings is not None and current != self.settings:
+                return await interaction.response.send_message("Competition settings changed. Open +stats again.", ephemeral=True)
         if self.ctx:
             from .brand import use
             use(self.ctx.guild.id,self.ctx.guild.name)
@@ -2414,6 +2422,9 @@ class CompetitionImportSelect(comps.CompetitionMenu):
             return
         if self.values[0] not in comps.catalog(self.db,self.gid):
             return await interaction.response.send_message("Competition unavailable. Reopen +as.",ephemeral=True)
+        if not comp_settings.get(self.db, self.gid, self.values[0]).configured:
+            return await interaction.response.send_message(
+                comp_settings.setup_message(interaction.client, interaction.guild, interaction.user), ephemeral=True)
         view.choice = self.values[0]
         chosen_label = comps.label(self.db,self.gid,view.choice)
         await interaction.response.edit_message(
@@ -2792,7 +2803,7 @@ class Stats(commands.Cog):
         except Exception:
             pass
 
-    def get_form_graph_rows(self, guild_id, member, rows, competition="MAIN TOURNAMENT", limit=20):
+    def get_form_graph_rows(self, guild_id, member, rows, competition="MAIN TOURNAMENT", limit=20, *, fielding_enabled=True):
         """Per-match fantasy points (batting, bowling, fielding) for the Design 6 form graph, oldest first."""
         fielding = {}
         try:
@@ -2800,8 +2811,8 @@ class Stats(commands.Cog):
                 """SELECT f.source_message_id, f.catches_taken, f.catches_dropped
                    FROM player_match_fielding f
                    JOIN stats_imports i ON i.source_message_id=f.source_message_id
-                   WHERE i.guild_id=? AND COALESCE(i.competition,'MAIN TOURNAMENT')=? AND f.user_id=?""",
-                (int(guild_id), competition, int(member.id)),
+                   WHERE i.guild_id=? AND COALESCE(i.competition,'MAIN TOURNAMENT')=? AND f.user_id=? AND ?""",
+                (int(guild_id), competition, int(member.id), fielding_enabled),
             ).fetchall():
                 fielding[str(source_id)] = (int(caught or 0), int(dropped or 0))
         except Exception:
@@ -2833,7 +2844,7 @@ class Stats(commands.Cog):
             return 0, 0
         return (int(row[0] or 0), int(row[1] or 0)) if row else (0, 0)
 
-    async def find_member_by_name(self, guild, query):
+    async def find_member_by_name(self, guild, query, competition=comps.MAIN):
         """Resolve a username, display name or nickname to a server member.
 
         Returns (member_or_None, candidates). member is None when nothing matched
@@ -2870,7 +2881,7 @@ class Stats(commands.Cog):
             return found[0], found
         if len(found) > 1:
             # Prefer the one candidate who actually has imported stats.
-            with_stats = [m for m in found if self.get_player_rows(guild.id, m.id)]
+            with_stats = [m for m in found if self.get_player_rows(guild.id, m.id, competition)]
             if len(with_stats) == 1:
                 return with_stats[0], found
         return None, found
@@ -2906,6 +2917,8 @@ class Stats(commands.Cog):
             return None
 
     def get_player_rows(self, guild_id, user_id, competition="MAIN TOURNAMENT"):
+        if not comp_settings.get(self.db, guild_id, competition).configured:
+            return []
         records = self.db.execute(
             """
             SELECT p.source_message_id, p.user_id, p.runs, p.balls_faced,
@@ -3010,8 +3023,9 @@ class Stats(commands.Cog):
     def store_import(self, source_id, guild_id, imported_by, competition, rows,
                      catch_counts=None, catch_opportunities=None, team_snapshot=None):
         """Save one imported match in a single transaction (shared by +as and the automation system)."""
-        catch_counts = catch_counts or {}
-        catch_opportunities = catch_opportunities or {}
+        settings = comp_settings.require(self.db, guild_id, competition)
+        catch_counts = (catch_counts or {}) if settings.fielding_enabled else {}
+        catch_opportunities = (catch_opportunities or {}) if settings.fielding_enabled else {}
         with self.db:
             self.db.execute(
                 """
@@ -3087,6 +3101,9 @@ class Stats(commands.Cog):
         except (planner.PlanError,sqlite3.Error,OSError) as exc:
             return await ctx.reply(str(exc) if isinstance(exc,planner.PlanError) else "Couldn't read the active tournament; no statistics imported.",mention_author=False)
         prior=self.db.execute("SELECT guild_id,competition FROM stats_imports WHERE source_message_id=?", (source.id,)).fetchone()
+        setup_message = comp_settings.setup_message(self.bot, ctx.guild, ctx.author)
+        if target and not comp_settings.get(self.db, ctx.guild.id, target[3]).configured:
+            return await ctx.reply(setup_message, mention_author=False)
         if prior:
             if target and prior[0]==ctx.guild.id and prior[1]==target[3]:
                 try:
@@ -3107,24 +3124,26 @@ class Stats(commands.Cog):
                 return await competition_message.edit(content="Competition selection timed out. No stats imported.",view=None)
         if competition not in comps.catalog(self.db,ctx.guild.id):
             return await ctx.reply("Competition unavailable. See +competition list.",mention_author=False)
-
-        prompt = CatchSyncView(ctx.author.id)
-        prompt_message = await ctx.reply(
-            "<:gloves_ios:1564891803067613245> Do you want to sync catch stats from this channel before calculating fantasy points?",
-            view=prompt, mention_author=False,
-        )
-        await prompt.wait()
-        if prompt.choice is None:
-            await prompt_message.edit(
-                content="⌛ Catch-sync prompt timed out. Run `+as` again.", view=None
+        settings = comp_settings.get(self.db, ctx.guild.id, competition)
+        if not settings.configured:
+            return await ctx.reply(setup_message, mention_author=False)
+        scan_catches = False
+        if settings.fielding_enabled:
+            prompt = CatchSyncView(ctx.author.id)
+            prompt_message = await ctx.reply(
+                "<:gloves_ios:1564891803067613245> Sync catch stats from this channel before calculating fantasy points?",
+                view=prompt, mention_author=False,
             )
-            return
+            await prompt.wait()
+            if prompt.choice is None:
+                return await prompt_message.edit(content="⌛ Catch-sync prompt timed out. Run `+as` again.", view=None)
+            scan_catches = prompt.choice
 
         catch_points = {}
         catch_counts = {}
         catch_opportunities = {}
         hours = 0
-        if prompt.choice:
+        if scan_catches:
             def valid_hours(message):
                 return (
                     message.author.id == ctx.author.id
@@ -3163,6 +3182,11 @@ class Stats(commands.Cog):
         if identity(target)!=identity(latest):
             return await ctx.reply("The active fixture or competition changed. Run +as again.",mention_author=False)
         target=latest
+        settings = comp_settings.get(self.db, ctx.guild.id, competition)
+        if not settings.configured:
+            return await ctx.reply(setup_message, mention_author=False)
+        if not settings.fielding_enabled:
+            catch_counts, catch_points, catch_opportunities, hours = {}, {}, {}, 0
         team_snapshot = self._match_team_snapshot(ctx.guild.id, [row[0] for row in rows])
         if target:
             try:
@@ -3174,6 +3198,8 @@ class Stats(commands.Cog):
             # Called through the class so the same code serves +as and the automation system.
             Stats.store_import(self, source.id, ctx.guild.id, ctx.author.id, competition, rows,
                                catch_counts, catch_opportunities, team_snapshot)
+        except comp_settings.NotConfigured:
+            return await ctx.reply(setup_message, mention_author=False)
         except Exception as exc:
             if (
                 "UNIQUE constraint failed" in str(exc)
@@ -3445,7 +3471,7 @@ class Stats(commands.Cog):
         else:
             cleaned_id = user_id.strip().strip("<@!>")
             if not cleaned_id.isdigit():
-                member, candidates = await self.find_member_by_name(ctx.guild, user_id)
+                member, candidates = await self.find_member_by_name(ctx.guild, user_id, competition)
                 if member is None:
                     shown = discord.utils.escape_markdown(discord.utils.escape_mentions(user_id.strip()))
                     if candidates:
@@ -3488,6 +3514,15 @@ class Stats(commands.Cog):
                         guild=ctx.guild,
                     )
 
+        settings = comp_settings.get(self.db, ctx.guild.id, competition)
+        if not settings.configured:
+            message = comp_settings.setup_message(self.bot, ctx.guild, ctx.author)
+            if switch_interaction is not None:
+                await switch_interaction.followup.send(message, ephemeral=True)
+                return False
+            view = EmptyStatsView(ctx, self, member.id, competition)
+            view.message = await ctx.reply(message, mention_author=False, view=view)
+            return
         rows = self.get_player_rows(ctx.guild.id, member.id, competition)
         if not rows:
             message = (
@@ -3528,14 +3563,11 @@ class Stats(commands.Cog):
         except Exception:
             pass
 
-        catches_caught, catches_dropped, fielding_points = self.get_fielding_stats(
-            ctx.guild.id, member.id, competition
-        )
-        batter_drops, batter_taken = self.get_batter_catches(ctx.guild.id, member.id, competition)
-        # Fielding is a per-competition setting (+setranking): when it is off nothing about catches is shown
-        # or added to the fantasy total for this competition.
-        fielding_enabled = comp_settings.fielding_enabled(self.db, ctx.guild.id, competition)
-        if not fielding_enabled:
+        fielding_enabled = settings.fielding_enabled
+        if fielding_enabled:
+            catches_caught, catches_dropped, fielding_points = self.get_fielding_stats(ctx.guild.id, member.id, competition)
+            batter_drops, batter_taken = self.get_batter_catches(ctx.guild.id, member.id, competition)
+        else:
             catches_caught = catches_dropped = fielding_points = 0
             batter_drops = batter_taken = 0
 
@@ -3566,7 +3598,8 @@ class Stats(commands.Cog):
                 if design == 6:
                     # Keep graph data ready, but defer its expensive Pillow rendering
                     # until the user actually selects Form Graph.
-                    graph_rows = self.get_form_graph_rows(ctx.guild.id, member, rows, competition)
+                    graph_rows = self.get_form_graph_rows(ctx.guild.id, member, rows, competition,
+                                                          fielding_enabled=fielding_enabled)
                     from .h2h import render_png
                     team_info = await self._design6_team_context(ctx, member)
                     try:
@@ -3731,15 +3764,16 @@ class Stats(commands.Cog):
             ),
             inline=True,
         )
-        embed.add_field(
-            name="<:gloves_ios:1564891803067613245> **__FIELDING__**",
-            value=(
-                f"**Catches caught:** `{catches_caught}`\n"
-                f"**Catches dropped:** `{catches_dropped}`\n"
-                f"**Fantasy points:** `{fielding_points:.2f}`"
-            ),
-            inline=True,
-        )
+        if fielding_enabled:
+            embed.add_field(
+                name="<:gloves_ios:1564891803067613245> **__FIELDING__**",
+                value=(
+                    f"**Catches caught:** `{catches_caught}`\n"
+                    f"**Catches dropped:** `{catches_dropped}`\n"
+                    f"**Fantasy points:** `{fielding_points:.2f}`"
+                ),
+                inline=True,
+            )
         embed.add_field(name="<:Crown:1561296003104243803> **__TOTAL FANTASY POINTS__**", value=f"**`{total_points:.2f}`**", inline=False)
         if last_gate_team_name:
             embed.add_field(
@@ -3779,17 +3813,17 @@ class Stats(commands.Cog):
                     f"**-- {discord.utils.escape_markdown(transfer_pairs[pair])} --**"
                 )
             status = "*" if row["not_out"] else ""
-            fielding_row = self.db.execute(
-                """SELECT f.opportunities, f.catches_taken, f.catches_dropped
-                   FROM player_match_fielding f
-                   JOIN stats_imports i ON i.source_message_id=f.source_message_id
-                   WHERE f.source_message_id=? AND f.user_id=? AND i.competition=?""",
-                (row["source_message_id"], member.id, competition),
-            ).fetchone()
-            if fielding_row and int(fielding_row[0]) > 0:
-                fielding_text = f"<:gloves_ios:1564891803067613245> `{fielding_row[1]}/{fielding_row[2]}`"
-            else:
-                fielding_text = "<:gloves_ios:1564891803067613245> `DNF`"
+            fielding_text = ""
+            if fielding_enabled:
+                fielding_row = self.db.execute(
+                    """SELECT f.opportunities, f.catches_taken, f.catches_dropped
+                       FROM player_match_fielding f
+                       JOIN stats_imports i ON i.source_message_id=f.source_message_id
+                       WHERE f.source_message_id=? AND f.user_id=? AND i.competition=?""",
+                    (row["source_message_id"], member.id, competition),
+                ).fetchone()
+                recorded = f"{fielding_row[1]}/{fielding_row[2]}" if fielding_row and int(fielding_row[0]) > 0 else "DNF"
+                fielding_text = f"  ·  <:gloves_ios:1564891803067613245> `{recorded}`"
             batting_text = (
                 f"{row['runs']}{status} ({row['balls_faced']})"
                 if int(row["balls_faced"]) > 0 else "DNB"
@@ -3807,7 +3841,7 @@ class Stats(commands.Cog):
             versus = f"vs **{discord.utils.escape_markdown(opponent)}**\n　" if opponent else ""
             recent_lines.append(
                 f"**{index}.** {versus}<:cricketbat:1561294474951393360> `{batting_text}`  ·  "
-                f"<:cricketball:1561294577392951338> `{bowling_text}`  ·  {fielding_text}"
+                f"<:cricketball:1561294577392951338> `{bowling_text}`{fielding_text}"
             )
         recent_text = "\n".join(recent_lines) if recent_lines else "No recent match records."
         if recent_rows:
@@ -3913,9 +3947,17 @@ class Stats(commands.Cog):
             graph_rows=graph_rows if design == 6 else None,
             graph_member=member if design == 6 else None,
             graph_avatar=avatar if design == 6 else None,
+            settings=settings,
         )
 
         # First response is the stats image; the menu switches between Image, Form Graph, Overview and Deep Stats.
+        if comp_settings.get(self.db, ctx.guild.id, competition) != settings:
+            message = "Competition settings changed. Open +stats again."
+            if switch_interaction is not None:
+                await switch_interaction.followup.send(message, ephemeral=True)
+            elif loading_message is not None:
+                await loading_message.edit(content=message, view=None)
+            return False
         if switch_interaction is not None:
             if competition not in comps.catalog(self.db, ctx.guild.id):
                 await switch_interaction.followup.send("Competition unavailable.", ephemeral=True)

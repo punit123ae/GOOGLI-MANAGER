@@ -39,8 +39,11 @@ async def main():
             assert all(bot.get_command(name) is not None for name in ('as', 'stats', 'lb', 'scanbatcatches', 'syncteamroles', 'setteamrole')), 'Retained command missing'
             assert bot.get_cog('BallTrack') is not None, 'Ball tracking cog missing'
             assert bot.get_cog('Predictions') is not None, 'Predictions cog missing'
-            assert bot.get_cog('Automation') is not None, 'Automation cog missing'
-            assert all(bot.get_command(n) is not None for n in ('automation', 'automation sync', 'automation result', 'automation log', 'automation retry')), 'Automation commands missing'
+            assert bot.get_cog('TournamentAdmin') is not None, 'Tournament automation cog missing'
+            dashboard = bot.get_command('automation')
+            assert dashboard is not None and bot.get_command('auto') is dashboard, 'Tournament dashboard alias missing'
+            settings = bot.get_command('compsettings')
+            assert settings is not None and all(bot.get_command(n) is settings for n in ('setranking', 'competitionsettings')), 'Competition settings aliases missing'
             assert bot.get_cog('Prefix') is not None and bot.get_cog('OwnerDM') is not None, 'Prefix/OwnerDM cog missing'
             assert all(bot.get_command(n) is not None for n in ('setprefix', 'prefix', 'serverstats')), 'Prefix/serverstats command missing'
             assert bot.prefix_store.get(None) == '+', 'Default prefix changed'
@@ -57,6 +60,7 @@ def main():
         shutil.copy2(ROOT/'bot.py', dest/'bot.py')
         shutil.copytree(ROOT/'cogs', dest/'cogs', ignore=shutil.ignore_patterns('*.db', '*.db-*', '*.sqlite*', '*.json', '.env*', '__pycache__'))
         env = {'PATH': os.environ.get('PATH',''), 'HOME': tmp, 'DISCORD_TOKEN': 'offline-smoke-test', 'GUILD_ID': '123456789', 'PYTHONUNBUFFERED': '1'}
+        env.update({key: os.environ[key] for key in ('SystemRoot', 'WINDIR') if key in os.environ})
         subprocess.run([sys.executable, '-c', CHECK], cwd=dest, env=env, check=True, timeout=120)
 
 if __name__ == '__main__':
