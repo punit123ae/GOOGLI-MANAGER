@@ -50,12 +50,19 @@ def team_data(*, fielding=True, method="rpwr", logo_size=(900, 300), players=14,
         sections.append({"title": "FIELDING", "color": (62, 224, 172), "tiles": [("CATCHES", "30"), ("DROPPED", "6"), ("EFFICIENCY", "83%")],
                          "list_title": "TOP FIELDERS", "top": top("catches")})
     leaders = []
-    for label, color, key, unit in (("TOP RUN SCORER", (255, 128, 94), "runs", "RUNS"),
-                                    ("TOP WICKET TAKER", (156, 128, 255), "wickets", "WICKETS"),
-                                    ("FANTASY LEADER", (255, 206, 90), "fantasy", "POINTS")):
+    categories = [
+        ("TOP RUN SCORER", (255, 128, 94), "runs", "RUNS", 8, [("AVERAGE", "18.5"), ("STRIKE RATE", "142.3")]),
+        ("TOP WICKET TAKER", (156, 128, 255), "wickets", "WICKETS", 2, [("ECONOMY", "7.4"), ("BEST", "3/21")]),
+    ]
+    if fielding:
+        categories.append(("TOP FIELDER", (62, 224, 172), "catches", "CATCHES", 3,
+                           [("DROPPED", 1), ("CATCH RATE", "80.0%")]))
+    categories.append(("FANTASY LEADER", (255, 206, 90), "fantasy", "POINTS", 5,
+                       [("MATCHES", 7), ("RUNS", 91), ("WICKETS", 9)]))
+    for label, color, key, unit, rank, stats in categories:
         best = (by(key) or [None])[0]
         leaders.append({"label": label, "color": color, "player": best, "unit": unit,
-                        "value": round(best[key]) if best else 0, "sub": "AVG 18.5  •  SR 142.3" if best else ""})
+                        "rank": rank if best else None, "value": best[key] if best else 0, "stats": stats})
     stand = None
     if standing:
         stand = {"group": "Group A", "stage": "League Stage", "rank": 2, "of": 6, "won": 4, "lost": 2, "tied": 1,
@@ -75,6 +82,6 @@ def team_data(*, fielding=True, method="rpwr", logo_size=(900, 300), players=14,
         "guild": "Googli League", "logo": png(logo_size, (30, 120, 220, 255)), "team_color": (30, 120, 220),
         "players": roster, "captain": roster[0] if roster else None, "vice": roster[1] if len(roster) > 1 else None,
         "roster_size": players, "roster_max": 25, "standing": stand, "sections": sections, "leaders": leaders,
-        "competition": "Season 3 Cup", "ranking": method, "fielding_enabled": fielding, "stadium": "Feroz Shah Kotla",
+        "competition": "Season 3 Cup", "ranking": method, "fielding_enabled": fielding,
         "history": hist, "totals": {},
     }

@@ -1,8 +1,10 @@
 """Phase 2: +teaminfo pages (overview, stats, squad cards, history) and competition scoping."""
+import asyncio
 import io
 import sqlite3
 import unittest
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from PIL import Image
 
@@ -120,6 +122,18 @@ class RendererTest(unittest.TestCase):
         pages = ti.render_team_pages(data)
         self.assertEqual(len(pages), 3 + 2 + 2)
 
+    def test_overview_renders_competition_ranks_and_only_enabled_leaders(self):
+        for fielding in (False, True):
+            data = team_data(fielding=fielding)
+            with patch.object(ti, "_text", wraps=ti._text) as draw_text:
+                page(ti.TeamPageRenderer(data), 1)
+            labels = {call.args[2] for call in draw_text.call_args_list}
+            self.assertTrue({"TOP RUN SCORER", "TOP WICKET TAKER", "FANTASY LEADER", "COMP. #8",
+                             "08", "TEAM LEADERS", "CAPTAIN", "VICE-CAPTAIN"} <= labels)
+            for label in ("TOP FIELDER", "CATCHES", "COMP. #3"):
+                self.assertEqual(label in labels, fielding)
+            self.assertTrue({"HOME", "HOME AREA", "TOURNAMENT SETUP"}.isdisjoint(labels))
+
 
 class ScopingTest(unittest.TestCase):
     """Team statistics come from ONE competition and only from the players' team at match time."""
@@ -149,6 +163,7 @@ class ScopingTest(unittest.TestCase):
         self.cog.db = db
         self.cog.bot = SimpleNamespace(db=db)
         self.team = {"name": "Alpha", "captain_id": 10, "vice_captain_id": None, "id": 1}
+        self.addCleanup(db.close)
 
     def runs(self, competition=None):
         rows = (self.cog._team_stat_rows(1, self.team) if competition is None
@@ -168,6 +183,38 @@ class ScopingTest(unittest.TestCase):
         season = self.cog._team_fielding_totals(1, self.team, "Season 4")
         self.assertEqual(main[10], (77, 7))                # aggregate table for the main tournament, as before
         self.assertEqual(season[10], (2, 1))               # only that season's match rows
+
+
+    def test_overview_leaders_rank_against_the_competition_and_respect_catches_setting(self):
+        from cogs.comp_settings import CompetitionSettings
+        from cogs.lb import LeaderboardCog
+
+        db = self.cog.db
+        db.execute("CREATE TABLE team_role_settings(team_id INTEGER, role_id INTEGER, enabled INTEGER)")
+        db.execute("UPDATE player_match_stats SET runs_conceded=18, balls_bowled=12, wickets=2 WHERE source_message_id=2")
+        for uid, conceded, wickets, catches in ((5, 100, 3, 0), (20, 18, 2, 8)):
+            db.execute("INSERT INTO player_match_stats VALUES(2,?,70,30,?,12,?,0)", (uid, conceded, wickets))
+            db.execute("INSERT INTO match_teams VALUES(2,?,'Beta')", (uid,))
+            db.execute("INSERT INTO player_match_fielding VALUES(2,?,?,0)", (uid, catches))
+        lb = LeaderboardCog(self.cog.bot)
+        team = dict(self.team, logo_url=None)
+        ctx = SimpleNamespace(guild=SimpleNamespace(id=1, name="League",
+                                                    get_member=lambda _: SimpleNamespace(name="Captain")))
+        self.cog._team_logo_bytes = AsyncMock(return_value=None)
+        self.cog._max_players = lambda _: 20
+
+        for fielding in (False, True):
+            settings = CompetitionSettings(1, "Season 4", fielding_enabled=fielding)
+            standing = {"competition": "Season 4", "settings": settings}
+            cogs = {"LeaderboardCog": lb, "PointsTable": SimpleNamespace(team_standing=lambda *_: standing)}
+            self.cog.bot.get_cog = cogs.get
+            data = asyncio.run(self.cog._team_profile_data(ctx, team, [10], fetch_avatars=False))
+            ranks = {p["unit"]: p["rank"] for p in data["leaders"]}
+            expected = {"RUNS": 2, "WICKETS": 2, "POINTS": 2 if fielding else 1}
+            if fielding:
+                expected["CATCHES"] = 2
+            self.assertEqual(ranks, expected)
+            self.assertEqual([p["value"] for p in data["leaders"][:2]], [70, 2])
 
 
 if __name__ == "__main__":

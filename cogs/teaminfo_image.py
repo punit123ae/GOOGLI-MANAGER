@@ -467,25 +467,125 @@ def _form_dots(d, x, y, results, size=34, gap=10):
         _text(d, (cx0 + size / 2, y + size / 2 + 1), result, 15 if len(result) == 1 else 12, (10, 16, 28), "mm")
 
 
-def _compact_player(page, box, who, label, color, avatar_img):
+def _overview_surfaces(page, surfaces):
+    """Draw the overview's darker glass and soft contact shadows."""
+    page.image = Image.blend(page.image, Image.new("RGB", (W, H), (5, 9, 18)), 0.36)
+    shadow = Image.new("L", (W, H))
+    sd = ImageDraw.Draw(shadow)
+    for (x1, y1, x2, y2), _ in surfaces:
+        sd.rounded_rectangle((x1, y1 + 8, x2, y2 + 11), radius=25, fill=186)
+    page.image.paste((0, 0, 0), (0, 0, W, H), shadow.filter(ImageFilter.GaussianBlur(11)))
+    for (x1, y1, x2, y2), tint in surfaces:
+        size = (x2 - x1 + 1, y2 - y1 + 1)
+        bounds = (0, 0, size[0] - 1, size[1] - 1)
+        gradient = Image.linear_gradient("L")
+        panel = Image.composite(
+            Image.new("RGB", size, (9, 15, 26)),
+            Image.new("RGB", size, _mix((22, 29, 43), tint, 0.16)),
+            gradient.resize(size),
+        )
+        panel = Image.composite(
+            Image.new("RGB", size, (9, 15, 25)), panel,
+            gradient.rotate(90).resize(size).point(lambda value: value // 3),
+        )
+        mask = Image.new("L", size)
+        ImageDraw.Draw(mask).rounded_rectangle(bounds, radius=24, fill=255)
+        rim = ImageDraw.Draw(panel)
+        rim.rounded_rectangle(bounds, radius=24, outline=(7, 12, 22), width=1)
+        rim.rounded_rectangle((1, 1, bounds[2] - 1, bounds[3] - 1), radius=23,
+                              outline=_mix((43, 55, 74), tint, 0.19))
+        rim.line((25, 2, bounds[2] - 25, 2), fill=_mix((54, 65, 84), tint, 0.20))
+        page.image.paste(panel, (x1, y1), mask)
+    page.d = ImageDraw.Draw(page.image)
+
+
+def _overview_badge(page, xy, source, size, color, initial, *, contain=False):
+    x, y = xy
+    rim = _mix((30, 42, 63), color, 0.48)
+    badge = _round_image(source, size, ring=rim, ring_w=3, initial=initial, contain=contain)
+    diameter = badge.width
+    page.d.ellipse((x - 3, y, x + diameter + 3, y + diameter + 6), fill=(7, 12, 22))
+    page.d.ellipse((x - 3, y - 3, x + diameter + 2, y + diameter + 2),
+                   outline=_mix((38, 49, 68), color, 0.23))
+    _paste(page.image, badge, (x, y))
+    page.d.arc((x + 1, y + 1, x + diameter - 2, y + diameter - 2), 208, 315,
+               fill=_mix(rim, WHITE, 0.40), width=1)
+
+
+def _overview_text(d, xy, value, width, size, minimum, color=WHITE, anchor="lt", kind="head"):
+    size = _fit(d, value, width, size, minimum, kind)
+    _text(d, xy, _clip(d, value, width, size, kind), size, color, anchor, kind)
+
+
+def _overview_player(page, box, who, label, color, avatar_img, fielding):
+    x1, y1, x2, _ = box
+    d = page.d
+    tx = x1 + 172
+    _text(d, (tx, y1 + 25), label, 15, color, "lt")
+    if who is None:
+        _text(d, (tx, y1 + 66), "Not assigned", 29, MUTED, "lt", "head")
+        return
+
+    _overview_badge(page, (x1 + 29, y1 + 44), avatar_img, 111, color, who["name"][:1])
+    fx = x2 - 150
+    _overview_text(d, (tx, y1 + 52), who["name"], fx - tx - 45, 37, 22)
+    handle = "@" + str(who.get("handle") or who["name"]).lstrip("@")
+    _overview_text(d, (tx, y1 + 98), handle, fx - tx - 45, 17, 15, MUTED, kind="reg")
+    d.line((tx, y1 + 125, x2 - 26, y1 + 125), fill=(53, 64, 82))
+
+    stats = [("MATCHES", who["matches"] or "—"), ("RUNS", who["runs"] if who["batted"] else "—"),
+             ("WICKETS", who["wickets"] if who["bowled"] else "—")]
+    if fielding:
+        stats.append(("CATCHES", who["catches"] if who["matches"] or who["catches"] else "—"))
+    col = (x2 - tx - 24) / len(stats)
+    for i, (name, value) in enumerate(stats):
+        sx = tx + i * col
+        _text(d, (sx, y1 + 140), name, 14, MUTED, "lt")
+        _overview_text(d, (sx, y1 + 162), value, col - 16, 30, 17)
+
+    d.line((fx - 18, y1 + 29, fx - 18, y1 + 106), fill=(53, 64, 82))
+    _text(d, (x2 - 26, y1 + 32), "FANTASY PTS", 14, MUTED, "rt")
+    value = _overview_score(who["fantasy"]) if who["matches"] or who["fantasy"] else "—"
+    _overview_text(d, (x2 - 26, y1 + 58), value, 126, 50, 23, GOLD, "rt")
+
+
+def _overview_score(value):
+    return f"{value:,.1f}".removesuffix(".0")
+
+
+def _overview_leader(page, box, leader, avatars):
     x1, y1, x2, y2 = box
     d = page.d
-    d.rounded_rectangle((x1, y1 + 18, x1 + 8, y2 - 18), radius=4, fill=color)
-    _text(d, (x1 + 28, y1 + 16), label, 14, color)
+    color = leader["color"]
+    d.rounded_rectangle((x1 + 24, y1 + 25, x1 + 31, y1 + 40), radius=3, fill=color)
+    _text(d, (x1 + 43, y1 + 26), leader["label"], 16, color, "lt")
+    who = leader.get("player")
     if who is None:
-        _text(d, ((x1 + x2) / 2, (y1 + y2) / 2 + 8), "NOT ASSIGNED", 20, DIM, "mm")
+        _text(d, ((x1 + x2) / 2, (y1 + y2) / 2 + 6), "No data yet", 23, MUTED, "mm", "head")
         return
-    badge = _round_image(avatar_img, 96, ring=color, ring_w=4, initial=who["name"][:1])
-    _paste(page.image, badge, (x1 + 28, y1 + 50))
-    tx = x1 + 150
-    _text(d, (tx, y1 + 52), _clip(d, who["name"], x2 - tx - 20, 26, "head"), 26, WHITE, kind="head")
-    _text(d, (tx, y1 + 88), "@" + _clip(d, who.get("handle", who["name"]), x2 - tx - 20, 16, "reg"), 16, MUTED, kind="reg")
-    stats = [("MAT", who["matches"] or "—"), ("RUNS", who["runs"] if who["batted"] else "—"),
-             ("WKT", who["wickets"] if who["bowled"] else "—"), ("FANTASY", _num(who["fantasy"]) if who["matches"] else "—")]
-    col = (x2 - tx - 16) / 4
-    for i, (name, value) in enumerate(stats):
-        _text(d, (tx + i * col, y1 + 122), name, 12, DIM)
-        _text(d, (tx + i * col, y1 + 140), value, 28, WHITE if name != "FANTASY" else GOLD, kind="head")
+
+    tx = x1 + 135
+    width = x2 - tx - 22
+    score_width = width
+    rank = leader.get("rank")
+    if rank is not None:
+        _text(d, (x2 - 23, y1 + 27), f"COMP. #{rank}", 13, MUTED, "rt")
+        rank_width = int(width * 0.43)
+        _overview_text(d, (x2 - 20, y1 + 98), f"{rank:02}", rank_width, 115, 28,
+                       _mix((19, 27, 42), color, 0.13), "rt")
+        score_width -= rank_width + 8
+    _overview_badge(page, (x1 + 27, y1 + 67), avatars.get(("p", who["uid"])), 83, color, who["name"][:1])
+    _overview_text(d, (tx, y1 + 62), who["name"], width, 28, 18)
+    _overview_text(d, (tx, y1 + 100), _overview_score(leader["value"]), score_width, 64, 26, color)
+    _text(d, (tx, y1 + 158), leader["unit"], 15, MUTED, "lt")
+
+    d.line((x1 + 24, y2 - 63, x2 - 24, y2 - 63), fill=(52, 63, 82))
+    stats = leader.get("stats", [])
+    col = (x2 - x1 - 48) / max(1, len(stats))
+    for i, (label, value) in enumerate(stats):
+        x = x1 + 24 + i * col
+        _text(d, (x, y2 - 47), label, 13, MUTED, "lt")
+        _overview_text(d, (x, y2 - 28), value, col - 10, 19, 14)
 
 
 def _page_overview(data, theme, avatars, number, total_pages):
@@ -493,101 +593,84 @@ def _page_overview(data, theme, avatars, number, total_pages):
     accent, accent2 = theme["accent"], theme["accent2"]
     standing = data.get("standing")
     method = data.get("ranking") or (standing or {}).get("method") or "tiebreak"
-    page.card((50, 26, 1550, 316), 30)
-    page.card((50, 336, 530, 566), 26)
-    page.card((560, 336, 1040, 566), 26)
-    page.card((1070, 336, 1550, 566), 26)
-    leader_boxes = [(50 + i * 510, 586, 530 + i * 510, 852) for i in range(3)]
-    for box in leader_boxes:
-        page.card(box, 24)
-    page.seal()
+    fielding = data.get("fielding_enabled", True)
+    leaders = data.get("leaders", [])
+    cap_box, vice_box = (48, 330, 791, 538), (809, 330, 1552, 538)
+    surfaces = [((48, 32, 1552, 310), accent), (cap_box, accent), (vice_box, accent2)]
+    gap = 18
+    width = (1504 - gap * (len(leaders) - 1)) / max(1, len(leaders))
+    leader_boxes = [(round(48 + i * (width + gap)), 600, round(48 + i * (width + gap) + width), 852)
+                    for i in range(len(leaders))]
+    surfaces.extend((box, leader["color"]) for box, leader in zip(leader_boxes, leaders))
+    _overview_surfaces(page, surfaces)
     d = page.d
 
-    # hero ----------------------------------------------------------------
-    d.rounded_rectangle((50, 26, 60, 316), radius=5, fill=accent)
-    logo_badge = _round_image(theme["logo"], 210, ring=accent, ring_w=7, initial=data["name"][:1], contain=True)
-    _paste(page.image, logo_badge, (92, 66))
-    tx = 350
-    context = [data.get("competition")] + ([standing.get("stage"), standing.get("group")] if standing else [])
-    context = [str(c).upper() for c in dict.fromkeys(c for c in context if c)]
-    _text(d, (tx, 48), _clip(d, "  •  ".join(context) or "TEAM PROFILE", 640, 16), 16, accent)
-    name = data["name"].upper()
-    size = _fit(d, name, 640, 78, 36, "head")
-    _text(d, (tx, 74), _clip(d, name, 640, size, "head"), size, WHITE, kind="head")
-    chips = []
+    # Team identity and competition context share the left side of the hero.
+    _overview_badge(page, (85, 76), theme["logo"], 185, accent, data["name"][:1], contain=True)
+    tx = 309
+    context = [data.get("competition"), (standing or {}).get("stage"), (standing or {}).get("group")]
+    context = "  •  ".join(str(c).upper() for c in dict.fromkeys(context) if c)
+    _overview_text(d, (tx, 64), context or "TEAM PROFILE", 628, 17, 15, accent2, kind="bold")
+    name = " ".join(data["name"].upper().split())
+    words = name.split()
+    if len(words) > 1 and d.textlength(name, font=font(48, "head")) > 631:
+        midpoint = d.textlength(name, font=font(48, "head")) / 2
+        split = min(range(1, len(words)),
+                    key=lambda i: abs(d.textlength(" ".join(words[:i]), font=font(48, "head")) - midpoint))
+        lines = [" ".join(words[:split]), " ".join(words[split:])]
+        size = min(_fit(d, line, 631, 43, 26, "head") for line in lines)
+        for i, line in enumerate(lines):
+            _overview_text(d, (tx, 98 + 43 * i), line, 631, size, size)
+    else:
+        _overview_text(d, (tx, 103), name, 631, 72, 31)
+
+    chips = [(f"SQUAD {data['roster_size']}/{data['roster_max']}", None, WHITE, (62, 76, 99))]
     if standing:
-        chips.append((f"RANK #{standing['rank']} OF {standing['of']}", accent, (12, 18, 32), None))
+        chips.insert(0, (f"RANK #{standing['rank']} OF {standing['of']}",
+                         _mix((23, 35, 56), accent, 0.25), WHITE, _mix((62, 76, 99), accent, 0.4)))
         if method in METRIC_LABELS:
             value = standing.get("metric") or "N/A"
-            chips.append((f"{METRIC_LABELS[method]}  {value}", None, WHITE, accent2))
+            chips.insert(1, (f"{METRIC_LABELS[method]}  {value}", None, WHITE, (62, 76, 99)))
     else:
-        chips.append(("NOT IN A GROUP YET", None, MUTED, MUTED))
-    chips.append((f"SQUAD {data['roster_size']}/{data['roster_max']}", None, WHITE, MUTED))
-    cx = tx + 2
+        chips.insert(0, ("NOT IN A GROUP YET", None, MUTED, (62, 76, 99)))
+    cx = tx
     for label, fill, fg, outline in chips:
-        cx += _pill(d, cx, 178, label, 18, fill=fill, fg=fg, outline=outline) + 12
-    _text(d, (tx + 2, 242), "FORM", 13, MUTED)
+        cx += _pill(d, cx, 190, label, 17, fill=fill, fg=fg, outline=outline, pad=13, h=34) + 10
+
+    _text(d, (tx, 256), "RECENT FORM", 15, MUTED, "lt")
     history = (standing or {}).get("history", [])
     if history:
-        _form_dots(d, tx + 62, 228, history)
+        _form_dots(d, tx + 127, 247, history, size=31, gap=8)
     else:
-        _text(d, (tx + 62, 245), "NO RESULTS YET", 15, DIM, "lm")
-    if data.get("stadium"):
-        _text(d, (tx + 372, 242), "HOME", 13, MUTED)
-        _text(d, (tx + 424, 245), _clip(d, data["stadium"].upper(), 360, 16), 16, STEEL, "lm")
+        _text(d, (tx + 130, 262), "No results yet", 17, MUTED, "lm", "reg")
 
+    d.line((969, 62, 969, 281), fill=(53, 64, 84))
     played, won, lost, tied, nr, win_rate = _record(standing)
-    ring = _donut(176, win_rate, accent, (30, 44, 72), 15)
-    _paste(page.image, ring, (1010, 56))
-    _text(d, (1098, 134), f"{win_rate*100:.0f}%" if played - nr else "—", 40, WHITE, "mm", "head")
-    _text(d, (1098, 168), "WIN RATE", 12, MUTED, "mm")
+    ring = _donut(162, win_rate, accent, (35, 46, 66), 11)
+    _paste(page.image, ring, (1000, 88))
+    _text(d, (1081, 160), f"{win_rate*100:.0f}%" if played - nr else "—", 43, WHITE, "mm", "head")
+    _text(d, (1081, 192), "WIN RATE", 13, MUTED, "mm")
     points = standing["points"] if standing else 0
     grid = [("PLAYED", played, WHITE), ("WON", won, WIN), ("LOST", lost, LOSS), ("POINTS", points, accent2)]
     for i, (label, value, color) in enumerate(grid):
-        gx = 1250 + (i % 2) * 150
-        gy = 54 + (i // 2) * 96
-        _text(d, (gx, gy), label, 14, MUTED)
-        _text(d, (gx, gy + 20), value if standing else "—", 52, color, kind="head")
+        gx = 1203 + (i % 2) * 163
+        gy = 66 + (i // 2) * 91
+        _text(d, (gx, gy), label, 15, MUTED, "lt")
+        _overview_text(d, (gx, gy + 22), value if standing else "—", 146, 49, 23, color)
     if tied or nr:
-        extra = "  ".join(x for x in (f"TIED {tied}" if tied else "", f"NO RESULT {nr}" if nr else "") if x)
-        _text(d, (1250, 252), extra, 14, STEEL)
+        extra = "  •  ".join(x for x in (f"TIED {tied}" if tied else "", f"NO RESULT {nr}" if nr else "") if x)
+        _overview_text(d, (1203, 254), extra, 322, 14, 12, MUTED, kind="bold")
 
-    # captain / vice-captain / team info --------------------------------------
-    cap, vice = data.get("captain"), data.get("vice")
-    _compact_player(page, (50, 336, 530, 566), cap, "CAPTAIN", accent, avatars.get(("p", (cap or {}).get("uid"))))
-    _compact_player(page, (560, 336, 1040, 566), vice, "VICE-CAPTAIN", accent2, avatars.get(("p", (vice or {}).get("uid"))))
-    x1, y1 = 1070, 336
-    d.rounded_rectangle((x1, y1 + 18, x1 + 8, 566 - 18), radius=4, fill=STEEL)
-    _text(d, (x1 + 28, y1 + 16), "TOURNAMENT SETUP", 14, STEEL)
-    rank_label = {"rpwr": "RPWR", "nrr": "Net run rate", "tiebreak": "Tie-breakers"}.get(method, str(method).upper())
-    setup = [("RANKING", rank_label)]
-    if standing and standing.get("settings") is not None:
-        setup.append(("POINTS", standing["settings"].points_label()))
-        setup.append(("FORMAT", standing["settings"].format_label()))
-    setup.append(("FIELDING", "Tracked" if data.get("fielding_enabled", True) else "Not tracked"))
-    for i, (label, value) in enumerate(setup[:4]):
-        yy = y1 + 58 + i * 42
-        _text(d, (x1 + 28, yy), label, 13, DIM)
-        _text(d, (x1 + 150, yy - 4), _clip(d, value, 300, 21), 21, WHITE)
+    for box, key, label, color in [(cap_box, "captain", "CAPTAIN", accent),
+                                   (vice_box, "vice", "VICE-CAPTAIN", accent2)]:
+        who = data.get(key)
+        avatar = avatars.get(("p", who["uid"])) if who else None
+        _overview_player(page, box, who, label, color, avatar, fielding)
 
-    # team leaders ------------------------------------------------------------
-    for box, leader in zip(leader_boxes, data.get("leaders", [])):
-        x1, y1, x2, y2 = box
-        color = leader["color"]
-        d.rounded_rectangle((x1, y1 + 18, x1 + 10, y2 - 18), radius=5, fill=color)
-        _text(d, (x1 + 28, y1 + 17), leader["label"], 16, color)
-        who = leader.get("player")
-        if who is None:
-            _text(d, ((x1 + x2) / 2, y1 + 140), "NO DATA YET", 22, DIM, "mm")
-            continue
-        badge = _round_image(avatars.get(("p", who["uid"])), 104, ring=color, ring_w=4, initial=who["name"][:1])
-        _paste(page.image, badge, (x1 + 28, y1 + 62))
-        tx = x1 + 160
-        _text(d, (tx, y1 + 66), _clip(d, who["name"], x2 - tx - 20, 28, "head"), 28, WHITE, kind="head")
-        _text(d, (tx, y1 + 104), leader["value"], 62, color, kind="head")
-        width = d.textlength(str(leader["value"]), font=font(62, "head"))
-        _text(d, (tx + width + 10, y1 + 138), leader["unit"], 17, MUTED)
-        _text(d, (x1 + 28, y1 + 206), _clip(d, leader["sub"], x2 - x1 - 56, 16, "reg"), 16, MUTED, kind="reg")
+    _text(d, (49, 567), "TEAM LEADERS", 19, WHITE, "lt", "head")
+    d.line((210, 574, 1550, 574), fill=(53, 64, 84))
+    for box, leader in zip(leader_boxes, leaders):
+        _overview_leader(page, box, leader, avatars)
     _footer(page, data, number, total_pages)
     return page.image
 

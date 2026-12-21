@@ -1240,26 +1240,40 @@ class TeamCommandsB:
                            ("EFFICIENCY", f"{efficiency:.0f}%" if catches + drops else "—")],
                  "list_title": "TOP FIELDERS",
                  "top": [{"player": p, "value": p["catches"], "label": str(p["catches"])} for p in top("catches")]})
+        categories = [
+            ("TOP RUN SCORER", (255, 128, 94), "runs", "runs", "RUNS",
+             lambda p: [("AVERAGE", f"{p['bat_avg']:.1f}"), ("STRIKE RATE", f"{p['strike_rate']:.1f}")]),
+            ("TOP WICKET TAKER", (156, 128, 255), "wickets", "wickets", "WICKETS",
+             lambda p: [("ECONOMY", f"{p['economy']:.1f}"), ("BEST", p["best"])]),
+        ]
+        if fielding_on:
+            categories.append(("TOP FIELDER", (62, 224, 172), "catches", "fld_caught", "CATCHES",
+                               lambda p: [("DROPPED", p["dropped"]),
+                                          ("CATCH RATE", f"{p['catches'] / (p['catches'] + p['dropped']):.1%}")]))
+        categories.append(("FANTASY LEADER", (255, 206, 90), "fantasy", "fantasy", "POINTS",
+                           lambda p: [("MATCHES", p["matches"]), ("RUNS", p["runs"]), ("WICKETS", p["wickets"])]))
+
+        lb_cog = self.bot.get_cog("LeaderboardCog")
+        ranks = {}
+        if lb_cog is not None:
+            try:
+                ranks = lb_cog.competition_ranks(guild.id, competition, [category[3] for category in categories],
+                                                 fielding_enabled=fielding_on)
+            except sqlite3.OperationalError:
+                # A server without a stats schema can still display its profile.
+                pass
         leaders = []
-        for label, color, key, unit, builder in [
-            ("TOP RUN SCORER", (255, 128, 94), "runs", "RUNS",
-             lambda p: f"AVG {p['bat_avg']:.1f}  •  SR {p['strike_rate']:.1f}"),
-            ("TOP WICKET TAKER", (156, 128, 255), "wickets", "WICKETS",
-             lambda p: f"ECON {p['economy']:.1f}  •  BEST {p['best']}"),
-            ("FANTASY LEADER", (255, 206, 90), "fantasy", "POINTS",
-             lambda p: f"{p['matches']} MATCHES  •  {p['runs']} RUNS  •  {p['wickets']} WKTS"),
-        ]:
-            best_player = (top(key, 1) or [None])[0]
+        for label, color, key, metric, unit, supporting_stats in categories:
+            places = ranks.get(metric, {})
+            eligible = [p for p in players if (p["matches"] if key == "fantasy" else p[key] > 0)]
+            best_player = min(eligible, key=lambda p: (-p[key], places.get(p["uid"], float("inf")), p["uid"]),
+                              default=None)
             leaders.append({
                 "label": label, "color": color, "player": best_player, "unit": unit,
-                "value": (round(best_player[key]) if key == "fantasy" else best_player[key]) if best_player else 0,
-                "sub": builder(best_player) if best_player else "",
+                "rank": places.get(best_player["uid"]) if best_player else None,
+                "value": best_player[key] if best_player else 0,
+                "stats": supporting_stats(best_player) if best_player else [],
             })
-
-        stadium = None
-        if points_cog is not None and hasattr(points_cog, "team_home_channel_id"):
-            channel = guild.get_channel(points_cog.team_home_channel_id(guild.id, team["name"]) or 0)
-            stadium = channel.name.replace("-", " ").replace("_", " ").title() if channel is not None else None
 
         team_color = None
         role_setting = self.db.execute(
@@ -1279,7 +1293,7 @@ class TeamCommandsB:
             "standing": standing, "sections": sections, "leaders": leaders,
             "competition": comps.label(self.db, guild.id, competition),
             "ranking": settings.ranking, "fielding_enabled": fielding_on,
-            "stadium": stadium, "history": history,
+            "history": history,
             "totals": {
                 "runs": tt["runs"] if tt else None, "bat_avg": tt["bat_avg"] if tt else None,
                 "strike_rate": tt["strike_rate"] if tt else None, "wickets": tt["wickets"] if tt else None,
