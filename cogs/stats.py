@@ -3559,7 +3559,8 @@ class Stats(commands.Cog):
                     lb_cog = self.bot.get_cog("LeaderboardCog")
                     if lb_cog is not None:
                         try:
-                            ranks = lb_cog.player_ranks(ctx.guild.id, competition, member.id)
+                            ranks = lb_cog.player_ranks(ctx.guild.id, competition, member.id,
+                                                        fielding_enabled=fielding_enabled)
                         except Exception as exc:  # the card still renders without positions
                             print(f"[stats] Could not load leaderboard positions: {type(exc).__name__}: {exc}")
                 if design == 6:

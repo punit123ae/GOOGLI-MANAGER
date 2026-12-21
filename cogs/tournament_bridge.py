@@ -6,7 +6,7 @@ or mutate unrelated result systems.
 """
 from __future__ import annotations
 
-from . import tournament_planner as planner, tournament_flow as flow, ranking
+from . import tournament_planner as planner, tournament_flow as flow, match_scores, ranking
 
 
 def norm(value):
@@ -115,6 +115,65 @@ def team_status(plan,team_name):
                 continue
         out.append(f"{label} · {status}")
     return out or ["Registered entrant — waiting for an assigned stage."]
+
+
+def team_history(bot, guild_id, team_name):
+    """Recorded stages across saved planner seasons, using their qualification rules."""
+    cog = bot.get_cog("TournamentAdmin")
+    store = getattr(cog, "store", None)
+    if store is None:
+        return []
+    entries = []
+    for plan, is_active in store.season_history(guild_id):
+        team = next((name for name in plan["teams"] if norm(name) == norm(team_name)), None)
+        if team is None:
+            continue
+        for stage in reversed(plan["stages"]):
+            if team not in (stage["entrants"] or []):
+                continue
+            league = stage["kind"] == "league"
+            fixtures = [f for f in stage["fixtures"] if team in (f["a"], f["b"])]
+            won = sum(f["winner"] == team for f in fixtures)
+            lost = sum(f["winner"] not in (None, team) for f in fixtures)
+            qualification = stage["qualified"]
+            if qualification is not None:
+                status = ("Qualified" if league else "Stage winner") if team in qualification else "Eliminated"
+            elif not league and lost:
+                status = "Eliminated"
+            elif not is_active:
+                status = "Not finalized"
+            elif league and planner.stage_state(stage) == "Waiting for tie-break confirmation":
+                status = "Awaiting official ranking"
+            else:
+                status = "In progress"
+            matches = []
+            for fixture in fixtures:
+                a, b, winner = fixture["a"], fixture["b"], fixture["winner"]
+                opponent = b if a == team else a
+                result = ("W" if winner == team else "L") if winner is not None else None
+                own = theirs = None
+                if fixture.get("score"):
+                    score = match_scores.from_payload(fixture["score"])
+                    if score.result in (match_scores.TIE, match_scores.NR):
+                        result = "T" if score.result == match_scores.TIE else "NR"
+                    own_innings, their_innings = (score.a, score.b) if score.team_a == team else (score.b, score.a)
+                    if result != "NR":
+                        own = f"{own_innings.runs}/{own_innings.wickets}"
+                        theirs = f"{their_innings.runs}/{their_innings.wickets}"
+                if result:
+                    matches.append({"opp": opponent, "result": result, "own": own, "theirs": theirs})
+            entry = {"stage": stage["name"], "competition_label": stage["competition"], "season": plan["name"],
+                     "won": won, "lost": lost, "tied": sum(m["result"] == "T" for m in matches),
+                     "no_results": sum(m["result"] == "NR" for m in matches), "status": status, "matches": matches}
+            if league:
+                group = next(i for i, pool in enumerate(stage["pools"], 1) if team in pool)
+                rows = planner.standings(stage, group)
+                rank, row = next((i, r) for i, r in enumerate(rows, 1) if r["team"] == team)
+                method = planner.stage_method(stage)
+                entry.update(group=f"Group {flow.group_name(group)}", rank=rank, of=len(rows), points=row["points"],
+                             method=method, metric=ranking.display_metric(method, row.get(method)))
+            entries.append(entry)
+    return entries
 
 
 def pending_matches(plan,stage=None):

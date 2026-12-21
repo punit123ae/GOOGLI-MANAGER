@@ -604,6 +604,16 @@ class TournamentStore:
             row = db.execute("SELECT s.id,s.revision,s.body FROM seasons s JOIN active a ON a.season_id=s.id AND a.guild_id=s.guild_id WHERE a.guild_id=?", (guild,)).fetchone()
         return (row[0], row[1], json.loads(row[2])) if row else None
 
+    def season_history(self, guild):
+        """Read saved plans, including the current season, newest first."""
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute(
+                "SELECT s.body, a.season_id IS NOT NULL FROM seasons s "
+                "LEFT JOIN active a ON a.season_id=s.id AND a.guild_id=s.guild_id "
+                "WHERE s.guild_id=? ORDER BY s.id DESC", (guild,),
+            ).fetchall()
+        return [(json.loads(body), bool(active)) for body, active in rows]
+
     def create(self, guild, plan, expected=None):
         refresh(plan)
         with closing(sqlite3.connect(self.path)) as db, db:

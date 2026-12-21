@@ -980,7 +980,8 @@ class LeaderboardCog(commands.Cog):
                 mention_author=False,
             )
 
-    def player_ranks(self, guild_id: int, competition: str, user_id: int) -> dict[str, int | None]:
+    def player_ranks(self, guild_id: int, competition: str, user_id: int, *,
+                     fielding_enabled=True) -> dict[str, int | None]:
         """Leaderboard position of one player for every statistic, exactly as +lb ranks them.
 
         {metric_key: rank}; the value is None when the player does not qualify
@@ -989,7 +990,7 @@ class LeaderboardCog(commands.Cog):
         metrics = ("runs", "bat_avg", "strike_rate", "highest", "fifties", "hundreds",
                    "wickets", "bowl_avg", "bowl_sr", "economy", "best_figures", "overs", "fantasy",
                    "fld_caught", "fld_dropped", "fld_eff")
-        ranks = self.competition_ranks(guild_id, competition, metrics)
+        ranks = self.competition_ranks(guild_id, competition, metrics, fielding_enabled=fielding_enabled)
         return {key: places.get(int(user_id)) for key, places in ranks.items()}
 
     def competition_ranks(self, guild_id, competition, metrics, *, fielding_enabled=True):

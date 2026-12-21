@@ -83,6 +83,21 @@ class Design6Test(unittest.TestCase):
         self.assertEqual(d6._rank_label({"runs": "#4"}, "runs"), "#4")
         self.assertEqual(d6._rank_label({"runs": "NQ"}, "runs"), "NQ")
         self.assertIsNone(d6._rank_label({"runs": 1}, None))
+        self.assertIsNone(d6._rank_label({"runs": 0}, "runs"))
+        self.assertIsNone(d6._rank_label({"runs": "unknown"}, "runs"))
+
+    def test_category_stats_use_recorded_cricket_activity(self):
+        r = rows(4)
+        r[0].update(runs=0)
+        r[1].update(runs=0, balls_faced=0, not_out=0)
+        r[2].update(runs=0, not_out=0)
+        c = d6.collect(member(), r, catches_caught=6, catches_dropped=2)
+        batting, bowling, fielding = [dict(section[4]) for section in d6.category_rows(c)]
+        self.assertEqual((batting["BALLS FACED"], batting["DUCKS"], batting["30+ SCORES"]), (40, 1, 1))
+        self.assertEqual(bowling["RUNS CONCEDED"], sum(row["runs_conceded"] for row in r))
+        self.assertEqual(fielding["CATCHES / MATCH"], "1.50")
+        self.assertNotIn("CHANCES", fielding)
+        self.assertNotIn("INNINGS", batting)
 
 
 class LegacyBackupTest(unittest.TestCase):

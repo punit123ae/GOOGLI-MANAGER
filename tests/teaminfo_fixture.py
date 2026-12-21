@@ -49,6 +49,9 @@ def team_data(*, fielding=True, method="rpwr", logo_size=(900, 300), players=14,
     if fielding:
         sections.append({"title": "FIELDING", "color": (62, 224, 172), "tiles": [("CATCHES", "30"), ("DROPPED", "6"), ("EFFICIENCY", "83%")],
                          "list_title": "TOP FIELDERS", "top": top("catches")})
+    sections.append({"title": "FANTASY", "color": (255, 206, 90),
+                     "tiles": [("POINTS", "2,874.0"), ("AVG / PLAYER", "239.5"), ("PLAYERS", "12")],
+                     "list_title": "FANTASY RANKINGS", "top": top("fantasy")})
     leaders = []
     categories = [
         ("TOP RUN SCORER", (255, 128, 94), "runs", "RUNS", 8, [("AVERAGE", "18.5"), ("STRIKE RATE", "142.3")]),

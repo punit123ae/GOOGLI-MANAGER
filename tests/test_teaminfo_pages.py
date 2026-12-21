@@ -2,7 +2,9 @@
 import asyncio
 import io
 import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -51,9 +53,9 @@ class RendererTest(unittest.TestCase):
         self.assertIn("CATCHES", labels(on))
         self.assertNotIn("CATCHES", labels(off))
         self.assertNotIn("DROPPED", labels(off))
-        self.assertEqual(len(team_data(fielding=False)["sections"]), 2)
-        self.assertEqual(len(team_data(fielding=True)["sections"]), 3)
-        # And the stats page draws two wide columns instead of leaving a gap.
+        self.assertEqual(len(team_data(fielding=False)["sections"]), 3)
+        self.assertEqual(len(team_data(fielding=True)["sections"]), 4)
+        # The remaining ranking panels expand into the fielding column's space.
         r_on, r_off = ti.TeamPageRenderer(team_data()), ti.TeamPageRenderer(team_data(fielding=False))
         self.assertNotEqual(r_on.render(2), r_off.render(2))
         right = page(r_off, 2).crop((1400, 300, 1540, 840)).getcolors(10 ** 6)
@@ -215,6 +217,10 @@ class ScopingTest(unittest.TestCase):
                 expected["CATCHES"] = 2
             self.assertEqual(ranks, expected)
             self.assertEqual([p["value"] for p in data["leaders"][:2]], [70, 2])
+            self.assertEqual(lb.player_ranks(1, "Season 4", 10, fielding_enabled=fielding)["fantasy"], ranks["POINTS"])
+            sections = [section["title"] for section in data["sections"]]
+            self.assertEqual(sections, ["BATTING", "BOWLING"] + (["FIELDING"] if fielding else []) + ["FANTASY"])
+            self.assertEqual(data["sections"][-1]["top"][0]["player"]["uid"], 10)
 
 
 if __name__ == "__main__":
@@ -270,3 +276,38 @@ class StandingHistoryTest(unittest.TestCase):
         self.assertEqual([(m["opp"], m["result"]) for m in gamma], [("Alpha", "L"), ("Beta", "L")])
         self.assertEqual(self.cog.team_history(1, "Nobody"), [])
         self.assertEqual(self.cog.team_history(2, "Alpha"), [])
+
+
+class PlannerHistoryTest(unittest.TestCase):
+    def test_saved_stage_uses_official_ranking_and_recorded_results(self):
+        from cogs import match_scores, tournament_bridge, tournament_planner as planner
+
+        def make_season(method):
+            plan = planner.validate_plan(f"{method} season", ["Alpha", "Beta"], [
+                dict(competition="Cup", name="League", source="all", kind="league", groups=1, legs=1, top=1),
+            ])
+            stage = plan["stages"][0]
+            stage["ranking"] = method
+            planner.refresh(plan)
+            match = stage["fixtures"][0]
+            if method == "nrr":
+                score = match_scores.parse_form("Alpha", "Beta", "150/6 20.0", "120/8 20.0", "20", "none", "A")
+                planner.record_score(plan, match["id"], match_scores.payload(score))
+            planner.record_result(plan, match["id"], "a" if match["a"] == "Alpha" else "b")
+            return plan
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = planner.TournamentStore(Path(tmp) / "planner.db")
+            old = make_season("nrr")
+            old["stages"][0]["table_ranking"] = "rpwr"  # An alternate view never rewrites qualification history.
+            store.create(1, old)
+            store.create(2, make_season("nrr"))
+            season, revision, _ = store.current(1)
+            store.create(1, make_season("tiebreak"), expected=(season, revision))
+            bot = SimpleNamespace(get_cog=lambda name: SimpleNamespace(store=store) if name == "TournamentAdmin" else None)
+            current, past = tournament_bridge.team_history(bot, 1, " alpha ")
+        self.assertEqual((past["method"], past["metric"], past["status"], past["rank"], past["points"]),
+                         ("nrr", "+1.500", "Qualified", 1, 2))
+        self.assertEqual(past["matches"], [{"opp": "Beta", "result": "W", "own": "150/6", "theirs": "120/8"}])
+        self.assertEqual((current["method"], current["status"]), ("tiebreak", "Qualified"))
+        self.assertEqual(current["matches"], [{"opp": "Beta", "result": "W", "own": None, "theirs": None}])

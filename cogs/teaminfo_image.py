@@ -2,10 +2,7 @@
 
 Pure Pillow, no Discord objects: the command gathers the data, this module draws it.
 
-Pages:
-  1  Overview   - hero banner, record ring, captain / vice-captain, team leaders
-  2  Team stats - batting / bowling / fielding totals with top-5 bar charts
-  3+ Squad      - ranked scoreboard table, 10 players per page
+Image pages cover the overview, team rankings, squad cards and tournament history.
 
 The whole colour theme is taken from the team's logo.
 """
@@ -554,6 +551,20 @@ def _profile_header(page, title, competition=None):
     d.line((48, 55, 1552, 55), fill=rule)
 
 
+def _profile_inset(page, box):
+    x1, y1, x2, y2 = box
+    base = page.image.getpixel(((x1 + x2) // 2, (y1 + y2) // 2))
+    page.d.rounded_rectangle(box, radius=12, fill=_mix(base, (6, 10, 18), 0.38))
+
+
+def _profile_cells(d, x, y, width, cells, size=26):
+    col = width / len(cells)
+    for i, (label, value, color) in enumerate(cells):
+        sx = x + i * col
+        _profile_text(d, (sx, y), label, col - 7, 14, 12, MUTED, kind="bold")
+        _profile_text(d, (sx, y + 21), value, col - 7, size, 17, MUTED if value == "—" else color)
+
+
 def _overview_player(page, box, who, label, color, avatar_img, fielding):
     x1, y1, x2, _ = box
     d = page.d
@@ -717,45 +728,67 @@ def _page_overview(data, theme, avatars, number, total_pages):
 
 # --------------------------------------------------------------------------- team stats
 
+def _team_page_heading(page, data, title, *, competition=True, detail=None):
+    theme = page.theme
+    _profile_header(page, title, data.get("competition") if competition else None)
+    _profile_badge(page, (50, 78), theme["logo"], 43, theme["accent"], data["name"][:1], contain=True)
+    _profile_text(page.d, (118, 83), data["name"].upper(), 1080, 42, 25)
+    if detail:
+        _text(page.d, (1550, 105), detail, 17, theme["accent2"], "rm")
+
+
+def _team_stat_panel(page, box, section, avatars):
+    d = page.d
+    x1, y1, x2, y2 = box
+    color = section["color"]
+    left, right = x1 + 24, x2 - 24
+    (label, value), *details = section["tiles"]
+    _text(d, (left, y1 + 23), section["title"], 24, color, "lt", "head")
+    _profile_text(d, (left, y1 + 73), value, right - left, 62, 31, color)
+    _text(d, (left, y1 + 128), label, 16, MUTED, "lt")
+
+    _profile_inset(page, (left - 4, y1 + 159, right + 4, y1 + 234))
+    _profile_cells(d, left + 11, y1 + 172, right - left - 16, [(k, v, WHITE) for k, v in details], size=29)
+    _text(d, (left, y1 + 258), section["list_title"], 15, MUTED, "lt")
+    top = section["top"][:5]
+    if not top:
+        _text(d, ((x1 + x2) / 2, y1 + 453), "No recorded player stats", 20, MUTED, "mm")
+        return
+    signed = any(item["value"] < 0 for item in top)
+    peak = max(abs(item["value"]) for item in top) or 1
+    for i, item in enumerate(top):
+        y = y1 + 286 + i * 80
+        who = item["player"]
+        _profile_inset(page, (left - 4, y, right + 4, y + 66))
+        _text(d, (left + 15, y + 35), f"{i + 1:02}", 17, color if i == 0 else MUTED, "mm", "head")
+        _profile_badge(page, (left + 36, y + 13), avatars.get(("p", who["uid"])), 34, color, who["name"][:1])
+        tx = left + 91
+        value_room = min(98, max(32, d.textlength(str(item["label"]), font=font(24, "head")) + 8))
+        _profile_text(d, (tx, y + 12), who["name"], right - tx - value_room - 9, 22, 16)
+        _profile_text(d, (right - 8, y + 10), item["label"], value_room, 24, 16, color, "rt")
+        bar_left, bar_right = tx, right - 9
+        track = _profile_rule(page.theme)
+        d.rounded_rectangle((bar_left, y + 46, bar_right, y + 52), radius=3, fill=track)
+        zero = (bar_left + bar_right) / 2 if signed else bar_left
+        bar_end = zero + (bar_right - zero) * item["value"] / peak
+        if abs(bar_end - zero) >= 1:
+            d.rounded_rectangle((min(zero, bar_end), y + 46, max(zero, bar_end), y + 52),
+                                radius=3, fill=color if i == 0 else _mix(color, track, 0.25))
+        if signed:
+            d.line((zero, y + 44, zero, y + 54), fill=MUTED)
+
+
 def _page_stats(data, theme, avatars, number, total_pages):
     page = _Page(theme)
     sections = data["sections"]
-    count = max(1, len(sections))
-    gap = 30
-    width = (1500 - gap * (count - 1)) // count
-    columns = [(50 + i * (width + gap), 132, 50 + i * (width + gap) + width, 852) for i in range(count)]
-    for box in columns:
-        page.card(box, 26)
-    _chrome(page, data, number, total_pages, "TEAM STATS")      # seals the header and the columns together
-    d = page.d
-    for box, section in zip(columns, sections):
-        x1, y1, x2, y2 = box
-        color = section["color"]
-        d.rounded_rectangle((x1+28, y1+26, x1+78, y1+32), radius=3, fill=color)
-        _text(d, (x1+28, y1+44), section["title"], 34, color, kind="head")
-        tile_w = (x2 - x1 - 56) / 3
-        for i, (label, value) in enumerate(section["tiles"]):
-            tx = x1 + 28 + i*tile_w
-            _text(d, (tx, y1+104), label, 13, MUTED)
-            _text(d, (tx, y1+122), value, 40, WHITE, kind="head")
-        d.line((x1+28, y1+190, x2-28, y1+190), fill=(40, 58, 92), width=1)
-        _text(d, (x1+28, y1+204), section["list_title"], 14, DIM)
-        top = section["top"]
-        peak = max([item["value"] for item in top] + [1])
-        if not top:
-            _text(d, ((x1+x2)/2, y1+420), "NO RECORDS YET", 20, DIM, "mm")
-        for i, item in enumerate(top[:5]):
-            ry = y1 + 240 + i*92
-            who = item["player"]
-            badge = _round_image(avatars.get(("p", who["uid"])), 54, ring=color if i == 0 else None, ring_w=3, initial=who["name"][:1])
-            _paste(page.image, badge, (x1+28, ry+2))
-            _text(d, (x1+100, ry), _clip(d, who["name"], min(330, x2-x1-230), 22), 22, WHITE)
-            _text(d, (x2-28, ry-2), item["label"], 28, color if i == 0 else WHITE, "ra", "head")
-            bar_x, bar_w = x1+100, x2-28-(x1+100)
-            d.rounded_rectangle((bar_x, ry+38, bar_x+bar_w, ry+48), radius=5, fill=(30, 44, 72))
-            fill_w = max(10, int(bar_w * item["value"] / peak)) if item["value"] > 0 else 0
-            if fill_w:
-                d.rounded_rectangle((bar_x, ry+38, bar_x+fill_w, ry+48), radius=5, fill=color if i == 0 else _darken(color, 0.25))
+    gap = 18
+    width = (1504 - gap * (len(sections) - 1)) / max(1, len(sections))
+    boxes = [(round(48 + i * (width + gap)), 144, round(48 + i * (width + gap) + width), 852)
+             for i in range(len(sections))]
+    _profile_surfaces(page, [(box, section["color"]) for box, section in zip(boxes, sections)])
+    _team_page_heading(page, data, "TEAM STATS")
+    for box, section in zip(boxes, sections):
+        _team_stat_panel(page, box, section, avatars)
     _footer(page, data, number, total_pages)
     return page.image
 
@@ -785,106 +818,112 @@ def _player_stat_rows(who, fielding):
 
 
 def _squad_card(page, box, who, rank, accent, avatar_img, fielding):
-    x1, y1, x2, y2 = box
+    x1, y1, x2, _ = box
     d = page.d
-    top3 = rank <= 3
-    d.rounded_rectangle((x1, y1 + 20, x1 + 8, y2 - 20), radius=4, fill=accent if top3 else (44, 66, 104))
-    badge = _round_image(avatar_img, 80, ring=accent if top3 else None, ring_w=4, initial=who["name"][:1])
-    _paste(page.image, badge, (x1 + 26, y1 + 20))
-    d.ellipse((x1 + 12, y1 + 12, x1 + 44, y1 + 44), fill=accent if top3 else (34, 50, 82))
-    _text(d, (x1 + 28, y1 + 29), rank, 15, (12, 18, 32) if top3 else WHITE, "mm")
-    tx = x1 + 128
-    name_room = x2 - tx - 120
-    _text(d, (tx, y1 + 24), _clip(d, who["name"], name_room, 24, "head"), 24, WHITE, kind="head")
-    _text(d, (tx, y1 + 58), "@" + _clip(d, who.get("handle", who["name"]), name_room, 15, "reg"), 15, MUTED, kind="reg")
+    left, right = x1 + 22, x2 - 22
+    tx = left + 92
+    _profile_badge(page, (left + 2, y1 + 25), avatar_img, 69, accent, who["name"][:1])
+    _profile_text(d, (tx, y1 + 25), who["name"], right - tx - 120, 31, 19)
     if who.get("role"):
-        _pill(d, tx, y1 + 82, "CAPTAIN" if who["role"] == "C" else "VICE-CAPTAIN", 12, fill=accent, fg=(12, 18, 32), pad=10, h=24)
-    _text(d, (x2 - 24, y1 + 22), "FANTASY", 12, MUTED, "ra")
-    _text(d, (x2 - 24, y1 + 38), _dash(0, who["matches"] > 0, _num(who["fantasy"])), 46, GOLD if who["matches"] else DIM, "ra", "head")
-    rows = _player_stat_rows(who, fielding)
-    top, bottom = y1 + 122, y2 - 14
-    step = (bottom - top) / len(rows)
-    for r, cells in enumerate(rows):
-        ry = top + r * step
-        d.line((x1 + 26, ry - 6, x2 - 24, ry - 6), fill=(34, 50, 82), width=1)
-        col = (x2 - x1 - 50) / 4
-        for c, (label, value, color) in enumerate(cells):
-            cx = x1 + 26 + c * col
-            _text(d, (cx, ry + 6), label, 12, DIM)
-            shade = DIM if value == "—" else color
-            _text(d, (cx, ry + 24), _clip(d, value, col - 8, 30, "head"), 30, shade, kind="head")
+        _text(d, (tx, y1 + 65), "CAPTAIN" if who["role"] == "C" else "VICE-CAPTAIN", 15, accent, "lt")
+    else:
+        handle = "@" + str(who.get("handle") or who["name"]).lstrip("@")
+        _profile_text(d, (tx, y1 + 65), handle, right - tx - 120, 15, 13, MUTED, kind="reg")
+    _text(d, (right, y1 + 22), f"SQUAD #{rank}", 14, MUTED, "rt")
+    fantasy = _overview_score(who["fantasy"]) if who["matches"] or who["fantasy"] else "—"
+    _profile_text(d, (right, y1 + 48), fantasy, 116, 39, 23, MUTED if fantasy == "—" else GOLD, "rt")
+    _text(d, (right, y1 + 86), "FANTASY PTS", 13, MUTED, "rt")
+
+    batting, bowling, extras = _player_stat_rows(who, fielding)
+    for i, (label, color, line) in enumerate([("BATTING", CORAL, batting[1:] + extras[:1]), ("BOWLING", VIOLET, bowling)]):
+        y = y1 + 120 + i * 75
+        _profile_inset(page, (left - 4, y, right + 4, y + 67))
+        _text(d, (left + 10, y + 34), label, 13, color, "lm")
+        _profile_cells(d, left + 92, y + 11, right - left - 95, line, size=26)
+
+    summary = [("MATCHES", batting[0][1], WHITE)] + extras[1:]
+    _profile_cells(d, left + 8, y1 + 281, right - left - 6, summary, size=24)
 
 
 def _page_squad(data, theme, avatars, number, total_pages, players, first_rank):
     page = _Page(theme)
     accent = theme["accent"]
     fielding = data.get("fielding_enabled", True)
-    boxes = [(50 + c * 510, 126 + r * 376, 530 + c * 510, 126 + r * 376 + 350) for r in range(2) for c in range(3)]
-    for box in boxes[:max(1, len(players))]:
-        page.card(box, 24)
-    _chrome(page, data, number, total_pages, "SQUAD")
-    d = page.d
+    boxes = [(48 + c * 508, 144 + r * 363, 536 + c * 508, 489 + r * 363) for r in range(2) for c in range(3)]
+    surfaces = [(box, None) for box in boxes[:len(players)]] if players else [((48, 144, 1552, 852), None)]
+    _profile_surfaces(page, surfaces)
+    _team_page_heading(page, data, "SQUAD", detail=f"{data['roster_size']} / {data['roster_max']} PLAYERS")
     for i, (box, who) in enumerate(zip(boxes, players)):
         _squad_card(page, box, who, first_rank + i, accent, avatars.get(("p", who["uid"])), fielding)
     if not players:
-        _text(d, (800, 480), "NO PLAYERS IN THIS TEAM YET", 28, DIM, "mm")
+        _text(page.d, (800, 480), "No players in this squad yet", 28, MUTED, "mm")
     _footer(page, data, number, total_pages)
     return page.image
 
 
 # --------------------------------------------------------------------------- tournament history
 
-def _history_block(page, box, entry, accent, accent2):
+def _history_block(page, box, entry):
     x1, y1, x2, y2 = box
     d = page.d
-    d.rounded_rectangle((x1, y1 + 18, x1 + 8, y2 - 18), radius=4, fill=accent)
-    stage = entry.get("stage") or "Stage"
-    _text(d, (x1 + 30, y1 + 20), _clip(d, str(stage).upper(), 420, 26, "head"), 26, WHITE, kind="head")
-    sub = "  •  ".join(str(x).upper() for x in (entry.get("competition_label"), entry.get("group")) if x)
-    _text(d, (x1 + 30, y1 + 58), _clip(d, sub, 420, 15), 15, accent)
-    _text(d, (x1 + 30, y1 + 92), "RANK", 12, DIM)
-    _text(d, (x1 + 30, y1 + 108), f"#{entry['rank']}", 52, accent, kind="head")
-    _text(d, (x1 + 30 + 120, y1 + 140), f"OF {entry['of']}", 16, MUTED)
-    cells = [("W", entry["won"], WIN), ("L", entry["lost"], LOSS), ("PTS", entry["points"], accent2)]
-    if entry.get("tied"):
-        cells.insert(2, ("T", entry["tied"], GOLD))
-    if entry.get("no_results"):
-        cells.insert(-1, ("NR", entry["no_results"], MUTED))
-    cx = x1 + 270
-    for label, value, color in cells:
-        _text(d, (cx, y1 + 92), label, 12, DIM)
-        _text(d, (cx, y1 + 108), value, 34, color, kind="head")
-        cx += 70
+    accent, accent2 = page.theme["accent"], page.theme["accent2"]
+    lx, mx = x1 + 26, x1 + 792
+    context = "  •  ".join(str(v).upper() for v in dict.fromkeys(
+        (entry.get("season"), entry.get("competition_label"), entry.get("group"))) if v)
+    _profile_text(d, (lx, y1 + 20), context, 741, 15, 13, accent2, kind="bold")
+    _profile_text(d, (lx, y1 + 46), entry.get("stage") or "Stage", 741, 36, 23)
+    status = entry.get("status") or "Qualification unrecorded"
+    shade = WIN if status in ("Qualified", "Stage winner") else LOSS if status == "Eliminated" else MUTED
+    _profile_text(d, (lx, y1 + 92), status.upper(), 730, 14, 12, shade, kind="bold")
+    _profile_inset(page, (lx - 5, y1 + 120, mx - 26, y2 - 20))
+    cells = [
+        ("RANK", f"{entry['rank']} / {entry['of']}" if entry.get("rank") else "—", accent2),
+        ("POINTS", entry.get("points", "—"), accent2),
+        ("WON", entry["won"], WIN), ("LOST", entry["lost"], LOSS),
+    ]
+    if entry.get("tied") or entry.get("no_results"):
+        cells.append(("TIED / NR", f"{entry.get('tied', 0)} / {entry.get('no_results', 0)}", WHITE))
     method = entry.get("method")
-    if method in METRIC_LABELS:
-        _text(d, (x1 + 270, y1 + 160), METRIC_LABELS[method], 12, DIM)
-        _text(d, (x1 + 270, y1 + 176), entry.get("metric") or "N/A", 28, WHITE, kind="head")
-    mx = x1 + 700
-    _text(d, (mx, y1 + 20), "RECORDED MATCHES", 13, DIM)
+    if method:
+        label = METRIC_LABELS.get(method, "RANKING")
+        if entry.get("legacy"):
+            label = "TABLE NOW" if method == "tiebreak" else f"TABLE NOW · {label}"
+        cells.append((label, "TBS" if method == "tiebreak" else (entry.get("metric") or "N/A"), WHITE))
+    _profile_cells(d, lx + 13, y1 + 136, mx - lx - 51, cells, size=28)
+    d.line((mx - 15, y1 + 21, mx - 15, y2 - 22), fill=_profile_rule(page.theme))
+    _text(d, (mx + 7, y1 + 23), "RECORDED MATCHES", 15, MUTED, "lt")
     matches = entry.get("matches") or []
     if not matches:
-        _text(d, (mx, y1 + 56), "No scorecards recorded for this stage.", 16, DIM, kind="reg")
+        _text(d, (mx + 7, y1 + 63), "No match results recorded", 18, MUTED, "lt", "reg")
     colors = {"W": WIN, "L": LOSS, "T": GOLD, "NR": MUTED}
-    for i, m in enumerate(matches[-5:][::-1]):
-        ry = y1 + 48 + i * 31
-        _pill(d, mx, ry, m["result"], 13, fill=colors.get(m["result"], MUTED), fg=(10, 16, 28), pad=8, h=24)
-        _text(d, (mx + 52, ry + 12), "vs " + _clip(d, m["opp"], 260, 17), 17, WHITE, "lm")
-        _text(d, (x2 - 26, ry + 12), f"{m['own']}  –  {m['theirs']}", 17, STEEL, "rm")
+    for i, match in enumerate(reversed(matches[-5:])):
+        y = y1 + 51 + i * 30
+        result = match["result"]
+        _pill(d, mx + 7, y, result, 13, fill=_mix((11, 17, 28), colors.get(result, MUTED), 0.22),
+              fg=colors.get(result, MUTED), pad=9, h=23)
+        _profile_text(d, (mx + 62, y + 11), match["opp"], x2 - mx - 244, 18, 14, WHITE, "lm")
+        own, theirs = match.get("own"), match.get("theirs")
+        score = f"{own}  –  {theirs}" if own is not None and theirs is not None else "—"
+        _profile_text(d, (x2 - 25, y + 11), score, 150, 18, 14, STEEL, "rm")
 
 
 def _page_history(data, theme, avatars, number, total_pages, entries):
     page = _Page(theme)
-    accent, accent2 = theme["accent"], theme["accent2"]
-    boxes = [(50, 126 + i * 242, 1550, 126 + i * 242 + 228) for i in range(STAGES_PER_HISTORY_PAGE)]
-    for box in boxes[:max(1, len(entries))]:
-        page.card(box, 24)
-    _chrome(page, data, number, total_pages, "TOURNAMENT HISTORY")
-    d = page.d
-    for box, entry in zip(boxes, entries):
-        _history_block(page, box, entry, accent, accent2)
-    if not entries:
-        _text(d, (800, 470), "NO TOURNAMENT HISTORY YET", 28, DIM, "mm")
-        _text(d, (800, 512), "Stages appear here once the team is placed in a group.", 18, DIM, "mm", "reg")
+    boxes = [(96, 144 + i * 242, 1552, 368 + i * 242) for i in range(len(entries))]
+    surfaces = [(box, None) for box in boxes] if entries else [((48, 144, 1552, 852), None)]
+    _profile_surfaces(page, surfaces)
+    _team_page_heading(page, data, "TOURNAMENT HISTORY", competition=False)
+    d, accent = page.d, theme["accent"]
+    if boxes:
+        x = 68
+        d.line((x, boxes[0][1] + 36, x, boxes[-1][1] + 36), fill=_profile_rule(theme), width=2)
+        for box, entry in zip(boxes, entries):
+            cy = box[1] + 36
+            d.line((x, cy, box[0], cy), fill=_profile_rule(theme))
+            d.ellipse((x - 6, cy - 6, x + 6, cy + 6), fill=accent)
+            _history_block(page, box, entry)
+    else:
+        _text(d, (800, 488), "No tournament stages recorded", 28, MUTED, "mm")
     _footer(page, data, number, total_pages)
     return page.image
 

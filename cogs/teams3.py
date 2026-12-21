@@ -1125,6 +1125,11 @@ class TeamCommandsB:
             standing = points_cog.team_standing(guild.id, team["name"])
             if hasattr(points_cog, "team_history"):
                 history = points_cog.team_history(guild.id, team["name"])
+        from . import tournament_bridge
+        history = tournament_bridge.team_history(self.bot, guild.id, team["name"]) + [
+            dict(entry, legacy=True, competition_label=comps.label(self.db, guild.id, entry["competition"]))
+            for entry in history
+        ]
         competition = (standing or {}).get("competition") or comps.default(self.db, guild.id)
         settings = (standing or {}).get("settings") or comp_settings.get(self.db, guild.id, competition)
         fielding_on = bool(settings.fielding_enabled)
@@ -1240,6 +1245,23 @@ class TeamCommandsB:
                            ("EFFICIENCY", f"{efficiency:.0f}%" if catches + drops else "—")],
                  "list_title": "TOP FIELDERS",
                  "top": [{"player": p, "value": p["catches"], "label": str(p["catches"])} for p in top("catches")]})
+        fantasy_scores = []
+        for uid in total_ids:
+            rows = stat_rows.get(uid, [])
+            caught, dropped = fielding.get(uid, (0, 0))
+            if rows or caught or dropped:
+                score = by_uid[uid]["fantasy"] if uid in by_uid else fantasy_raw_points(rows)[2] + caught * 5 - dropped * 10
+                fantasy_scores.append(score)
+        fantasy_total = sum(fantasy_scores)
+        sections.append({
+            "title": "FANTASY", "color": (255, 206, 90),
+            "tiles": [("POINTS", f"{fantasy_total:,.1f}" if fantasy_scores else "—"),
+                      ("AVG / PLAYER", f"{fantasy_total / len(fantasy_scores):,.1f}" if fantasy_scores else "—"),
+                      ("PLAYERS", str(len(fantasy_scores)))],
+            "list_title": "FANTASY RANKINGS",
+            "top": [{"player": p, "value": p["fantasy"], "label": f"{p['fantasy']:,.1f}"}
+                    for p in top("fantasy", predicate=lambda p: p["matches"] or p["catches"] or p["dropped"])],
+        })
         categories = [
             ("TOP RUN SCORER", (255, 128, 94), "runs", "runs", "RUNS",
              lambda p: [("AVERAGE", f"{p['bat_avg']:.1f}"), ("STRIKE RATE", f"{p['strike_rate']:.1f}")]),
