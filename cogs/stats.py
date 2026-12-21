@@ -13,6 +13,7 @@ import discord
 from discord.ext import commands
 
 from .utility import BOT_OWNER_ID, owner_or_whitelisted
+from . import comp_settings
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 
@@ -1530,6 +1531,17 @@ def make_stats_image_experience(
     output.seek(0)
     return output
 
+def make_stats_image_design6_legacy(member, rows, avatar=None, fielding_points=0, catches_caught=0,
+                                    catches_dropped=0, recent_matches=None, ranks=None):
+    """The previous Design 6 ("analytics") renderer, kept unchanged as the backup.
+
+    ``make_stats_image_experience(design=6)`` is the original code path; the premium card in
+    ``stats_design6`` replaces it for +stats and falls back to this one if it ever fails."""
+    return make_stats_image_experience(
+        member, rows, 6, avatar=avatar, fielding_points=fielding_points, catches_caught=catches_caught,
+        catches_dropped=catches_dropped, recent_matches=recent_matches, ranks=ranks)
+
+
 def make_form_graph_image(member, graph_rows, avatar=None):
     """Design 6, page 2: one full-size line graph of fantasy points per match.
 
@@ -2753,6 +2765,23 @@ class Stats(commands.Cog):
         caught, dropped = (int(row[0]), int(row[1])) if row else (0, 0)
         return caught, dropped, caught * 5 - dropped * 10
 
+    async def _design6_team_context(self, ctx, member):
+        """Team name, logo bytes and role colour for the Design 6 card (all optional, never raises)."""
+        info = {"team_name": None, "team_logo": None, "team_color": None}
+        try:
+            name = get_player_team_name(member)
+            if name and name != "NO TEAM CONNECTED":
+                info["team_name"] = name
+                info["team_color"] = player_team_color(member)
+                teams = self.bot.get_cog("TeamRegistration")
+                if teams is not None:
+                    team, error = teams._resolve_team(ctx.guild.id, name)
+                    if team is not None and not error:
+                        info["team_logo"] = await asyncio.wait_for(teams._team_logo_bytes(ctx, team), timeout=12)
+        except Exception as exc:
+            print(f"[stats] Design 6 team context unavailable: {type(exc).__name__}: {exc}", flush=True)
+        return info
+
     @staticmethod
     async def _drop_loading_message(message):
         """Remove the temporary "Preparing player stats..." message (best effort)."""
@@ -3503,6 +3532,12 @@ class Stats(commands.Cog):
             ctx.guild.id, member.id, competition
         )
         batter_drops, batter_taken = self.get_batter_catches(ctx.guild.id, member.id, competition)
+        # Fielding is a per-competition setting (+setranking): when it is off nothing about catches is shown
+        # or added to the fantasy total for this competition.
+        fielding_enabled = comp_settings.fielding_enabled(self.db, ctx.guild.id, competition)
+        if not fielding_enabled:
+            catches_caught = catches_dropped = fielding_points = 0
+            batter_drops = batter_taken = 0
 
         try:
             if design in (4, 5, 6):
@@ -3532,13 +3567,26 @@ class Stats(commands.Cog):
                     # until the user actually selects Form Graph.
                     graph_rows = self.get_form_graph_rows(ctx.guild.id, member, rows, competition)
                     from .h2h import render_png
-                    image = await render_png(
-                        make_stats_image_experience, member, rows, design,
-                        avatar=avatar, fielding_points=fielding_points,
-                        catches_caught=catches_caught,
-                        catches_dropped=catches_dropped,
-                        recent_matches=recent_match_cards, ranks=ranks,
-                    )
+                    team_info = await self._design6_team_context(ctx, member)
+                    try:
+                        from . import stats_design6
+                        image = await render_png(
+                            stats_design6.render, member, rows,
+                            avatar=avatar, fielding_points=fielding_points,
+                            catches_caught=catches_caught, catches_dropped=catches_dropped,
+                            fielding_enabled=fielding_enabled, recent_matches=recent_match_cards, ranks=ranks,
+                            competition_label=comps.label(self.db, ctx.guild.id, competition),
+                            guild_name=display_brand(ctx.guild), **team_info,
+                        )
+                    except Exception as exc:   # never leave the player without a card
+                        print(f"[stats] Design 6 premium render failed, using the previous renderer: "
+                              f"{type(exc).__name__}: {exc}", flush=True)
+                        image = await render_png(
+                            make_stats_image_design6_legacy, member, rows,
+                            avatar=avatar, fielding_points=fielding_points,
+                            catches_caught=catches_caught, catches_dropped=catches_dropped,
+                            recent_matches=recent_match_cards, ranks=ranks,
+                        )
                 else:
                     from .h2h import render_png
                     image = await render_png(
@@ -3802,9 +3850,9 @@ class Stats(commands.Cog):
             value=(
                 f"**Innings:** `{t['matches']}`\n"
                 f"**Runs:** `{t['runs']}`\n"
-                f"**Catches dropped (as batter):** `{batter_drops}`\n"
-                f"**Catches taken (as batter):** `{batter_taken}`\n"
-                f"**Balls played:** `{t['balls_faced']}`\n"
+                + (f"**Catches dropped (as batter):** `{batter_drops}`\n"
+                   f"**Catches taken (as batter):** `{batter_taken}`\n" if fielding_enabled else "")
+                + f"**Balls played:** `{t['balls_faced']}`\n"
                 f"**Strike rate:** `{t['strike_rate']:.2f}`\n"
                 f"**Average:** `{t['bat_avg']:.2f}`\n"
                 f"**50s:** `{fifties}`\n"
@@ -3832,15 +3880,16 @@ class Stats(commands.Cog):
             ),
             inline=True,
         )
-        deep_embed.add_field(
-            name="<:gloves_ios:1564891803067613245> **__FIELDING__**",
-            value=(
-                f"**Catches caught:** `{catches_caught}`\n"
-                f"**Catches dropped:** `{catches_dropped}`\n"
-                f"**Fantasy points:** `{fielding_points:.2f}`"
-            ),
-            inline=True,
-        )
+        if fielding_enabled:
+            deep_embed.add_field(
+                name="<:gloves_ios:1564891803067613245> **__FIELDING__**",
+                value=(
+                    f"**Catches caught:** `{catches_caught}`\n"
+                    f"**Catches dropped:** `{catches_dropped}`\n"
+                    f"**Fantasy points:** `{fielding_points:.2f}`"
+                ),
+                inline=True,
+            )
         deep_embed.add_field(
             name="<:Crown:1561296003104243803> **__TOTAL FANTASY POINTS__**",
             value=f"**`{total_points:.2f}`**",
