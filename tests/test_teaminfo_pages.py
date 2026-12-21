@@ -27,24 +27,27 @@ class RendererTest(unittest.TestCase):
                 self.assertEqual(page(r, n).size, (ti.W, ti.H), (method, n))
 
     def test_pagination_counts(self):
-        r = ti.TeamPageRenderer(team_data(players=14))        # 6 + 6 + 2 cards, 4 stages -> 2 history pages
-        self.assertEqual((r.squad_pages, r.history_pages), (3, 2))
-        self.assertEqual(r.page_count, 2 + 3 + 2)
-        self.assertEqual(r.first_history, 6)
-        r = ti.TeamPageRenderer(team_data(players=6, history=False))
+        r = ti.TeamPageRenderer(team_data(players=14))        # 4 + 4 + 4 + 2 cards, 4 stages -> 2 history pages
+        self.assertEqual((r.squad_pages, r.history_pages), (4, 2))
+        self.assertEqual(r.page_count, 2 + 4 + 2)
+        self.assertEqual(r.first_history, 7)
+        r = ti.TeamPageRenderer(team_data(players=4, history=False))
         self.assertEqual((r.squad_pages, r.history_pages), (1, 1))
-        r = ti.TeamPageRenderer(team_data(players=7))
+        r = ti.TeamPageRenderer(team_data(players=5))
         self.assertEqual(r.squad_pages, 2)
         r = ti.TeamPageRenderer(team_data(players=0))
         self.assertEqual(r.squad_pages, 1)                     # an empty squad still gets a page
         for n in range(1, r.page_count + 1):
             page(r, n)
 
-    def test_squad_cards_follow_fantasy_rank_with_six_per_page(self):
+    def test_squad_cards_keep_continuous_fantasy_ranks_with_four_per_page(self):
         r = ti.TeamPageRenderer(team_data(players=14))
-        self.assertEqual([len(c) for c in r.chunks], [6, 6, 2])
+        self.assertEqual([len(c) for c in r.chunks], [4, 4, 4, 2])
         order = [p["fantasy"] for chunk in r.chunks for p in chunk]
         self.assertEqual(order, sorted(order, reverse=True))
+        with patch.object(ti, "_squad_card", wraps=ti._squad_card) as draw_card:
+            page(r, r.first_squad + 1)
+        self.assertEqual([call.args[3] for call in draw_card.call_args_list], [5, 6, 7, 8])
 
     def test_fielding_disabled_removes_every_fielding_element(self):
         on = ti._player_stat_rows(team_data()["players"][0], True)
