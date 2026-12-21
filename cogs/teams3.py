@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 import discord
 from .brand import display_brand
 from PIL import Image
+from . import competitions as comps, comp_settings
 from .teaminfo_image import TeamPageRenderer, render_team_pages
 from discord.ext import commands
 
@@ -144,10 +145,16 @@ class TeamInfoMixedView(discord.ui.View):
         self.previous.disabled = self.index == 0
         self.next.disabled = self.index >= self.page_count - 1
         self.counter.label = f"{self.index + 1}/{self.page_count}"
-        active = 0 if self.index == 0 else (1 if self.index == 1 else (2 if self.index == 2 else 3))
-        for position, button in enumerate((self.roster_btn, self.overview_btn, self.stats_btn, self.squad_btn)):
+        first_history = 1 + self.renderer.first_history      # embed page 0, then renderer pages 1..n
+        if self.index < 3:
+            active = self.index
+        elif self.index < first_history:
+            active = 3
+        else:
+            active = 4
+        for position, button in enumerate((self.roster_btn, self.overview_btn, self.stats_btn,
+                                           self.squad_btn, self.history_btn)):
             button.style = discord.ButtonStyle.success if position == active else discord.ButtonStyle.secondary
-        self.squad_btn.disabled = self.page_count < 4
 
     async def interaction_check(self, interaction):
         if interaction.user.id != self.owner_id:
@@ -207,6 +214,10 @@ class TeamInfoMixedView(discord.ui.View):
     @discord.ui.button(label="Squad", emoji="👥", style=discord.ButtonStyle.secondary, row=1)
     async def squad_btn(self, interaction, button):
         await self._show(interaction, 3)
+
+    @discord.ui.button(label="History", emoji="🏆", style=discord.ButtonStyle.secondary, row=1)
+    async def history_btn(self, interaction, button):
+        await self._show(interaction, 1 + self.renderer.first_history)
 
     async def on_timeout(self):
         async with self._page_lock:
@@ -1099,8 +1110,20 @@ class TeamCommandsB:
             total_ids = list(dict.fromkeys(member_ids + [int(row[0]) for row in historical]))
         except sqlite3.Error:
             total_ids = member_ids
-        stat_rows = self._team_stat_rows(guild.id, team)
-        fielding = self._team_fielding_totals(guild.id, team)
+        # Everything below is scoped to ONE competition: the one the team's current stage belongs
+        # to (the server default when it has no stage), with that competition's own settings.
+        points_cog = self.bot.get_cog("PointsTable")
+        standing = None
+        history = []
+        if points_cog is not None and hasattr(points_cog, "team_standing"):
+            standing = points_cog.team_standing(guild.id, team["name"])
+            if hasattr(points_cog, "team_history"):
+                history = points_cog.team_history(guild.id, team["name"])
+        competition = (standing or {}).get("competition") or comps.default(self.db, guild.id)
+        settings = (standing or {}).get("settings") or comp_settings.get(self.db, guild.id, competition)
+        fielding_on = bool(settings.fielding_enabled)
+        stat_rows = self._team_stat_rows(guild.id, team, competition)
+        fielding = self._team_fielding_totals(guild.id, team, competition) if fielding_on else {}
         captain_id = int(team["captain_id"])
         vice_id = int(team["vice_captain_id"]) if team["vice_captain_id"] else None
 
@@ -1203,32 +1226,34 @@ class TeamCommandsB:
                        ("OVERS", f"{balls // 6}.{balls % 6}" if balls else "0")],
              "list_title": "TOP WICKET TAKERS",
              "top": [{"player": p, "value": p["wickets"], "label": str(p["wickets"])} for p in top("wickets")]},
-            {"title": "FIELDING", "color": (62, 224, 172),
-             "tiles": [("CATCHES", str(catches)), ("DROPPED", str(drops)),
-                       ("EFFICIENCY", f"{efficiency:.0f}%" if catches + drops else "—")],
-             "list_title": "TOP FIELDERS",
-             "top": [{"player": p, "value": p["catches"], "label": str(p["catches"])} for p in top("catches")]},
         ]
+        if fielding_on:   # a disabled competition has no fielding section at all, not a panel of zeros
+            sections.append(
+                {"title": "FIELDING", "color": (62, 224, 172),
+                 "tiles": [("CATCHES", str(catches)), ("DROPPED", str(drops)),
+                           ("EFFICIENCY", f"{efficiency:.0f}%" if catches + drops else "—")],
+                 "list_title": "TOP FIELDERS",
+                 "top": [{"player": p, "value": p["catches"], "label": str(p["catches"])} for p in top("catches")]})
         leaders = []
         for label, color, key, unit, builder in [
             ("TOP RUN SCORER", (255, 128, 94), "runs", "RUNS",
              lambda p: f"AVG {p['bat_avg']:.1f}  •  SR {p['strike_rate']:.1f}"),
             ("TOP WICKET TAKER", (156, 128, 255), "wickets", "WICKETS",
              lambda p: f"ECON {p['economy']:.1f}  •  BEST {p['best']}"),
-            ("TOP FIELDER", (62, 224, 172), "catches", "CATCHES",
-             lambda p: f"DROPPED {p['dropped']}"),
+            ("FANTASY LEADER", (255, 206, 90), "fantasy", "POINTS",
+             lambda p: f"{p['matches']} MATCHES  •  {p['runs']} RUNS  •  {p['wickets']} WKTS"),
         ]:
             best_player = (top(key, 1) or [None])[0]
             leaders.append({
                 "label": label, "color": color, "player": best_player, "unit": unit,
-                "value": best_player[key] if best_player else 0,
+                "value": (round(best_player[key]) if key == "fantasy" else best_player[key]) if best_player else 0,
                 "sub": builder(best_player) if best_player else "",
             })
 
-        standing = None
-        points_cog = self.bot.get_cog("PointsTable")
-        if points_cog is not None and hasattr(points_cog, "team_standing"):
-            standing = points_cog.team_standing(guild.id, team["name"])
+        stadium = None
+        if points_cog is not None and hasattr(points_cog, "team_home_channel_id"):
+            channel = guild.get_channel(points_cog.team_home_channel_id(guild.id, team["name"]) or 0)
+            stadium = channel.name.replace("-", " ").replace("_", " ").title() if channel is not None else None
 
         team_color = None
         role_setting = self.db.execute(
@@ -1246,6 +1271,9 @@ class TeamCommandsB:
             "players": players, "captain": by_uid.get(captain_id), "vice": by_uid.get(vice_id) if vice_id else None,
             "roster_size": len(ordered_ids), "roster_max": self._max_players(guild.id),
             "standing": standing, "sections": sections, "leaders": leaders,
+            "competition": comps.label(self.db, guild.id, competition),
+            "ranking": settings.ranking, "fielding_enabled": fielding_on,
+            "stadium": stadium, "history": history,
             "totals": {
                 "runs": tt["runs"] if tt else None, "bat_avg": tt["bat_avg"] if tt else None,
                 "strike_rate": tt["strike_rate"] if tt else None, "wickets": tt["wickets"] if tt else None,
@@ -1468,8 +1496,8 @@ class TeamCommandsB:
         # A stolen player's whole record belongs to the team they play for now, not to the team they left.
         return str(transfers[-1]["new_team_name"])
 
-    def _team_stat_rows(self, guild_id, team):
-        """Main-tournament batting/bowling rows assigned to the team at match time."""
+    def _team_stat_rows(self, guild_id, team, competition="MAIN TOURNAMENT"):
+        """Batting/bowling rows of one competition assigned to the team at match time."""
         db = getattr(self.bot, "db", None)
         if db is None:
             return {}
@@ -1483,8 +1511,8 @@ class TeamCommandsB:
                    LEFT JOIN match_teams mt
                      ON mt.source_message_id=p.source_message_id AND mt.user_id=p.user_id
                    WHERE i.guild_id=?
-                     AND COALESCE(i.competition, 'MAIN TOURNAMENT')='MAIN TOURNAMENT'""",
-                (int(guild_id),),
+                     AND COALESCE(i.competition, 'MAIN TOURNAMENT')=?""",
+                (int(guild_id), competition),
             ).fetchall()
         except Exception:
             return {}
@@ -1517,8 +1545,8 @@ class TeamCommandsB:
             })
         return result
 
-    def _team_fielding_totals(self, guild_id, team):
-        """Imported main-tournament fielding totals attributed to the team at match time."""
+    def _team_fielding_totals(self, guild_id, team, competition="MAIN TOURNAMENT"):
+        """Imported fielding totals of one competition attributed to the team at match time."""
         db = getattr(self.bot, "db", None)
         if db is None:
             return {}
@@ -1531,9 +1559,9 @@ class TeamCommandsB:
                    LEFT JOIN match_teams mt
                      ON mt.source_message_id=f.source_message_id AND mt.user_id=f.user_id
                    WHERE i.guild_id=?
-                     AND COALESCE(i.competition, 'MAIN TOURNAMENT')='MAIN TOURNAMENT'
+                     AND COALESCE(i.competition, 'MAIN TOURNAMENT')=?
                    AND (f.catches_taken>0 OR f.catches_dropped>0)""",
-                (int(guild_id),),
+                (int(guild_id), competition),
             ).fetchall()
         except Exception:
             return {}
@@ -1564,7 +1592,10 @@ class TeamCommandsB:
 
         # Keep existing aggregate/live fielding totals for current players who have
         # never been transferred. Transferred players use match-level rows so their
-        # catches are not all reassigned to their latest team.
+        # catches are not all reassigned to their latest team. The aggregate table has no
+        # competition, so it only belongs to the main tournament.
+        if competition != "MAIN TOURNAMENT":
+            return result
         try:
             aggregate_rows = db.execute(
                 "SELECT user_id, catches_caught, catches_dropped FROM fielding_stats WHERE guild_id=?",

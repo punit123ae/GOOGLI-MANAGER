@@ -17,7 +17,9 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 W, H = 1600, 900
-ROWS_PER_SQUAD_PAGE = 10
+ROWS_PER_SQUAD_PAGE = 10      # roster/test pages
+CARDS_PER_SQUAD_PAGE = 6
+STAGES_PER_HISTORY_PAGE = 3
 DEFAULT_ACCENT = (70, 140, 255)
 CORAL, VIOLET, MINT, GOLD = (255, 128, 94), (156, 128, 255), (62, 224, 172), (255, 206, 90)
 WHITE, MUTED, DIM = (244, 248, 255), (150, 168, 196), (104, 124, 156)
@@ -151,8 +153,11 @@ def _open(data):
         return None
 
 
-def _round_image(source, size, ring=None, ring_w=5, initial="?", fill=(20, 30, 52)):
-    """Circular avatar/logo with an anti-aliased ring. `source` is a PIL image or None."""
+def _round_image(source, size, ring=None, ring_w=5, initial="?", fill=(20, 30, 52), contain=False):
+    """Circular avatar/logo with an anti-aliased ring. `source` is a PIL image or None.
+
+    ``contain`` keeps a whole (square, portrait or landscape) logo visible, padded, instead of
+    cropping it to fill the circle like an avatar."""
     ss = 3
     total = size + 2*ring_w if ring else size
     canvas = Image.new("RGBA", (total*ss, total*ss), (0, 0, 0, 0))
@@ -163,7 +168,13 @@ def _round_image(source, size, ring=None, ring_w=5, initial="?", fill=(20, 30, 5
     off = (total*ss - inner)//2
     cd.ellipse((off, off, off+inner-1, off+inner-1), fill=fill + (255,))
     if source is not None:
-        pic = ImageOps.fit(source, (inner, inner), method=Image.Resampling.LANCZOS)
+        if contain:
+            room = int(inner * 0.84)
+            logo = ImageOps.contain(source, (room, room), method=Image.Resampling.LANCZOS)
+            pic = Image.new("RGBA", (inner, inner), (0, 0, 0, 0))
+            pic.paste(logo, ((inner - logo.width) // 2, (inner - logo.height) // 2))
+        else:
+            pic = ImageOps.fit(source, (inner, inner), method=Image.Resampling.LANCZOS)
         mask = Image.new("L", (inner, inner), 0)
         ImageDraw.Draw(mask).ellipse((0, 0, inner-1, inner-1), fill=255)
         canvas.paste(pic, (off, off), ImageChops.multiply(mask, pic.getchannel("A")))
@@ -367,10 +378,11 @@ def _chrome(page, data, number, total, title):
     theme, accent = page.theme, page.theme["accent"]
     page.card((50, 22, 1550, 106), 24)
     d = page.seal()
-    badge = _round_image(theme["logo"], 58, ring=accent, ring_w=3, initial=data["name"][:1])
+    badge = _round_image(theme["logo"], 58, ring=accent, ring_w=3, initial=data["name"][:1], contain=True)
     _paste(page.image, badge, (72, 34))
     _text(d, (150, 29), f"TEAM PROFILE  •  {title}", 15, accent, kind="bold")
-    _text(d, (150, 53), data["name"].upper(), _fit(d, data["name"].upper(), 760, 36, 22, "head"), WHITE, kind="head")
+    _hs = _fit(d, data["name"].upper(), 960, 36, 22, "head")
+    _text(d, (150, 53), _clip(d, data["name"].upper(), 960, _hs, "head"), _hs, WHITE, kind="head")
     label = f"PAGE {number} / {total}"
     chip_w = int(d.textlength(label, font=font(20))) + 32
     _pill(d, 1550 - 24 - chip_w, 40, label, 20, fill=accent, fg=(12, 18, 32))
@@ -432,109 +444,150 @@ def _page_roster(data, theme, avatars, total_pages):
 
 # --------------------------------------------------------------------------- overview
 
-def _player_card(page, box, who, label, accent, avatar_img, stripe_color=None):
+METRIC_LABELS = {"rpwr": "RPWR", "nrr": "NRR"}
+STEEL = (178, 192, 214)
+
+
+def _record(standing):
+    """(played, won, lost, tied, no_results, win_rate) - the same played count as the +points table."""
+    if not standing:
+        return 0, 0, 0, 0, 0, 0.0
+    won, lost = standing["won"], standing["lost"]
+    tied, nr = standing.get("tied", 0), standing.get("no_results", 0)
+    played = won + lost + tied + nr
+    counted = played - nr
+    return played, won, lost, tied, nr, (won / counted if counted else 0.0)
+
+
+def _form_dots(d, x, y, results, size=34, gap=10):
+    colors = {"W": WIN, "L": LOSS, "T": GOLD, "NR": MUTED}
+    for i, result in enumerate(results[-5:]):
+        cx0 = x + i * (size + gap)
+        d.ellipse((cx0, y, cx0 + size, y + size), fill=colors.get(result, MUTED))
+        _text(d, (cx0 + size / 2, y + size / 2 + 1), result, 15 if len(result) == 1 else 12, (10, 16, 28), "mm")
+
+
+def _compact_player(page, box, who, label, color, avatar_img):
     x1, y1, x2, y2 = box
     d = page.d
+    d.rounded_rectangle((x1, y1 + 18, x1 + 8, y2 - 18), radius=4, fill=color)
+    _text(d, (x1 + 28, y1 + 16), label, 14, color)
     if who is None:
-        _text(d, ((x1+x2)/2, (y1+y2)/2 - 12), label, 22, DIM, "mm")
-        _text(d, ((x1+x2)/2, (y1+y2)/2 + 18), "NOT ASSIGNED", 18, DIM, "mm")
+        _text(d, ((x1 + x2) / 2, (y1 + y2) / 2 + 8), "NOT ASSIGNED", 20, DIM, "mm")
         return
-    d.rounded_rectangle((x1, y1+20, x1+10, y2-20), radius=5, fill=stripe_color or accent)
-    badge = _round_image(avatar_img, 168, ring=accent, ring_w=6, initial=who["name"][:1])
-    _paste(page.image, badge, (x1+26, y1+(y2-y1-badge.size[1])//2))
-    tx = x1 + 242
-    _pill(d, tx, y1+30, label, 15, fill=accent, fg=(12, 18, 32), pad=14, h=30)
-    name_room = x2 - tx - 230                      # keep clear of the big fantasy number
-    shown = _clip(d, who["name"], name_room, _fit(d, who["name"], name_room, 44, 26, "head"), "head")
-    _text(d, (tx, y1+72), shown, _fit(d, shown, name_room, 44, 26, "head"), WHITE, kind="head")
-    _text(d, (tx, y1+130), "@" + who.get("handle", who["name"]), 19, MUTED, kind="reg")
-    _text(d, (x2-34, y1+34), "FANTASY PTS", 14, MUTED, "ra")
-    _text(d, (x2-34, y1+52), _num(who["fantasy"]), 66, accent, "ra", "head")
-    stats = [("MATCHES", who["matches"]), ("RUNS", who["runs"]), ("WICKETS", who["wickets"]), ("CATCHES", who["catches"])]
-    col = (x2 - tx - 20) / 4
+    badge = _round_image(avatar_img, 96, ring=color, ring_w=4, initial=who["name"][:1])
+    _paste(page.image, badge, (x1 + 28, y1 + 50))
+    tx = x1 + 150
+    _text(d, (tx, y1 + 52), _clip(d, who["name"], x2 - tx - 20, 26, "head"), 26, WHITE, kind="head")
+    _text(d, (tx, y1 + 88), "@" + _clip(d, who.get("handle", who["name"]), x2 - tx - 20, 16, "reg"), 16, MUTED, kind="reg")
+    stats = [("MAT", who["matches"] or "—"), ("RUNS", who["runs"] if who["batted"] else "—"),
+             ("WKT", who["wickets"] if who["bowled"] else "—"), ("FANTASY", _num(who["fantasy"]) if who["matches"] else "—")]
+    col = (x2 - tx - 16) / 4
     for i, (name, value) in enumerate(stats):
-        _text(d, (tx + i*col, y1+170), name, 13, DIM)
-        _text(d, (tx + i*col, y1+188), value, 32, WHITE, kind="head")
+        _text(d, (tx + i * col, y1 + 122), name, 12, DIM)
+        _text(d, (tx + i * col, y1 + 140), value, 28, WHITE if name != "FANTASY" else GOLD, kind="head")
 
 
 def _page_overview(data, theme, avatars, number, total_pages):
     page = _Page(theme)
     accent, accent2 = theme["accent"], theme["accent2"]
     standing = data.get("standing")
-    page.card((50, 26, 1550, 336), 30)
-    page.card((50, 356, 790, 596), 26)
-    page.card((810, 356, 1550, 596), 26)
-    leader_boxes = [(50 + i*510, 616, 530 + i*510, 852) for i in range(3)]
+    method = data.get("ranking") or (standing or {}).get("method") or "tiebreak"
+    page.card((50, 26, 1550, 316), 30)
+    page.card((50, 336, 530, 566), 26)
+    page.card((560, 336, 1040, 566), 26)
+    page.card((1070, 336, 1550, 566), 26)
+    leader_boxes = [(50 + i * 510, 586, 530 + i * 510, 852) for i in range(3)]
     for box in leader_boxes:
         page.card(box, 24)
-    d = page.seal()
+    page.seal()
     d = page.d
 
     # hero ----------------------------------------------------------------
-    d.rounded_rectangle((50, 26, 60, 336), radius=5, fill=accent)
-    logo_badge = _round_image(theme["logo"], 226, ring=accent, ring_w=7, initial=data["name"][:1])
+    d.rounded_rectangle((50, 26, 60, 316), radius=5, fill=accent)
+    logo_badge = _round_image(theme["logo"], 210, ring=accent, ring_w=7, initial=data["name"][:1], contain=True)
     _paste(page.image, logo_badge, (92, 66))
-    _text(d, (362, 50), "TEAM PROFILE", 17, accent)
+    tx = 350
+    context = [data.get("competition")] + ([standing.get("stage"), standing.get("group")] if standing else [])
+    context = [str(c).upper() for c in dict.fromkeys(c for c in context if c)]
+    _text(d, (tx, 48), _clip(d, "  •  ".join(context) or "TEAM PROFILE", 640, 16), 16, accent)
     name = data["name"].upper()
-    _text(d, (360, 76), name, _fit(d, name, 600, 84, 40, "head"), WHITE, kind="head")
+    size = _fit(d, name, 640, 78, 36, "head")
+    _text(d, (tx, 74), _clip(d, name, 640, size, "head"), size, WHITE, kind="head")
     chips = []
     if standing:
-        chips.append((str(standing["group"]).upper(), None, WHITE, accent))
         chips.append((f"RANK #{standing['rank']} OF {standing['of']}", accent, (12, 18, 32), None))
-    chips.append((f"ROSTER {data['roster_size']}/{data['roster_max']}", None, WHITE, MUTED))
-    cx = 362
+        if method in METRIC_LABELS:
+            value = standing.get("metric") or "N/A"
+            chips.append((f"{METRIC_LABELS[method]}  {value}", None, WHITE, accent2))
+    else:
+        chips.append(("NOT IN A GROUP YET", None, MUTED, MUTED))
+    chips.append((f"SQUAD {data['roster_size']}/{data['roster_max']}", None, WHITE, MUTED))
+    cx = tx + 2
     for label, fill, fg, outline in chips:
-        cx += _pill(d, cx, 196, label, 19, fill=fill, fg=fg, outline=outline) + 12
-    played = (standing["won"] + standing["lost"]) if standing else 0
-    won = standing["won"] if standing else 0
-    lost = standing["lost"] if standing else 0
+        cx += _pill(d, cx, 178, label, 18, fill=fill, fg=fg, outline=outline) + 12
+    _text(d, (tx + 2, 242), "FORM", 13, MUTED)
+    history = (standing or {}).get("history", [])
+    if history:
+        _form_dots(d, tx + 62, 228, history)
+    else:
+        _text(d, (tx + 62, 245), "NO RESULTS YET", 15, DIM, "lm")
+    if data.get("stadium"):
+        _text(d, (tx + 372, 242), "HOME", 13, MUTED)
+        _text(d, (tx + 424, 245), _clip(d, data["stadium"].upper(), 360, 16), 16, STEEL, "lm")
+
+    played, won, lost, tied, nr, win_rate = _record(standing)
+    ring = _donut(176, win_rate, accent, (30, 44, 72), 15)
+    _paste(page.image, ring, (1010, 56))
+    _text(d, (1098, 134), f"{win_rate*100:.0f}%" if played - nr else "—", 40, WHITE, "mm", "head")
+    _text(d, (1098, 168), "WIN RATE", 12, MUTED, "mm")
     points = standing["points"] if standing else 0
-    win_rate = (won / played) if played else 0.0
-    ring = _donut(196, win_rate, accent, (30, 44, 72), 16)
-    _paste(page.image, ring, (1010, 52))
-    _text(d, (1108, 138), f"{win_rate*100:.0f}%", 44, WHITE, "mm", "head")
-    _text(d, (1108, 176), "WIN RATE", 13, MUTED, "mm")
     grid = [("PLAYED", played, WHITE), ("WON", won, WIN), ("LOST", lost, LOSS), ("POINTS", points, accent2)]
     for i, (label, value, color) in enumerate(grid):
-        gx = 1250 + (i % 2) * 145
-        gy = 64 + (i // 2) * 98
+        gx = 1250 + (i % 2) * 150
+        gy = 54 + (i // 2) * 96
         _text(d, (gx, gy), label, 14, MUTED)
-        _text(d, (gx, gy+20), value, 54, color, kind="head")
-    _text(d, (1010, 274), "FORM", 14, MUTED)
-    history = (standing or {}).get("history", [])[-5:]
-    if history:
-        for i, result in enumerate(history):
-            cx0 = 1088 + i*44
-            win = result == "W"
-            d.ellipse((cx0, 262, cx0+34, 296), fill=WIN if win else LOSS)
-            _text(d, (cx0+17, 279), result, 17, (10, 16, 28), "mm")
-    else:
-        _text(d, (1088, 279), "NO RESULTS YET", 15, DIM, "lm")
+        _text(d, (gx, gy + 20), value if standing else "—", 52, color, kind="head")
+    if tied or nr:
+        extra = "  ".join(x for x in (f"TIED {tied}" if tied else "", f"NO RESULT {nr}" if nr else "") if x)
+        _text(d, (1250, 252), extra, 14, STEEL)
 
-    # captain / vice-captain ------------------------------------------------
-    _player_card(page, (50, 356, 790, 596), data.get("captain"), "CAPTAIN", accent, avatars.get(("p", (data.get("captain") or {}).get("uid"))), stripe_color=accent)
-    _player_card(page, (810, 356, 1550, 596), data.get("vice"), "VICE-CAPTAIN", accent2, avatars.get(("p", (data.get("vice") or {}).get("uid"))), stripe_color=accent)
+    # captain / vice-captain / team info --------------------------------------
+    cap, vice = data.get("captain"), data.get("vice")
+    _compact_player(page, (50, 336, 530, 566), cap, "CAPTAIN", accent, avatars.get(("p", (cap or {}).get("uid"))))
+    _compact_player(page, (560, 336, 1040, 566), vice, "VICE-CAPTAIN", accent2, avatars.get(("p", (vice or {}).get("uid"))))
+    x1, y1 = 1070, 336
+    d.rounded_rectangle((x1, y1 + 18, x1 + 8, 566 - 18), radius=4, fill=STEEL)
+    _text(d, (x1 + 28, y1 + 16), "TOURNAMENT SETUP", 14, STEEL)
+    rank_label = {"rpwr": "RPWR", "nrr": "Net run rate", "tiebreak": "Tie-breakers"}.get(method, str(method).upper())
+    setup = [("RANKING", rank_label)]
+    if standing and standing.get("settings") is not None:
+        setup.append(("POINTS", standing["settings"].points_label()))
+        setup.append(("FORMAT", standing["settings"].format_label()))
+    setup.append(("FIELDING", "Tracked" if data.get("fielding_enabled", True) else "Not tracked"))
+    for i, (label, value) in enumerate(setup[:4]):
+        yy = y1 + 58 + i * 42
+        _text(d, (x1 + 28, yy), label, 13, DIM)
+        _text(d, (x1 + 150, yy - 4), _clip(d, value, 300, 21), 21, WHITE)
 
     # team leaders ------------------------------------------------------------
-    leaders = data.get("leaders", [])
-    for box, leader in zip(leader_boxes, leaders):
+    for box, leader in zip(leader_boxes, data.get("leaders", [])):
         x1, y1, x2, y2 = box
         color = leader["color"]
-        d.rounded_rectangle((x1, y1+18, x1+10, y2-18), radius=5, fill=color)
-        d.rounded_rectangle((x1+26, y1+22, x1+38, y1+34), radius=4, fill=color)
-        _text(d, (x1+50, y1+17), leader["label"], 16, color)
-        if leader.get("player") is None:
-            _text(d, ((x1+x2)/2, y1+130), "NO DATA YET", 22, DIM, "mm")
+        d.rounded_rectangle((x1, y1 + 18, x1 + 10, y2 - 18), radius=5, fill=color)
+        _text(d, (x1 + 28, y1 + 17), leader["label"], 16, color)
+        who = leader.get("player")
+        if who is None:
+            _text(d, ((x1 + x2) / 2, y1 + 140), "NO DATA YET", 22, DIM, "mm")
             continue
-        who = leader["player"]
-        badge = _round_image(avatars.get(("p", who["uid"])), 112, ring=color, ring_w=4, initial=who["name"][:1])
-        _paste(page.image, badge, (x1+26, y1+62))
-        tx = x1 + 168
-        _text(d, (tx, y1+66), _clip(d, who["name"], x2-tx-20, 28, "head"), 28, WHITE, kind="head")
-        _text(d, (tx, y1+108), leader["value"], 64, color, kind="head")
-        width = d.textlength(str(leader["value"]), font=font(64, "head"))
-        _text(d, (tx+width+10, y1+142), leader["unit"], 18, MUTED)
-        _text(d, (x1+26, y1+196), leader["sub"], 17, MUTED, kind="reg")
+        badge = _round_image(avatars.get(("p", who["uid"])), 104, ring=color, ring_w=4, initial=who["name"][:1])
+        _paste(page.image, badge, (x1 + 28, y1 + 62))
+        tx = x1 + 160
+        _text(d, (tx, y1 + 66), _clip(d, who["name"], x2 - tx - 20, 28, "head"), 28, WHITE, kind="head")
+        _text(d, (tx, y1 + 104), leader["value"], 62, color, kind="head")
+        width = d.textlength(str(leader["value"]), font=font(62, "head"))
+        _text(d, (tx + width + 10, y1 + 138), leader["unit"], 17, MUTED)
+        _text(d, (x1 + 28, y1 + 206), _clip(d, leader["sub"], x2 - x1 - 56, 16, "reg"), 16, MUTED, kind="reg")
     _footer(page, data, number, total_pages)
     return page.image
 
@@ -543,13 +596,15 @@ def _page_overview(data, theme, avatars, number, total_pages):
 
 def _page_stats(data, theme, avatars, number, total_pages):
     page = _Page(theme)
-    accent = theme["accent"]
-    columns = [(50 + i*510, 132, 530 + i*510, 852) for i in range(3)]
+    sections = data["sections"]
+    count = max(1, len(sections))
+    gap = 30
+    width = (1500 - gap * (count - 1)) // count
+    columns = [(50 + i * (width + gap), 132, 50 + i * (width + gap) + width, 852) for i in range(count)]
     for box in columns:
         page.card(box, 26)
-    _chrome(page, data, number, total_pages, "TEAM STATS")      # seals the header and the three columns together
+    _chrome(page, data, number, total_pages, "TEAM STATS")      # seals the header and the columns together
     d = page.d
-    sections = data["sections"]
     for box, section in zip(columns, sections):
         x1, y1, x2, y2 = box
         color = section["color"]
@@ -571,7 +626,7 @@ def _page_stats(data, theme, avatars, number, total_pages):
             who = item["player"]
             badge = _round_image(avatars.get(("p", who["uid"])), 54, ring=color if i == 0 else None, ring_w=3, initial=who["name"][:1])
             _paste(page.image, badge, (x1+28, ry+2))
-            _text(d, (x1+100, ry), _clip(d, who["name"], 250, 22), 22, WHITE)
+            _text(d, (x1+100, ry), _clip(d, who["name"], min(330, x2-x1-230), 22), 22, WHITE)
             _text(d, (x2-28, ry-2), item["label"], 28, color if i == 0 else WHITE, "ra", "head")
             bar_x, bar_w = x1+100, x2-28-(x1+100)
             d.rounded_rectangle((bar_x, ry+38, bar_x+bar_w, ry+48), radius=5, fill=(30, 44, 72))
@@ -582,93 +637,160 @@ def _page_stats(data, theme, avatars, number, total_pages):
     return page.image
 
 
-# --------------------------------------------------------------------------- squad pages
+# --------------------------------------------------------------------------- squad cards
 
-SQUAD_COLUMNS = [
-    ("MAT", 770, CORAL), ("RUNS", 855, CORAL), ("AVG", 940, CORAL), ("SR", 1025, CORAL), ("HS", 1105, CORAL),
-    ("WKT", 1190, VIOLET), ("ECON", 1275, VIOLET), ("BEST", 1365, VIOLET),
-    ("CT", 1420, MINT), ("FANTASY", 1522, GOLD),
-]
+def _dash(value, shown, text=None):
+    return (text if text is not None else value) if shown else "—"
+
+
+def _player_stat_rows(who, fielding):
+    """Rows of (label, value, colour) cells for one squad card; fielding only when tracked."""
+    played, batted, bowled = who["matches"] > 0, who["batted"], who["bowled"]
+    rows = [
+        [("MAT", _dash(who["matches"], played), WHITE), ("RUNS", _dash(who["runs"], batted), CORAL),
+         ("AVG", _dash(0, batted, _num(who["bat_avg"], 1)), WHITE), ("SR", _dash(0, batted, _num(who["strike_rate"], 1)), WHITE)],
+        [("WKT", _dash(who["wickets"], bowled), VIOLET), ("AVG", _dash(0, bowled and who["wickets"] > 0, _num(who.get("bowl_avg"), 1)), WHITE),
+         ("ECON", _dash(0, bowled, _num(who["economy"], 1)), WHITE), ("BEST", _dash(who["best"], bowled), WHITE)],
+    ]
+    third = [("HIGH SCORE", _dash(who["hs"], batted), WHITE)]
+    if fielding:
+        seen = bool(who["catches"] or who["dropped"])
+        third += [("CATCHES", _dash(who["catches"], seen or played), MINT),
+                  ("DROPPED", _dash(who["dropped"], seen or played), WHITE)]
+    rows.append(third)
+    return rows
+
+
+def _squad_card(page, box, who, rank, accent, avatar_img, fielding):
+    x1, y1, x2, y2 = box
+    d = page.d
+    top3 = rank <= 3
+    d.rounded_rectangle((x1, y1 + 20, x1 + 8, y2 - 20), radius=4, fill=accent if top3 else (44, 66, 104))
+    badge = _round_image(avatar_img, 80, ring=accent if top3 else None, ring_w=4, initial=who["name"][:1])
+    _paste(page.image, badge, (x1 + 26, y1 + 20))
+    d.ellipse((x1 + 12, y1 + 12, x1 + 44, y1 + 44), fill=accent if top3 else (34, 50, 82))
+    _text(d, (x1 + 28, y1 + 29), rank, 15, (12, 18, 32) if top3 else WHITE, "mm")
+    tx = x1 + 128
+    name_room = x2 - tx - 120
+    _text(d, (tx, y1 + 24), _clip(d, who["name"], name_room, 24, "head"), 24, WHITE, kind="head")
+    _text(d, (tx, y1 + 58), "@" + _clip(d, who.get("handle", who["name"]), name_room, 15, "reg"), 15, MUTED, kind="reg")
+    if who.get("role"):
+        _pill(d, tx, y1 + 82, "CAPTAIN" if who["role"] == "C" else "VICE-CAPTAIN", 12, fill=accent, fg=(12, 18, 32), pad=10, h=24)
+    _text(d, (x2 - 24, y1 + 22), "FANTASY", 12, MUTED, "ra")
+    _text(d, (x2 - 24, y1 + 38), _dash(0, who["matches"] > 0, _num(who["fantasy"])), 46, GOLD if who["matches"] else DIM, "ra", "head")
+    rows = _player_stat_rows(who, fielding)
+    top, bottom = y1 + 122, y2 - 14
+    step = (bottom - top) / len(rows)
+    for r, cells in enumerate(rows):
+        ry = top + r * step
+        d.line((x1 + 26, ry - 6, x2 - 24, ry - 6), fill=(34, 50, 82), width=1)
+        col = (x2 - x1 - 50) / 4
+        for c, (label, value, color) in enumerate(cells):
+            cx = x1 + 26 + c * col
+            _text(d, (cx, ry + 6), label, 12, DIM)
+            shade = DIM if value == "—" else color
+            _text(d, (cx, ry + 24), _clip(d, value, col - 8, 30, "head"), 30, shade, kind="head")
 
 
 def _page_squad(data, theme, avatars, number, total_pages, players, first_rank):
     page = _Page(theme)
     accent = theme["accent"]
-    page.card((50, 126, 1550, 852), 26)
-    _chrome(page, data, number, total_pages, "SQUAD")      # seals the header and the table card together
+    fielding = data.get("fielding_enabled", True)
+    boxes = [(50 + c * 510, 126 + r * 376, 530 + c * 510, 126 + r * 376 + 350) for r in range(2) for c in range(3)]
+    for box in boxes[:max(1, len(players))]:
+        page.card(box, 24)
+    _chrome(page, data, number, total_pages, "SQUAD")
     d = page.d
-    d.rounded_rectangle((50, 126, 1550, 190), radius=26, fill=(14, 24, 46))
-    d.rectangle((50, 160, 1550, 190), fill=(14, 24, 46))
-    _text(d, (86, 158), "#", 15, MUTED, "lm")
-    _text(d, (170, 158), "PLAYER", 15, MUTED, "lm")
-    for label, x, color in SQUAD_COLUMNS:
-        _text(d, (x, 158), label, 15, color, "rm")
-    row_h = 63
-    for i, who in enumerate(players):
-        y = 198 + i*row_h
-        if i % 2 == 0:
-            d.rounded_rectangle((62, y, 1538, y+row_h-6), radius=14, fill=(18, 29, 54))
-        top3 = first_rank + i <= 3
-        if top3:
-            d.rounded_rectangle((62, y, 70, y+row_h-6), radius=4, fill=accent)
-        rank_fill = accent if top3 else (34, 50, 82)
-        d.ellipse((74, y+9, 104, y+39), fill=rank_fill)
-        _text(d, (89, y+24), first_rank + i, 15, (12, 18, 32) if top3 else WHITE, "mm")
-        badge = _round_image(avatars.get(("p", who["uid"])), 40, ring=None, initial=who["name"][:1])
-        _paste(page.image, badge, (118, y+3))
-        name_x = 170
-        name_w = d.textlength(_clip(d, who["name"], 330, 22), font=font(22))
-        _text(d, (name_x, y+24), _clip(d, who["name"], 330, 22), 22, WHITE, "lm")
-        if who.get("role"):
-            _pill(d, name_x + name_w + 12, y+10, who["role"], 13, fill=accent, fg=(12, 18, 32), pad=10, h=26)
-        played = who["matches"] > 0
-        batted, bowled = who["batted"], who["bowled"]
-        cells = [
-            who["matches"] if played else "—",
-            who["runs"] if batted else "—",
-            _num(who["bat_avg"], 1) if batted else "—",
-            _num(who["strike_rate"], 1) if batted else "—",
-            who["hs"] if batted else "—",
-            who["wickets"] if bowled else "—",
-            _num(who["economy"], 1) if bowled else "—",
-            who["best"] if bowled else "—",
-            who["catches"] if who["catches"] or who["dropped"] else "—",
-            _num(who["fantasy"], 1) if played else "—",
-        ]
-        for (label, x, color), value in zip(SQUAD_COLUMNS, cells):
-            if value == "—":
-                shade = DIM
-            elif label == "FANTASY":
-                shade = GOLD
-            elif label in ("RUNS", "WKT"):
-                shade = color
-            else:
-                shade = WHITE
-            _text(d, (x, y+24), value, 22 if label in ("RUNS", "WKT", "FANTASY") else 20, shade, "rm")
+    for i, (box, who) in enumerate(zip(boxes, players)):
+        _squad_card(page, box, who, first_rank + i, accent, avatars.get(("p", who["uid"])), fielding)
     if not players:
         _text(d, (800, 480), "NO PLAYERS IN THIS TEAM YET", 28, DIM, "mm")
     _footer(page, data, number, total_pages)
     return page.image
 
 
-# --------------------------------------------------------------------------- public entry point
+# --------------------------------------------------------------------------- tournament history
 
-def render_team_pages(data):
-    """data -> roster first, then overview, team stats and squad pages."""
-    theme = _theme(data)
-    players = list(data.get("players", []))
+def _history_block(page, box, entry, accent, accent2):
+    x1, y1, x2, y2 = box
+    d = page.d
+    d.rounded_rectangle((x1, y1 + 18, x1 + 8, y2 - 18), radius=4, fill=accent)
+    stage = entry.get("stage") or "Stage"
+    _text(d, (x1 + 30, y1 + 20), _clip(d, str(stage).upper(), 420, 26, "head"), 26, WHITE, kind="head")
+    sub = "  •  ".join(str(x).upper() for x in (entry.get("competition_label"), entry.get("group")) if x)
+    _text(d, (x1 + 30, y1 + 58), _clip(d, sub, 420, 15), 15, accent)
+    _text(d, (x1 + 30, y1 + 92), "RANK", 12, DIM)
+    _text(d, (x1 + 30, y1 + 108), f"#{entry['rank']}", 52, accent, kind="head")
+    _text(d, (x1 + 30 + 120, y1 + 140), f"OF {entry['of']}", 16, MUTED)
+    cells = [("W", entry["won"], WIN), ("L", entry["lost"], LOSS), ("PTS", entry["points"], accent2)]
+    if entry.get("tied"):
+        cells.insert(2, ("T", entry["tied"], GOLD))
+    if entry.get("no_results"):
+        cells.insert(-1, ("NR", entry["no_results"], MUTED))
+    cx = x1 + 270
+    for label, value, color in cells:
+        _text(d, (cx, y1 + 92), label, 12, DIM)
+        _text(d, (cx, y1 + 108), value, 34, color, kind="head")
+        cx += 70
+    method = entry.get("method")
+    if method in METRIC_LABELS:
+        _text(d, (x1 + 270, y1 + 160), METRIC_LABELS[method], 12, DIM)
+        _text(d, (x1 + 270, y1 + 176), entry.get("metric") or "N/A", 28, WHITE, kind="head")
+    mx = x1 + 700
+    _text(d, (mx, y1 + 20), "RECORDED MATCHES", 13, DIM)
+    matches = entry.get("matches") or []
+    if not matches:
+        _text(d, (mx, y1 + 56), "No scorecards recorded for this stage.", 16, DIM, kind="reg")
+    colors = {"W": WIN, "L": LOSS, "T": GOLD, "NR": MUTED}
+    for i, m in enumerate(matches[-5:][::-1]):
+        ry = y1 + 48 + i * 31
+        _pill(d, mx, ry, m["result"], 13, fill=colors.get(m["result"], MUTED), fg=(10, 16, 28), pad=8, h=24)
+        _text(d, (mx + 52, ry + 12), "vs " + _clip(d, m["opp"], 260, 17), 17, WHITE, "lm")
+        _text(d, (x2 - 26, ry + 12), f"{m['own']}  –  {m['theirs']}", 17, STEEL, "rm")
+
+
+def _page_history(data, theme, avatars, number, total_pages, entries):
+    page = _Page(theme)
+    accent, accent2 = theme["accent"], theme["accent2"]
+    boxes = [(50, 126 + i * 242, 1550, 126 + i * 242 + 228) for i in range(STAGES_PER_HISTORY_PAGE)]
+    for box in boxes[:max(1, len(entries))]:
+        page.card(box, 24)
+    _chrome(page, data, number, total_pages, "TOURNAMENT HISTORY")
+    d = page.d
+    for box, entry in zip(boxes, entries):
+        _history_block(page, box, entry, accent, accent2)
+    if not entries:
+        _text(d, (800, 470), "NO TOURNAMENT HISTORY YET", 28, DIM, "mm")
+        _text(d, (800, 512), "Stages appear here once the team is placed in a group.", 18, DIM, "mm", "reg")
+    _footer(page, data, number, total_pages)
+    return page.image
+
+
+# --------------------------------------------------------------------------- public entry points
+
+def _squad_chunks(players):
     ranked = sorted(players, key=lambda p: (-p["fantasy"], p["name"].casefold()))
-    chunks = [ranked[i:i+ROWS_PER_SQUAD_PAGE] for i in range(0, len(ranked), ROWS_PER_SQUAD_PAGE)] or [[]]
-    total_pages = 3 + len(chunks)
+    return [ranked[i:i+CARDS_PER_SQUAD_PAGE] for i in range(0, len(ranked), CARDS_PER_SQUAD_PAGE)] or [[]]
 
+
+def _history_chunks(data):
+    entries = []
+    for entry in data.get("history") or []:
+        entry = dict(entry)
+        entry.setdefault("competition_label", data.get("competition"))
+        entries.append(entry)
+    return [entries[i:i+STAGES_PER_HISTORY_PAGE] for i in range(0, len(entries), STAGES_PER_HISTORY_PAGE)] or [[]]
+
+
+def _collect_avatars(data):
+    players = list(data.get("players", []))
     avatars = {}
     for who in players:
-        img = _open(who.get("avatar_bytes"))
-        avatars[("p", who["uid"])] = img
+        avatars[("p", who["uid"])] = _open(who.get("avatar_bytes"))
     for key in ("captain", "vice"):
         who = data.get(key)
-        if who is not None and ("p", who["uid"]) not in avatars:
-            avatars[("p", who["uid"])] = _open(who.get("avatar_bytes"))
+        if who is not None:
+            avatars.setdefault(("p", who["uid"]), _open(who.get("avatar_bytes")))
     for section in data.get("sections", []):
         for item in section["top"]:
             who = item["player"]
@@ -677,80 +799,75 @@ def render_team_pages(data):
         who = leader.get("player")
         if who is not None:
             avatars.setdefault(("p", who["uid"]), _open(who.get("avatar_bytes")))
+    return avatars
 
-    images = [_page_roster(data, theme, avatars, total_pages)]
-    images.append(_page_overview(data, theme, avatars, 2, total_pages))
-    images.append(_page_stats(data, theme, avatars, 3, total_pages))
+
+def _png(image):
+    out = io.BytesIO()
+    image.save(out, format="PNG", compress_level=1)
+    return out.getvalue()
+
+
+def render_team_pages(data):
+    """data -> roster first, then overview, team stats, squad cards and history pages."""
+    theme = _theme(data)
+    squads, histories = _squad_chunks(data.get("players", [])), _history_chunks(data)
+    total_pages = 3 + len(squads) + len(histories)
+    avatars = _collect_avatars(data)
+    images = [_page_roster(data, theme, avatars, total_pages),
+              _page_overview(data, theme, avatars, 2, total_pages),
+              _page_stats(data, theme, avatars, 3, total_pages)]
     rank = 1
-    for index, chunk in enumerate(chunks):
+    for index, chunk in enumerate(squads):
         images.append(_page_squad(data, theme, avatars, 4 + index, total_pages, chunk, rank))
         rank += len(chunk)
-    pages = []
-    for image in images:
-        out = io.BytesIO()
-        image.save(out, format="PNG", compress_level=1)
-        pages.append(out.getvalue())
-    return pages
+    for index, chunk in enumerate(histories):
+        images.append(_page_history(data, theme, avatars, 4 + len(squads) + index, total_pages, chunk))
+    return [_png(image) for image in images]
 
 
 class TeamPageRenderer:
     """Renders the image pages one at a time, only when somebody opens them.
 
-    Page numbers follow the pager: 1 = overview, 2 = team stats, 3+ = squad pages
-    (the roster embed that comes before them is not an image).
+    Page numbers follow the pager: 1 = overview, 2 = team stats, then the squad card pages,
+    then the tournament-history pages (the roster embed before them is not an image).
     """
 
     def __init__(self, data):
         import threading
         self.data = data
         self.theme = _theme(data)
-        players = list(data.get("players", []))
-        ranked = sorted(players, key=lambda p: (-p["fantasy"], p["name"].casefold()))
-        self.chunks = [ranked[i:i+ROWS_PER_SQUAD_PAGE]
-                       for i in range(0, len(ranked), ROWS_PER_SQUAD_PAGE)] or [[]]
-        self.total_pages = 3 + len(self.chunks)
-        self.page_count = 2 + len(self.chunks)
-        self._players = players
+        self.chunks = _squad_chunks(data.get("players", []))
+        self.history_chunks = _history_chunks(data)
+        self.squad_pages = len(self.chunks)
+        self.history_pages = len(self.history_chunks)
+        self.page_count = 2 + self.squad_pages + self.history_pages
+        self.total_pages = 1 + self.page_count
+        self.first_squad = 3
+        self.first_history = 3 + self.squad_pages
         self._avatars = None
         self._cache = {}
         self._lock = threading.Lock()
-
-    def _avatar_map(self):
-        if self._avatars is None:
-            data, avatars = self.data, {}
-            for who in self._players:
-                avatars[("p", who["uid"])] = _open(who.get("avatar_bytes"))
-            for key in ("captain", "vice"):
-                who = data.get(key)
-                if who is not None:
-                    avatars.setdefault(("p", who["uid"]), _open(who.get("avatar_bytes")))
-            for section in data.get("sections", []):
-                for item in section["top"]:
-                    who = item["player"]
-                    avatars.setdefault(("p", who["uid"]), _open(who.get("avatar_bytes")))
-            for leader in data.get("leaders", []):
-                who = leader.get("player")
-                if who is not None:
-                    avatars.setdefault(("p", who["uid"]), _open(who.get("avatar_bytes")))
-            self._avatars = avatars
-        return self._avatars
 
     def render(self, number):
         """PNG bytes of image page ``number`` (1-based)."""
         with self._lock:
             if number in self._cache:
                 return self._cache[number]
-            avatars = self._avatar_map()
+            if self._avatars is None:
+                self._avatars = _collect_avatars(self.data)
+            avatars = self._avatars
             if number == 1:
                 image = _page_overview(self.data, self.theme, avatars, 2, self.total_pages)
             elif number == 2:
                 image = _page_stats(self.data, self.theme, avatars, 3, self.total_pages)
-            else:
-                index = number - 3
+            elif number < self.first_history:
+                index = number - self.first_squad
                 rank = 1 + sum(len(c) for c in self.chunks[:index])
-                image = _page_squad(self.data, self.theme, avatars, 4 + index, self.total_pages,
+                image = _page_squad(self.data, self.theme, avatars, number + 1, self.total_pages,
                                     self.chunks[index], rank)
-            out = io.BytesIO()
-            image.save(out, format="PNG", compress_level=1)
-            self._cache[number] = out.getvalue()
+            else:
+                image = _page_history(self.data, self.theme, avatars, number + 1, self.total_pages,
+                                      self.history_chunks[number - self.first_history])
+            self._cache[number] = _png(image)
             return self._cache[number]

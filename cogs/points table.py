@@ -533,34 +533,106 @@ class PointsTable(commands.Cog):
         except Exception:
             return None
 
+    def _standing_entry(self, guild_id, group_key, team_name, stage_name=None):
+        """One team's row in one group (rank, record, points, active ranking metric) or None."""
+        context = self._group_context(guild_id, group_key)
+        method = self._group_method(guild_id, group_key)
+        group_name, rows = self._group_data(guild_id, group_key, method, context)
+        for position, item in enumerate(rows, start=1):
+            if item["team_name"].casefold() != str(team_name).casefold():
+                continue
+            metric = item.get(method) if method in (ranking.RPWR, ranking.NRR) else None
+            return {
+                "group": group_name, "rank": position, "of": len(rows),
+                "won": item["matches_won"], "lost": item["matches_lost"],
+                "tied": item["matches_tied"], "no_results": item["no_results"],
+                "points": item["points"], "history": list(item["history"]),
+                "method": method,
+                # None for tie-breakers; "N/A" when the data is incomplete (never an invented value).
+                "metric": ranking.display_metric(method, metric) if method in (ranking.RPWR, ranking.NRR) else None,
+                "competition": context["competition"], "settings": context["settings"],
+                "stage": stage_name, "group_key": group_key,
+            }
+        return None
+
+    def _team_group_keys(self, guild_id, team_name):
+        conn = sqlite3.connect(GROUP_DB)
+        try:
+            return [str(r[0]) for r in conn.execute(
+                "SELECT group_key FROM team_groups WHERE guild_id=? AND team_name=? COLLATE NOCASE",
+                (guild_id, str(team_name)))]
+        finally:
+            conn.close()
+
     def team_standing(self, guild_id, team_name):
         """A team's place in its group for the active stage, or None when it has no group yet.
 
-        {"group", "rank", "of", "won", "lost", "points", "history"} - used by the team profile image.
+        {"group", "rank", "of", "won", "lost", "tied", "no_results", "points", "history",
+        "method", "metric", "competition", "settings", "stage"} - used by the team profile image.
         """
         try:
             stage = get_active_stage(guild_id)
-            conn = sqlite3.connect(GROUP_DB)
-            try:
-                keys = [str(r[0]) for r in conn.execute(
-                    "SELECT group_key FROM team_groups WHERE guild_id=? AND team_name=? COLLATE NOCASE",
-                    (guild_id, str(team_name)))]
-            finally:
-                conn.close()
+            keys = self._team_group_keys(guild_id, team_name)
             if not keys:
                 return None
             group_key = next((k for k in keys if stage and k.split("::", 1)[0] == stage[0]), keys[-1])
-            group_name, rows = self._group_data(guild_id, group_key)
-            for position, item in enumerate(rows, start=1):
-                if item["team_name"].casefold() == str(team_name).casefold():
-                    return {
-                        "group": group_name, "rank": position, "of": len(rows),
-                        "won": item["matches_won"], "lost": item["matches_lost"],
-                        "points": item["points"], "history": list(item["history"]),
-                    }
+            stage_key = group_key.split("::", 1)[0]
+            stage_name = next((n for k, n in _stage_list(guild_id) if k == stage_key), stage[1] if stage else None)
+            return self._standing_entry(guild_id, group_key, team_name, stage_name)
         except Exception as exc:
             print(f"[points] team_standing failed: {type(exc).__name__}: {exc}")
         return None
+
+    def team_history(self, guild_id, team_name):
+        """Every stage the team has been in, newest first: final-or-current rank, record,
+        ranking metric and the recorded scorecards of its matches (opponent, result, scores).
+
+        Each stage keeps its own competition, so nothing is mixed between tournaments."""
+        out = []
+        try:
+            stages = _stage_list(guild_id)
+            order = {key: index for index, (key, _) in enumerate(stages)}
+            names = dict(stages)
+            keys = sorted(self._team_group_keys(guild_id, team_name),
+                          key=lambda k: order.get(k.split("::", 1)[0], -1), reverse=True)
+            seen_stage = set()
+            for group_key in keys:
+                stage_key = group_key.split("::", 1)[0]
+                if stage_key in seen_stage:
+                    continue
+                seen_stage.add(stage_key)
+                entry = self._standing_entry(guild_id, group_key, team_name, names.get(stage_key, stage_key))
+                if entry is None:
+                    continue
+                entry["matches"] = self._team_scorecards(guild_id, entry["competition"], stage_key, team_name)
+                out.append(entry)
+        except Exception as exc:
+            print(f"[points] team_history failed: {type(exc).__name__}: {exc}")
+        return out
+
+    def _team_scorecards(self, guild_id, competition, stage_key, team_name, limit=8):
+        """Recorded scorecards of this stage involving the team: [{opp, result, own, theirs, text}]."""
+        if competition is None:
+            return []
+        target = " ".join(str(team_name).split()).casefold()
+        matches = []
+        for scope, _key, rec, _src in match_scores.records(
+                self.bot.db, guild_id, competition, match_scores.legacy_scope(stage_key)):
+            names = [" ".join(rec.team_a.split()).casefold(), " ".join(rec.team_b.split()).casefold()]
+            if target not in names:
+                continue
+            own_side = match_scores.A if names[0] == target else match_scores.B
+            own, theirs = (rec.a, rec.b) if own_side == match_scores.A else (rec.b, rec.a)
+            opponent = rec.team_b if own_side == match_scores.A else rec.team_a
+            if rec.result in (match_scores.TIE, match_scores.NR):
+                result = "T" if rec.result == match_scores.TIE else "NR"
+            else:
+                result = "W" if rec.result == own_side else "L"
+            matches.append({
+                "opp": opponent, "result": result,
+                "own": f"{own.runs}/{own.wickets}", "theirs": f"{theirs.runs}/{theirs.wickets}",
+            })
+        return matches[-limit:]
 
     def _stage_competition(self, guild_id, group_key):
         """Statistics competition a legacy stage belongs to: a competition named like the stage,
