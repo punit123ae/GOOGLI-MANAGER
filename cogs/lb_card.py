@@ -3,10 +3,11 @@
 Visual identity "Forged Honours", taken from the official logo: chiselled metal bevels, shield points and
 ball-seam stitching. Ranks 1-3 are shield plaques (gold, chrome, copper); everyone else sits on a slim bar.
 """
+import random
 import re
 from functools import lru_cache
+from math import cos, pi, radians, sin
 
-import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from . import teaminfo_image as ti
@@ -74,12 +75,28 @@ def _metal_text(image, xy, value, width, size, minimum, stops, anchor="mm", face
     image.paste(fill, box[:2], mask.crop(box))
 
 
-def _gradient(size, stops):
+def _gradient(size, stops, grain=0.0):
+    """Vertical gradient through evenly spaced colour stops, optionally with fine per-row grain."""
     w, h = size
-    t = np.linspace(0, 1, h)
-    at = np.linspace(0, 1, len(stops))
-    column = np.stack([np.interp(t, at, [c[i] for c in stops]) for i in range(3)], axis=1)
-    return Image.fromarray(np.repeat(column[:, None, :], w, axis=1).astype(np.uint8), "RGB")
+    noise = random.Random(7)
+    column = Image.new("RGB", (1, h))
+    pixels = []
+    for y in range(h):
+        position = y / max(1, h - 1) * (len(stops) - 1)
+        i = min(int(position), len(stops) - 2)
+        g = noise.gauss(0, grain) if grain else 0
+        pixels.append(tuple(max(0, min(255, round(a + (b - a) * (position - i) + g)))
+                            for a, b in zip(stops[i], stops[i + 1])))
+    column.putdata(pixels)
+    return column.resize((w, h), Image.Resampling.NEAREST)
+
+
+def _spot(image, color, center, radius_x, radius_y, strength, power):
+    """Soft elliptical light: `strength` at the centre, fading to nothing at the radius."""
+    mask = Image.radial_gradient("L").point(lambda v: int(max(0.0, 1 - v / 180) ** power * strength * 255))  # 180 = mid-edge
+    mask = mask.resize((int(radius_x * 2), int(radius_y * 2)), Image.Resampling.BILINEAR)
+    image.paste(color, (int(center[0] - radius_x), int(center[1] - radius_y),
+                        int(center[0] - radius_x) + mask.width, int(center[1] - radius_y) + mask.height), mask)
 
 
 def _inset(points, amount):
@@ -138,11 +155,9 @@ def _plate(image, points, metal, body, bevel=7, shadow=18, glow=None, light=None
     face = _gradient(hi, body)
     if light:
         color, strength = light
-        yy, xx = np.mgrid[0:size[1], 0:size[0]].astype(np.float32)
-        cx, top = (min(xs) + max(xs)) / 2 - x0, min(ys) - y0
-        r = np.sqrt((xx - cx) ** 2 + ((yy - top) * 1.15) ** 2) / ((max(xs) - min(xs)) * 0.85)
-        fall = (np.clip(1 - r, 0, 1) ** 1.6 * strength * 255).astype(np.uint8)
-        face.paste(color, (0, 0), Image.fromarray(fall, "L").resize(hi))
+        reach = (max(xs) - min(xs)) * 0.85 * SS
+        _spot(face, color, (((min(xs) + max(xs)) / 2 - x0) * SS, (min(ys) - y0) * SS),
+              reach, reach / 1.15, strength, 1.6)
     face_mask = Image.new("L", hi, 0)
     ImageDraw.Draw(face_mask).polygon(inner, fill=255)
     layer.paste(face, (0, 0), face_mask)
@@ -234,29 +249,30 @@ def _chips(image, values, x, y, width, height, accent, size):
 
 @lru_cache(maxsize=12)
 def _background(accent, height):
-    yy, xx = np.mgrid[0:height, 0:W].astype(np.float32)
-    base = np.stack([np.interp(yy, [0, 420, height], [c0, c1, c2])
-                     for c0, c1, c2 in zip((9, 20, 48), (8, 16, 38), (2, 5, 14))], axis=2)
-    for (cx, cy, radius, color, power) in ((800, 520, 820, accent, 0.30), (60, 0, 760, ELECTRIC, 0.34),
-                                           (1600, height, 700, ELECTRIC, 0.20)):
-        fall = np.clip(1 - np.hypot(xx - cx, yy - cy) / radius, 0, 1)[..., None] ** 1.8 * power
-        base = base * (1 - fall) + np.array(color, np.float32) * fall
-    base += np.random.default_rng(7).normal(0, 1.6, (height, W, 1))
-    image = Image.fromarray(np.clip(base, 0, 255).astype(np.uint8), "RGB").convert("RGBA")
+    band = [(9, 20, 48), (8, 16, 38), (2, 5, 14)]
+    split = min(420, height - 1)
+    image = Image.new("RGB", (W, height))
+    image.paste(_gradient((W, split), band[:2], 1.6), (0, 0))
+    image.paste(_gradient((W, height - split), band[1:], 1.6), (0, split))
+    for center, radius, color, strength in (((800, 520), 820, accent, 0.30), ((60, 0), 760, ELECTRIC, 0.34),
+                                            ((W, height), 700, ELECTRIC, 0.20)):
+        _spot(image, color, center, radius, radius, strength, 1.8)
+    image = image.convert("RGBA")
 
     art = Image.new("RGBA", (W, height), (0, 0, 0, 0))
     d = ImageDraw.Draw(art)
-    for i, angle in enumerate(np.linspace(188, 352, 13)):  # shards bursting from behind the champion
-        a = np.radians(angle)
+    for i, angle in enumerate(188 + 164 * n / 12 for n in range(13)):  # shards bursting from behind the champion
+        a = radians(angle)
         length, half = (900, 0.036) if i % 2 == 0 else (660, 0.024)
-        tip = (800 + length * np.cos(a), 690 + length * np.sin(a))
-        base_points = [(800 + 190 * np.cos(a + s * half * 3), 690 + 190 * np.sin(a + s * half * 3)) for s in (-1, 1)]
+        tip = (800 + length * cos(a), 690 + length * sin(a))
+        base_points = [(800 + 190 * cos(a + s * half * 3), 690 + 190 * sin(a + s * half * 3)) for s in (-1, 1)]
         d.polygon((base_points[0], tip, base_points[1]), fill=ti._mix(ELECTRIC, accent, 0.45) + (26,))
     for cx, cy, radius in ((1540, -60, 350), (30, height - 30, 300)):  # ball seam: two slanted stitch rows
         d.ellipse((cx - radius, cy - radius, cx + radius, cy + radius), outline=ICE + (34,), width=3)
-        for a in np.linspace(0, 2 * np.pi, int(radius / 3.2), endpoint=False):
+        stitches = int(radius / 3.2)
+        for a in (2 * pi * n / stitches for n in range(stitches)):
             for inner, outer, lean in ((-30, -10, 0.035), (30, 10, 0.035)):
-                p, q = [(cx + (radius + o) * np.cos(a + k), cy + (radius + o) * np.sin(a + k))
+                p, q = [(cx + (radius + o) * cos(a + k), cy + (radius + o) * sin(a + k))
                         for o, k in ((inner, 0), (outer, lean))]
                 d.line((p, q), fill=ICE + (58,), width=4)
     return Image.alpha_composite(image, art).convert("RGB")
