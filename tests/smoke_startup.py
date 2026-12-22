@@ -1,4 +1,5 @@
 """Offline startup smoke test. Run from a checkout; uses a temporary copy only."""
+import argparse
 import os
 from pathlib import Path
 import shutil
@@ -9,6 +10,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = r'''
 import asyncio
+import json
+import sys
+from pathlib import Path
 from unittest.mock import AsyncMock
 import aiohttp
 import bot as module
@@ -49,6 +53,22 @@ async def main():
             assert bot.get_cog('Prefix') is not None and bot.get_cog('OwnerDM') is not None, 'Prefix/OwnerDM cog missing'
             assert all(bot.get_command(n) is not None for n in ('setprefix', 'prefix', 'serverstats')), 'Prefix/serverstats command missing'
             assert bot.prefix_store.get(None) == '+', 'Default prefix changed'
+            if len(sys.argv) > 1:
+                guild = module.discord.Object(id=module.GUILD_ID)
+                registry = {
+                    'prefix': sorted([
+                        (command.qualified_name, sorted(command.aliases), command.cog_name,
+                         list(command.clean_params), command.hidden)
+                        for command in bot.walk_commands()
+                    ]),
+                    'slash_global': module._command_signature(bot.tree, None),
+                    'slash_guild': module._command_signature(bot.tree, guild),
+                    'persistent_components': sorted(
+                        item.custom_id for view in bot.persistent_views
+                        for item in view.children if item.custom_id is not None
+                    ),
+                }
+                Path(sys.argv[1]).write_text(json.dumps(registry, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
             print(f'Loaded {len(bot.extensions)} extensions and {len(list(bot.walk_commands()))} commands')
     finally:
         bot.db.close()
@@ -57,13 +77,19 @@ asyncio.run(main())
 '''
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--registry', type=Path, help='Write a comparable offline command registry snapshot')
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='googli-offline-') as tmp:
         dest = Path(tmp)
         shutil.copy2(ROOT/'bot.py', dest/'bot.py')
         shutil.copytree(ROOT/'cogs', dest/'cogs', ignore=shutil.ignore_patterns('*.db', '*.db-*', '*.sqlite*', '*.json', '.env*', '__pycache__'))
         env = {'PATH': os.environ.get('PATH',''), 'HOME': tmp, 'DISCORD_TOKEN': 'offline-smoke-test', 'GUILD_ID': '123456789', 'PYTHONUNBUFFERED': '1'}
         env.update({key: os.environ[key] for key in ('SystemRoot', 'WINDIR') if key in os.environ})
-        subprocess.run([sys.executable, '-c', CHECK], cwd=dest, env=env, check=True, timeout=120)
+        command = [sys.executable, '-c', CHECK]
+        if args.registry:
+            command.append(str(args.registry.resolve()))
+        subprocess.run(command, cwd=dest, env=env, check=True, timeout=120)
 
 if __name__ == '__main__':
     main()
