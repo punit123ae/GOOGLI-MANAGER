@@ -6,6 +6,7 @@ from PIL import Image
 
 from cogs.lb import LAST_GATE_METRICS, METRICS, PAGE_SIZE
 from cogs.lb_card import _form, _split_value, render_card
+from cogs.lb_compact import render_card as render_compact
 
 
 def picture(mode="RGB", size=(64, 64)):
@@ -34,17 +35,24 @@ class LeaderboardCardTests(unittest.TestCase):
             for category, items in metrics.items():
                 for _, label in items:
                     with self.subTest(category=category, label=label):
-                        self.assertEqual(size(category, label, entries)[0], 1600)
+                        self.assertEqual(size(category, label, entries[:3]), (1920, 1080))
 
-    def test_height_follows_page_contents_and_caps_at_ten(self):
+    def test_landscape_dimensions_and_ten_players_per_page(self):
         first = [entry(i) for i in range(1, PAGE_SIZE + 1)]
         later = [entry(i) for i in range(11, 21)]
-        self.assertEqual(size(entries=first), size(entries=first + [entry(11)]))
-        self.assertLess(size(entries=later, page=2)[1], size(entries=first)[1])
+        for page, entries in ((1, first), (2, later), (1, first + [entry(11)])):
+            self.assertEqual(size(entries=entries, page=page), (1920, 1080))
         for count in (1, 2, 3, 4):
             with self.subTest(count=count):
                 size(entries=first[:count])
-        self.assertEqual(size(), (1600, 700))
+        self.assertEqual(size(), (1920, 1080))
+
+    def test_compact_keeps_historical_size_and_file_type(self):
+        first, *rows = [entry(i) for i in range(11, 21)]
+        data = render_compact("Cup • Fielding", "Most Catches Caught", first, rows, None,
+                              "PAGE 2/2", modern_background=True, server_name="Googli League")
+        with Image.open(io.BytesIO(data)) as image:
+            self.assertEqual((image.size, image.format), ((1024, 1535), "JPEG"))
 
     def test_missing_images_long_text_and_team_boards(self):
         long = "An extremely long name that cannot possibly fit in one plaque " * 3

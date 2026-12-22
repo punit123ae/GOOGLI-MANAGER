@@ -151,13 +151,13 @@ class RealImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(pt.cache_file(1,"a::b","Alpha"),pt.cache_file(1,"a::b","Beta"))
         self.assertNotEqual(pt.cache_file(1,"a::b","Alpha"),pt.cache_file(2,"a::b","Alpha"))
         self.assertNotEqual(pt.cache_file(1,"a::b","Alpha"),pt.cache_file(1,"a__b","Alpha"))
-        with patch("cogs.teaminfo_image._profile_text",wraps=lb_card.ti._profile_text) as put:
+        with patch("cogs.premium_image.caption",wraps=lb_card.art.caption) as put:
             first,second=await asyncio.gather(
                 render_png(lb_card.render_card,"Cup","Batting","Runs",[],1,1,0,server_name="Alpha League"),
                 render_png(lb_card.render_card,"Cup","Batting","Runs",[],1,1,0,server_name="Beta League"),
             )
             self.assertNotEqual(first,second)
-            self.assertEqual(Image.open(io.BytesIO(first)).size,(1600,700))
+            self.assertEqual(Image.open(io.BytesIO(first)).size,(1920,1080))
             self.assertIn("ALPHA LEAGUE",[x.args[2] for x in put.call_args_list])
             self.assertIn("BETA LEAGUE",[x.args[2] for x in put.call_args_list])
         a=await asyncio.to_thread(pt.make_table_image,"A",[],"Alpha League")

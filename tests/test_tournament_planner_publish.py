@@ -271,17 +271,15 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
         self.admin.flow.put(1,"channel:leaderboards",55)
         row={"match":1,"imported_at":1.0,"runs":48,"balls_faced":24,
              "runs_conceded":20,"balls_bowled":12,"wickets":2,"not_out":False}
-        cog=SimpleNamespace(bot=self.bot,_rows=lambda *args:{1:[row]},
-                            _fielding_rows=lambda *args:{},_batter_impact_rows=lambda *args:{},
-                            avatar_bytes=AsyncMock(return_value=None),team_logos=AsyncMock(return_value={}))
+        cog=lb.LeaderboardCog(self.bot)
+        cog._rows=lambda *args:{1:[row]}
         self.cogs["LeaderboardCog"]=cog
         with patch("cogs.brand.display_brand",return_value="Kashmir Titans"),patch.object(self.pub,"upsert",AsyncMock()) as send:
             for metric in ("highest","wickets","fantasy"):
                 await self.pub.leaderboard(self.guild,self.sid,metric,"MAIN TOURNAMENT")
                 card=send.call_args.args[5]
                 im=Image.open(card.fp)
-                self.assertEqual(im.format,"PNG")
-                self.assertGreater(im.width,600)
+                self.assertEqual((im.format,im.size),("JPEG",(1024,1535)))
                 im.verify()
 
     async def test_planner_lock_keeps_recovery_record_and_legacy_mode(self):

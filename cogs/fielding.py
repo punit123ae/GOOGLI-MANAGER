@@ -13,7 +13,7 @@ import time
 import discord
 from discord.ext import commands
 
-from . import comp_settings
+from . import comp_settings, competitions as comps
 
 from .utility import is_bot_owner_id
 
@@ -110,14 +110,6 @@ _TITLE_TEXT = {
     "bottom": "ONE OF THE WORST FIELDERS OF",
     "worst": "WORST FIELDER OF",
 }
-_TITLE_COLOR = {
-    "best": discord.Color.green(),
-    "top": discord.Color.from_rgb(55, 150, 255),
-    "bottom": discord.Color.orange(),
-    "worst": discord.Color.red(),
-}
-
-
 class _FdDesignView(discord.ui.View):
     """Flip between the two fielding image designs (invoker only)."""
 
@@ -158,11 +150,10 @@ class _FdDesignView(discord.ui.View):
 class PagedEmbedView(discord.ui.View):
     """Previous / next buttons for a fixed list of embeds, usable only by the requester."""
 
-    def __init__(self, ctx, embeds, *, catch_settings=None):
+    def __init__(self, ctx, embeds):
         super().__init__(timeout=120)
         self.owner_id = ctx.author.id
         self.embeds = embeds
-        self.ctx, self.catch_settings = ctx, catch_settings
         self.index = 0
         self.message = None
         self._sync()
@@ -179,13 +170,6 @@ class PagedEmbedView(discord.ui.View):
                 ephemeral=True,
             )
             return False
-        if self.catch_settings is not None:
-            current = comp_settings.get(self.ctx.bot.db, self.ctx.guild.id, self.catch_settings.competition)
-            if current != self.catch_settings:
-                message = (comp_settings.setup_message(self.ctx.bot, self.ctx.guild, interaction.user)
-                           if not current.configured else "Competition settings changed. Open +fdstats again.")
-                await interaction.response.send_message(message, ephemeral=True)
-                return False
         return True
 
     @discord.ui.button(label="◀", style=discord.ButtonStyle.secondary)
@@ -210,6 +194,110 @@ class PagedEmbedView(discord.ui.View):
         if self.message is not None:
             try:
                 await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
+
+
+class FieldingCompetitionMenu(comps.CompetitionMenu):
+    def __init__(self, view):
+        super().__init__(view.tracker.bot.db, view.ctx.guild.id, view.competition,
+                         placeholder="Select a competition", row=0)
+
+    async def callback(self, interaction):
+        view = self.view
+        selected = self.values[0]
+        if await self.navigate(interaction):
+            return
+        await interaction.response.defer()
+        async with view.lock:
+            if selected not in comps.catalog(self.db, self.gid):
+                return await interaction.followup.send("This competition is archived.", ephemeral=True)
+            view.competition, view.index = selected, 0
+            self.selected = selected
+            self.options = comps.options(self.db, self.gid, selected, self.competition_page)
+            await view.refresh(interaction)
+
+
+class FieldingImageView(discord.ui.View):
+    """Scope and permission checks run again before each page attachment."""
+
+    def __init__(self, tracker, ctx, member=None):
+        super().__init__(timeout=120)
+        self.tracker, self.ctx, self.member = tracker, ctx, member or ctx.author
+        self.pages = ("player", "team") if member is not None else ("overview", "player", "team")
+        self.competition = comps.default(tracker.bot.db, ctx.guild.id)
+        self.lock = asyncio.Lock()
+        self.index, self.message = 0, None
+        self.add_item(FieldingCompetitionMenu(self))
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.ctx.author.id:
+            return True
+        await interaction.response.send_message("Only the person who ran this command can turn the pages.",
+                                                ephemeral=True)
+        return False
+
+    def _inactive_reason(self, settings):
+        if self.competition not in comps.catalog(self.tracker.bot.db, self.ctx.guild.id):
+            return "This competition is archived."
+        if not settings.configured:
+            return comp_settings.setup_message(self.tracker.bot, self.ctx.guild, self.ctx.author)
+        if not settings.fielding_enabled:
+            return "Catches are disabled for this competition."
+        return None
+
+    def _sync(self, active):
+        self.prev_button.disabled = not active or self.index == 0
+        self.next_button.disabled = not active or self.index == len(self.pages) - 1
+        self.counter.label = f"{self.index + 1}/{len(self.pages)}"
+
+    async def payload(self):
+        db, gid = self.tracker.bot.db, self.ctx.guild.id
+        settings = comp_settings.get(db, gid, self.competition)
+        reason = self._inactive_reason(settings)
+        self._sync(reason is None)
+        if reason:
+            return reason, None
+        from .fielding_report import render_report
+        from .h2h import render_png
+        page = self.pages[self.index]
+        data = await self.tracker._fielding_report_data(self.ctx, self.member, self.competition, page)
+        data.update(competition=comps.label(db, gid, self.competition),
+                    page=self.index + 1, pages=len(self.pages))
+        png = await render_png(render_report, page, data)
+        current = comp_settings.get(db, gid, self.competition)
+        reason = self._inactive_reason(current)
+        if reason or current != settings:
+            self._sync(False)
+            return reason or "Competition settings changed. Select the competition again.", None
+        return None, discord.File(io.BytesIO(png), filename=f"fielding-{page}.png")
+
+    async def refresh(self, interaction):
+        content, card = await self.payload()
+        await interaction.message.edit(content=content, attachments=[card] if card else [], view=self)
+
+    async def _step(self, interaction, offset):
+        await interaction.response.defer()
+        async with self.lock:
+            self.index = max(0, min(len(self.pages) - 1, self.index + offset))
+            await self.refresh(interaction)
+
+    @discord.ui.button(label="◀", style=discord.ButtonStyle.secondary, row=1)
+    async def prev_button(self, interaction, button):
+        await self._step(interaction, -1)
+
+    @discord.ui.button(label="1/1", style=discord.ButtonStyle.primary, disabled=True, row=1)
+    async def counter(self, interaction, button):
+        await interaction.response.defer()
+
+    @discord.ui.button(label="▶", style=discord.ButtonStyle.secondary, row=1)
+    async def next_button(self, interaction, button):
+        await self._step(interaction, 1)
+
+    async def on_timeout(self):
+        if self.message is not None:
+            try:
+                await self.message.edit(view=None)
             except discord.HTTPException:
                 pass
 
@@ -601,7 +689,7 @@ class CatchTracker(commands.Cog):
         return None
 
     # ------------------------------------------------------------------ embeds
-    def _recent_matches(self, guild_id, user_id, limit=5):
+    def _recent_matches(self, guild_id, user_id, limit=5, *, competition=comps.MAIN):
         """Last matches this player fielded in, newest first, from imported match stats."""
         try:
             rows = self.bot.db.execute(
@@ -610,13 +698,14 @@ class CatchTracker(commands.Cog):
                        f.source_message_id
                 FROM player_match_fielding f
                 JOIN stats_imports i ON i.source_message_id = f.source_message_id
-                WHERE i.guild_id = ? AND f.user_id = ? AND i.competition='MAIN TOURNAMENT'
-                  AND i.imported_at > COALESCE(
+                WHERE i.guild_id = ? AND f.user_id = ? AND i.competition=?
+                  AND (i.competition != ? OR i.imported_at > COALESCE(
                       (SELECT reset_at FROM fielding_reset_marks WHERE guild_id = ?), 0)
+                  )
                 ORDER BY i.imported_at DESC, f.source_message_id DESC
                 LIMIT ?
                 """,
-                (int(guild_id), int(user_id), int(guild_id), int(limit)),
+                (int(guild_id), int(user_id), competition, comps.MAIN, int(guild_id), int(limit)),
             ).fetchall()
         except Exception:
             return []
@@ -694,39 +783,7 @@ class CatchTracker(commands.Cog):
             return 0, 0
         return (int(row[0]), int(row[1])) if row else (0, 0)
 
-    def _recent_field_value(self, guild_id, user_id):
-        rows = self._recent_matches(guild_id, user_id)
-        if not rows:
-            return "No match records yet."
-        # Reuse the roster logic from lb.py to map players to their teams.
-        try:
-            from .lb import _team_rosters
-            rosters = _team_rosters(guild_id)
-        except Exception:
-            rosters = {}
-        team_of = {
-            uid: team_id for team_id, t in rosters.items() for uid in t["members"]
-        }
-        lines = []
-        for i, (ts, opps, taken, dropped, match_id) in enumerate(rows, start=1):
-            chances = max(opps, taken + dropped)
-            opponent = self._opponent_name(match_id, user_id, rosters, team_of)
-            if opponent:
-                label = f"vs **{discord.utils.escape_markdown(opponent)}**"
-            else:
-                label = f"<t:{int(ts)}:d>"  # opponent unknown: fall back to the date
-            lines.append(
-                f"`{i}.` {label} → `{taken}` caught • `{dropped}` dropped • `{chances}` chances"
-            )
-        total_taken = sum(r[2] for r in rows)
-        total_dropped = sum(r[3] for r in rows)
-        lines.append(
-            f"**Last {len(rows)}:** `{total_taken}` caught, `{total_dropped}` dropped "
-            f"(`{_efficiency(total_taken, total_dropped):.2f}%`)"
-        )
-        return "\n".join(lines)
-
-    def _build_stats_embed(self, guild, user_id, result=None, recent=False):
+    def _build_stats_embed(self, guild, user_id, result=None):
         caught, dropped = self._get_stats(guild.id, user_id)
         member = guild.get_member(user_id)
         display_name = discord.utils.escape_markdown(
@@ -753,142 +810,7 @@ class CatchTracker(commands.Cog):
             value=f"`{_efficiency(caught, dropped):.2f}%`",
             inline=False,
         )
-        if recent:
-            drops, cost = self._drop_cost(guild.id, user_id)
-            if drops:
-                embed.add_field(
-                    name="RUNS COST BY DROPS",
-                    value=f"`{cost}` runs from `{drops}` tracked drop(s)",
-                    inline=False,
-                )
-            embed.add_field(
-                name="RECENT 5 MATCHES",
-                value=self._recent_field_value(guild.id, user_id),
-                inline=False,
-            )
         embed.set_footer(text="Fielding tracker")
-        return embed
-
-    def _build_team_embed(self, guild, member_id):
-        """Comparison of one player with their team's fielders."""
-        # Reuse the roster logic from lb.py (same membership rules as +lb and +stats).
-        try:
-            from .lb import _team_rosters
-            rosters = _team_rosters(guild.id)
-        except Exception:
-            rosters = {}
-
-        member = guild.get_member(member_id)
-        name = discord.utils.escape_markdown(
-            member.display_name if member else f"<@{member_id}>"
-        )
-        team = next(
-            (t for t in rosters.values() if member_id in t["members"]), None
-        )
-        embed = discord.Embed(
-            title=f"🧤 TEAM FIELDING COMPARISON FOR {name}",
-            color=discord.Color.from_rgb(55, 150, 255),
-        )
-        if member:
-            embed.set_thumbnail(url=member.display_avatar.url)
-
-        if team is None:
-            embed.description = "This player is not on an approved team, so there is nothing to compare with."
-            embed.set_footer(text="Fielding tracker")
-            return embed
-
-        team_name = discord.utils.escape_markdown(team["name"])
-        stats = {uid: self._get_stats(guild.id, uid) for uid in team["members"]}
-        ranked = _rank_fielders(stats)
-        caught, dropped = stats.get(member_id, (0, 0))
-        team_caught = sum(c for c, _ in stats.values())
-        team_dropped = sum(d for _, d in stats.values())
-
-        title = _fielder_title(ranked, member_id)
-        if title is None:
-            chances = caught + dropped
-            if chances == 0:
-                embed.description = (
-                    f"**{name}** has no recorded fielding yet, so they are not ranked in **{team_name}**."
-                )
-            else:
-                embed.description = (
-                    f"**{name}** has `{chances}` catch chance(s) so far. At least "
-                    f"`{MIN_LABEL_CHANCES}` are needed to be ranked in **{team_name}**."
-                )
-        else:
-            kind, rank, total = title
-            embed.title = f"🧤 {_TITLE_TEXT[kind]} {team_name}".upper()
-            embed.color = _TITLE_COLOR[kind]
-            embed.description = f"**{name}** ranks `#{rank}` of `{total}` fielder(s) in **{team_name}**."
-            embed.add_field(name="CATCHES CAUGHT", value=f"`{caught}`", inline=True)
-            embed.add_field(name="CATCHES DROPPED", value=f"`{dropped}`", inline=True)
-            embed.add_field(
-                name="CATCH EFFICIENCY",
-                value=f"`{_efficiency(caught, dropped):.2f}%`",
-                inline=True,
-            )
-            share = caught / team_caught * 100 if team_caught else 0.0
-            embed.add_field(
-                name="SHARE OF TEAM CATCHES", value=f"`{share:.2f}%`", inline=True
-            )
-            active = sum(1 for c, d in stats.values() if c + d > 0)
-            avg_caught = team_caught / active if active else 0.0
-            embed.add_field(
-                name="TEAM AVERAGE (PER FIELDER)",
-                value=f"`{avg_caught:.2f}` caught",
-                inline=True,
-            )
-            embed.add_field(
-                name="TEAM EFFICIENCY",
-                value=f"`{_efficiency(team_caught, team_dropped):.2f}%`",
-                inline=True,
-            )
-            lines = []
-            for i, (uid, c, d) in enumerate(ranked[:5], start=1):
-                m = guild.get_member(uid)
-                nm = discord.utils.escape_markdown(
-                    m.display_name if m else f"Unknown ({str(uid)[-4:]})"
-                )
-                marker = " ⬅️" if uid == member_id else ""
-                lines.append(
-                    f"`{i}.` **{nm}** → `{c}` caught • `{_efficiency(c, d):.1f}%`{marker}"
-                )
-            embed.add_field(name=f"TOP FIELDERS OF {team_name}".upper(), value="\n".join(lines), inline=False)
-        embed.set_footer(
-            text=f"Ranked by catches, then efficiency • needs {MIN_LABEL_CHANCES}+ catch chances to be ranked"
-        )
-        return embed
-
-    def _build_overview_embed(self, guild):
-        rows = self.bot.db.execute(
-            "SELECT user_id, catches_caught, catches_dropped FROM fielding_stats WHERE guild_id=?",
-            (guild.id,),
-        ).fetchall()
-        total_caught = sum(int(r[1]) for r in rows)
-        total_dropped = sum(int(r[2]) for r in rows)
-        embed = discord.Embed(
-            title="🧤 SERVER FIELDING OVERVIEW",
-            color=discord.Color.from_rgb(55, 150, 255),
-        )
-        embed.add_field(name="PLAYERS TRACKED", value=f"`{len(rows)}`", inline=False)
-        embed.add_field(name="TOTAL CATCHES CAUGHT", value=f"`{total_caught}`", inline=False)
-        embed.add_field(name="TOTAL CATCHES DROPPED", value=f"`{total_dropped}`", inline=False)
-        embed.add_field(
-            name="OVERALL CATCH EFFICIENCY",
-            value=f"`{_efficiency(total_caught, total_dropped):.2f}%`",
-            inline=False,
-        )
-        top = sorted(rows, key=lambda r: (-int(r[1]), int(r[0])))[:3]
-        top = [r for r in top if int(r[1]) > 0]
-        if top:
-            lines = []
-            for i, r in enumerate(top, start=1):
-                m = guild.get_member(int(r[0]))
-                nm = discord.utils.escape_markdown(m.display_name if m else f"Unknown ({str(r[0])[-4:]})")
-                lines.append(f"`{i}.` **{nm}** → `{int(r[1])}` caught")
-            embed.add_field(name="TOP FIELDERS", value="\n".join(lines), inline=False)
-        embed.set_footer(text="Use +fieldingstats @user for one player • +lb for the leaderboard")
         return embed
 
     async def _send_stats_embed(self, channel, fielder_id, result=None):
@@ -1052,30 +974,77 @@ class CatchTracker(commands.Cog):
         +fieldingstats          -> server overview, your stats, your team comparison
         +fieldingstats <user>   -> their stats, their team comparison
         """
-        settings = comp_settings.get(self.bot.db, ctx.guild.id, "MAIN TOURNAMENT")
-        if not settings.configured:
-            return await ctx.reply(comp_settings.setup_message(self.bot, ctx.guild, ctx.author), mention_author=False)
-        if not settings.fielding_enabled:
-            return await ctx.reply("Catches are disabled for this competition.", mention_author=False)
-        if member is not None:
-            pages = [
-                self._build_stats_embed(ctx.guild, member.id, recent=True),
-                self._build_team_embed(ctx.guild, member.id),
-            ]
-        else:
-            pages = [
-                self._build_overview_embed(ctx.guild),
-                self._build_stats_embed(ctx.guild, ctx.author.id, recent=True),
-                self._build_team_embed(ctx.guild, ctx.author.id),
-            ]
-
-        view = PagedEmbedView(ctx, pages, catch_settings=settings)
+        view = FieldingImageView(self, ctx, member)
+        async with ctx.typing():
+            content, card = await view.payload()
+        kwargs = {"file": card} if card else {}
         view.message = await ctx.reply(
-            embed=pages[0],
-            view=view,
-            mention_author=False,
-            allowed_mentions=discord.AllowedMentions.none(),
+            content, view=view, mention_author=False,
+            allowed_mentions=discord.AllowedMentions.none(), **kwargs,
         )
+
+    async def _fielding_report_data(self, ctx, member, competition, page):
+        from .lb import _team_rosters, fielding_totals
+        guild = ctx.guild
+        lb = self.bot.get_cog("LeaderboardCog")
+        totals = fielding_totals(self.bot.db, guild.id, competition)
+        caught, dropped = totals.get(member.id, (0, 0))
+
+        async def entry(uid, c, d, rank):
+            player = guild.get_member(uid)
+            return {"rank": rank, "name": player.display_name if player else f"Player {str(uid)[-4:]}",
+                    "avatar": await lb.avatar_bytes(player) if lb else None,
+                    "caught": c, "dropped": d, "efficiency": _efficiency(c, d), "me": uid == member.id}
+
+        if page == "overview":
+            total_caught = sum(c for c, _ in totals.values())
+            total_dropped = sum(d for _, d in totals.values())
+            top = sorted(((uid, c, d) for uid, (c, d) in totals.items() if c > 0),
+                         key=lambda row: (-row[1], row[0]))[:3]
+            return {"guild": guild.name, "tracked": len(totals), "caught": total_caught,
+                    "dropped": total_dropped, "efficiency": _efficiency(total_caught, total_dropped),
+                    "leaders": await asyncio.gather(*(entry(*row, i) for i, row in enumerate(top, 1)))}
+
+        rosters = _team_rosters(guild.id)
+        team_id, team = next(((tid, roster) for tid, roster in rosters.items()
+                              if member.id in roster["members"]), (None, {}))
+        team_name = team.get("name")
+        team_logo = None
+        if team_name and lb:
+            team_logo = (await lb.team_logos(ctx, {team_id: team_name})).get(team_id)
+        data = {"name": member.display_name, "avatar": await lb.avatar_bytes(member) if lb else None,
+                "team": team_name, "logo": team_logo, "caught": caught, "dropped": dropped,
+                "efficiency": _efficiency(caught, dropped), "min_chances": MIN_LABEL_CHANCES}
+
+        if page == "player":
+            team_of = {uid: tid for tid, roster in rosters.items() for uid in roster["members"]}
+            recent = []
+            for ts, chances, taken, drops, match_id in self._recent_matches(guild.id, member.id,
+                                                                           competition=competition):
+                recent.append({"date": time.strftime("%d %b %Y", time.gmtime(ts)),
+                               "opponent": self._opponent_name(match_id, member.id, rosters, team_of),
+                               "caught": taken, "dropped": drops, "chances": max(chances, taken + drops)})
+            taken = sum(match["caught"] for match in recent)
+            drops = sum(match["dropped"] for match in recent)
+            data.update(recent=recent, recent_totals=(taken, drops, _efficiency(taken, drops)),
+                        drop_cost=self._drop_cost(guild.id, member.id) if competition == comps.MAIN else (0, 0))
+            return data
+
+        team_stats = {uid: totals.get(uid, (0, 0)) for uid in team.get("members", ())}
+        ranked = _rank_fielders(team_stats)
+        placement = _fielder_title(ranked, member.id)
+        if placement:
+            team_caught = sum(c for c, _ in team_stats.values())
+            team_dropped = sum(d for _, d in team_stats.values())
+            active = sum(c + d > 0 for c, d in team_stats.values())
+            _, rank, count = placement
+            data.update(placement=(rank, count),
+                        share=caught / team_caught * 100 if team_caught else 0.0,
+                        average=team_caught / active,
+                        team_efficiency=_efficiency(team_caught, team_dropped))
+        data["leaders"] = await asyncio.gather(*(entry(*row, _fielder_title(ranked, row[0])[1])
+                                                 for row in ranked[:5]))
+        return data
 
     @commands.command(name="testfdstats")
     async def test_fdstats(self, ctx, *, who: str = None):

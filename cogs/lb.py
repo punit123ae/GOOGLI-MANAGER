@@ -16,6 +16,7 @@ from discord.ext import commands
 # Use the exact fantasy-point formula that +stats uses (batting + bowling).
 from .stats import fantasy_raw_points
 from .lb_card import render_card
+from .lb_compact import render_card as render_compact
 
 
 # Batter-side catch metrics live in the Batting category but come from batcatches' table.
@@ -447,6 +448,31 @@ def _player_support(category, key, rows):
 
 from . import competitions as comps, comp_settings
 
+
+def fielding_totals(db, guild_id, competition):
+    """Use saved live totals for Main and imported competition totals elsewhere."""
+    if db is None:
+        return {}
+    try:
+        if competition == comps.MAIN:
+            rows = db.execute(
+                "SELECT user_id, catches_caught, catches_dropped FROM fielding_stats WHERE guild_id=?",
+                (guild_id,),
+            )
+        else:
+            rows = db.execute(
+                """SELECT f.user_id, SUM(f.catches_taken), SUM(f.catches_dropped)
+                   FROM player_match_fielding f
+                   JOIN stats_imports i ON i.source_message_id=f.source_message_id
+                   WHERE i.guild_id=? AND i.competition=?
+                   GROUP BY f.user_id""",
+                (guild_id, competition),
+            )
+        return {int(uid): (int(caught or 0), int(dropped or 0)) for uid, caught, dropped in rows}
+    except sqlite3.Error:
+        return {}
+
+
 def competition_title(view):
     return comps.label(view.cog.bot.db,view.ctx.guild.id,view.competition)
 
@@ -550,9 +576,11 @@ class PageButton(discord.ui.Button):
 
 
 class LeaderboardView(discord.ui.View):
-    def __init__(self, cog: "LeaderboardCog", ctx: commands.Context, *, competition=None, personal=True):
+    def __init__(self, cog: "LeaderboardCog", ctx: commands.Context, *, competition=None, personal=True,
+                 premium=False):
         super().__init__(timeout=300)
         self.cog, self.ctx, self.personal = cog, ctx, personal
+        self.premium = premium
         self.owner_id = ctx.author.id
         self.page_lock = asyncio.Lock()
         self._rank_delta_cache: dict[tuple[str, str, str], dict[int, int | None]] = {}
@@ -807,19 +835,47 @@ class LeaderboardView(discord.ui.View):
         user_id = team_by_player.get(author_id) if is_team else author_id
         you = None
         if self.personal:
-            you = next(({"rank": i, "value": _display_plain(key, value)}
+            you = next(({"rank": i, "value": _display_plain(key, value), "delta": deltas.get(uid)}
                         for i, (uid, value) in enumerate(computed, start=1) if uid == user_id), {})
         from .h2h import render_png
         from .brand import display_brand
-        png = await render_png(render_card, competition_title(self), self.category, self.metric_label,
-                               entries, self.page + 1, pages, total, server_name=display_brand(guild), you=you)
+        competition = competition_title(self)
+        server = display_brand(guild)
+        if self.premium:
+            image = await render_png(render_card, competition, self.category, self.metric_label, entries,
+                                     self.page + 1, pages, total, server_name=server, you=you)
+            filename = "leaderboard-hd.png"
+        else:
+            if you is not None:
+                author = self.ctx.author
+                you_name = rosters.get(user_id, {}).get("name", author.name) if is_team else author.name
+                you.update(name=you_name, avatar=await self.cog.avatar_bytes(author),
+                           value=you.get("value", "—"))
+            # The compact card retains its original form-based player to watch.
+            watch = max((self._watch_score(uid, rows) for uid, rows in self.rows_by_user.items()),
+                        default=(0, 0, 0, 0))
+            watched = guild.get_member(-watch[-1]) if watch[0] else None
+            watch_name = (watched.name if watched else f"Player {str(-watch[-1])[-4:]}"
+                          if watch[0] else "—")
+            icon = await self.cog.guild_icon_bytes(guild)
+            image = await render_png(render_compact, f"{competition} • {self.category}", self.metric_label,
+                                     entries[0] if entries else None, entries[1:], you,
+                                     f"PAGE {self.page + 1}/{pages}", icon, watch_name, True, server)
+            filename = "leaderboard.jpg"
         if (comp_settings.get(self.cog.bot.db, guild.id, self.competition) != settings
                 or self.competition not in comps.catalog(self.cog.bot.db, guild.id)):
             return None, None
         for child in self.children:
             if isinstance(child, PageButton):
                 child.disabled = (self.page == 0) if child.kind in ("first", "prev") else (self.page >= pages - 1)
-        return None, discord.File(io.BytesIO(png), filename="leaderboard.png")
+        return None, discord.File(io.BytesIO(image), filename=filename)
+
+    @staticmethod
+    def _watch_score(uid, rows):
+        recent = rows[-5:]
+        runs = sum(row["runs"] for row in recent)
+        wickets = sum(row["wickets"] for row in recent)
+        return runs + 20 * wickets, runs, wickets, -uid
 
     async def refresh(self, interaction: discord.Interaction):
         if self.competition not in comps.catalog(self.cog.bot.db, self.ctx.guild.id):
@@ -860,7 +916,7 @@ class LeaderboardCog(commands.Cog):
 
     async def avatar_bytes(self, member) -> bytes | None:
         """Small PNG of a member's avatar, cached so flipping pages stays fast."""
-        return await self._asset_bytes(member.display_avatar if member is not None else None)
+        return await self._asset_bytes(getattr(member, "display_avatar", None))
 
     async def team_logos(self, ctx, names):
         teams = getattr(self.bot, "get_cog", lambda _: None)("TeamRegistration")
@@ -897,7 +953,7 @@ class LeaderboardCog(commands.Cog):
 
     async def guild_icon_bytes(self, guild) -> bytes | None:
         """Fetch the server icon for the card's top-left corner."""
-        return await self._asset_bytes(guild.icon if guild is not None else None)
+        return await self._asset_bytes(getattr(guild, "icon", None))
 
     def _batter_impact_rows(self, guild_id: int, competition: str = "MAIN TOURNAMENT") -> dict[int, tuple[int, int]]:
         """{user_id: (catches_dropped, catches_taken)} as a batter, from batter_catch_events."""
@@ -916,29 +972,7 @@ class LeaderboardCog(commands.Cog):
         return {int(r[0]): (int(r[1] or 0), int(r[2] or 0)) for r in rows}
 
     def _fielding_rows(self, guild_id: int, competition: str = "MAIN TOURNAMENT") -> dict[int, tuple[int, int]]:
-        """Fielding totals scoped to one competition."""
-        db = getattr(self.bot, "db", None)
-        if db is None:
-            return {}
-        try:
-            if competition != comps.MAIN:
-                rows = db.execute(
-                    """SELECT f.user_id, SUM(f.catches_taken), SUM(f.catches_dropped)
-                       FROM player_match_fielding f
-                       JOIN stats_imports i ON i.source_message_id=f.source_message_id
-                       WHERE i.guild_id=? AND i.competition=?
-                       GROUP BY f.user_id""",
-                    (guild_id, competition),
-                ).fetchall()
-                return {int(r[0]): (int(r[1] or 0), int(r[2] or 0)) for r in rows}
-            rows = db.execute(
-                "SELECT user_id, catches_caught, catches_dropped "
-                "FROM fielding_stats WHERE guild_id = ?",
-                (guild_id,),
-            ).fetchall()
-        except Exception:
-            return {}
-        return {int(r["user_id"]): (int(r["catches_caught"]), int(r["catches_dropped"])) for r in rows}
+        return fielding_totals(getattr(self.bot, "db", None), guild_id, competition)
 
     @commands.command(name="lbreset", aliases=["resetlb", "lb-reset"])
     @commands.guild_only()
@@ -1077,15 +1111,16 @@ class LeaderboardCog(commands.Cog):
         self.latest_match_id = latest_match
         return result
 
-    async def _send_leaderboard(self, ctx):
+    async def _send_leaderboard(self, ctx, *, premium=False):
         try:
-            view = LeaderboardView(self, ctx)
+            view = LeaderboardView(self, ctx, premium=premium)
             async with ctx.typing():
                 embed, card = await view.make_payload()
             if card is None:
                 view.sync_settings()
                 view._rebuild_items()
-                content = view.setup_message(ctx.author) if not view.settings.configured else "Competition settings changed. Open +lb again."
+                content = (view.setup_message(ctx.author) if not view.settings.configured else
+                           "Competition settings changed. Open the leaderboard again.")
                 message = await ctx.send(content, view=view)
             else:
                 message = await ctx.send(embed=embed, file=card, view=view)
@@ -1099,11 +1134,17 @@ class LeaderboardCog(commands.Cog):
     async def leaderboard(self, ctx: commands.Context):
         await self._send_leaderboard(ctx)
 
+    @commands.command(name="lbh")
+    @commands.guild_only()
+    async def leaderboard_hd(self, ctx: commands.Context):
+        """Show the landscape competition leaderboard."""
+        await self._send_leaderboard(ctx, premium=True)
+
     @commands.command(name="testlb")
     @commands.guild_only()
     async def test_leaderboard(self, ctx: commands.Context):
-        """Render a test leaderboard with the same competition controls as +lb."""
-        await self._send_leaderboard(ctx)
+        """Preview the premium leaderboard with the same competition controls as +lb."""
+        await self._send_leaderboard(ctx, premium=True)
 
 
 async def setup(bot: commands.Bot):

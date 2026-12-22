@@ -115,7 +115,7 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
         for uid in range(1, 13):
             Stats.store_import(NS(db=self.db), uid, 1, 73, self.key, [(uid, 70 - uid, 20, 20, 12, uid, False)])
         cog = lb.LeaderboardCog(self.bot)
-        view = lb.LeaderboardView(cog, self.ctx)
+        view = lb.LeaderboardView(cog, self.ctx, premium=True)
         self.addCleanup(view.stop)
         self.assertEqual(view.competition, comps.MAIN)
         self.assertEqual(await view.make_payload(), (None, None))
@@ -141,3 +141,58 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
             view.page = 1
             await view.refresh(inter)
             self.assertEqual([entry["rank"] for entry in capture.call_args.args[3]], [11, 12])
+
+    async def test_compact_and_hd_share_ranks_and_competition_controls(self):
+        self.author.name = "Requester"
+        settings.confirm(self.db, 1, self.key, ranking="nrr", fielding_enabled=False)
+        for uid in range(1, 13):
+            Stats.store_import(NS(db=self.db), uid, 1, 73, self.key, [(uid, 70 - uid, 20, 0, 0, 0, False)])
+        cog = lb.LeaderboardCog(self.bot)
+        with patch("cogs.lb.render_card", return_value=b"hd") as hd, \
+                patch("cogs.lb.render_compact", return_value=b"compact") as compact, \
+                patch("cogs.lb._team_rosters", return_value={}):
+            for premium in (False, True):
+                view = lb.LeaderboardView(cog, self.ctx, competition=self.key, premium=premium)
+                self.addCleanup(view.stop)
+                self.assertNotIn("Fielding", view.metrics)
+                view.page = 1
+                _, card = await view.make_payload()
+                self.assertEqual(card.filename, "leaderboard-hd.png" if premium else "leaderboard.jpg")
+                card.close()
+            self.assertEqual([compact.call_args.args[2], *compact.call_args.args[3]], hd.call_args.args[3])
+            self.assertEqual([item["rank"] for item in hd.call_args.args[3]], [11, 12])
+
+    async def test_fielding_report_switches_scope_and_respects_changes(self):
+        from cogs.fielding import CatchTracker, FieldingCompetitionMenu, FieldingImageView
+        tracker = CatchTracker(self.bot)
+        self.author.display_name = "The requester"
+        self.guild.get_member = lambda uid: self.author if uid == self.author.id else None
+        tracker._set_stats(1, self.author.id, 99, 9)
+        settings.confirm(self.db, 1, self.key, ranking="nrr", fielding_enabled=True)
+        Stats.store_import(NS(db=self.db), 81, 1, 73, self.key,
+                           [(self.author.id, 40, 20, 0, 0, 0, False)],
+                           {self.author.id: {"taken": 4, "dropped": 1}})
+        view = FieldingImageView(tracker, self.ctx)
+        self.addCleanup(view.stop)
+        self.assertEqual(await view.payload(), (settings.ADMIN_MESSAGE, None))
+        menu = next(child for child in view.children if isinstance(child, FieldingCompetitionMenu))
+        menu._values = [self.key]
+        interaction = NS(user=self.author, response=NS(defer=AsyncMock()), followup=NS(send=AsyncMock()),
+                         message=NS(edit=AsyncMock()))
+        outsider = NS(user=self.member, response=NS(send_message=AsyncMock()))
+        self.assertFalse(await view.interaction_check(outsider))
+        with patch("cogs.fielding_report.render_report", return_value=b"fielding") as render, \
+                patch("cogs.lb._team_rosters", return_value={}):
+            await menu.callback(interaction)
+            _, overview = render.call_args.args
+            self.assertEqual((overview["tracked"], overview["caught"], overview["dropped"]), (1, 4, 1))
+            await view.next_button.callback(interaction)
+            _, player = render.call_args.args
+            self.assertEqual([match["caught"] for match in player["recent"]], [4])
+            self.assertEqual(player["recent_totals"], (4, 1, 80.0))
+            settings.confirm(self.db, 1, self.key, fielding_enabled=False)
+            await view.next_button.callback(interaction)
+            self.assertEqual(interaction.message.edit.call_args.kwargs["attachments"], [])
+            self.assertEqual(interaction.message.edit.call_args.kwargs["content"],
+                             "Catches are disabled for this competition.")
+            self.assertEqual(render.call_count, 2)
