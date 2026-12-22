@@ -1,11 +1,12 @@
 """Render checks for the +lb picture card."""
 import io
 import unittest
+from unittest.mock import patch
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from cogs.lb import LAST_GATE_METRICS, METRICS, PAGE_SIZE
-from cogs.lb_card import _form, _split_value, render_card
+from cogs.lb_card import _form, _split_value, _trend, render_card
 from cogs.lb_compact import render_card as render_compact
 
 
@@ -69,6 +70,12 @@ class LeaderboardCardTests(unittest.TestCase):
         self.assertEqual(_split_value("7/54"), ("7/54", ""))
         self.assertEqual(_form("LAST 2 WKTS  3 · 0"), ("Last 2 wickets", ["3", "0"]))
         self.assertEqual(_form(None), (None, []))
+
+    def test_fantasy_form_fits_three_digit_runs_and_double_digit_wickets(self):
+        draw = ImageDraw.Draw(Image.new("RGB", (300, 50)))
+        with patch.object(draw, "text", wraps=draw.text) as text:
+            _trend(draw, 0, 6, ["100/4", "123/10"], (255, 196, 64), wide=True)
+        self.assertEqual([call.args[1] for call in text.call_args_list], ["100/4", "123/10"])
 
 
 if __name__ == "__main__":

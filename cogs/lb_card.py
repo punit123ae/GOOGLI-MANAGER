@@ -47,7 +47,7 @@ def _trend(draw, x, y, values, accent, *, wide):
         latest = i == len(values) - 1
         color = art.mix(accent, art.WHITE, .26) if latest else art.MUTED
         art.put(draw, (pos + (14 if numbers else 20), y), value, 19 if wide and numbers else 17,
-                color, "mt", width=step - 8)
+                color, "mt", width=step - 5, minimum=12)
         if numbers:
             bar = round(min(1, int(value) / max(peak, 1)) * 27)
             draw.line((pos, y + 25, pos + 27, y + 25), fill=art.mix(art.INK, accent, .21), width=2)
