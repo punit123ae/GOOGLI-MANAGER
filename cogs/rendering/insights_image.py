@@ -3,6 +3,7 @@
 All 1600x900, pure Pillow, built from the same pieces as +cxi / +wp. Data dicts come from
 cogs/statistics/insights.py; players are the rated profiles of cogs/teams/xi_engine.py.
 """
+from cogs.rendering import premium_image as art
 from cogs.rendering.report_frame import ReportCanvas, report_png
 from cogs.rendering.teaminfo_image import (
     DIM, LOSS, MUTED, W, WHITE, WIN, _clip, _fit, _open, _paste, _pill, _round_image, _tag, _text, font,
@@ -18,13 +19,12 @@ GOLD = (255, 205, 70)
 
 
 def _canvas(color_a, color_b=None):
-    a, b = pick_sides(color_a, color_b) if color_b is not None else pick_sides(color_a, None)
-    return ReportCanvas(a, b)
+    return ReportCanvas(*pick_sides(color_a, color_b)) if color_b is not None else ReportCanvas(color_a)
 
 
 def _avatar(c, who, size, xy, accent):
-    ring = _round_image(_open(who.get("avatar")), size, ring=accent, ring_w=5, initial=who["name"][:1])
-    _paste(c.image, ring, xy)
+    art.avatar(c.image, (xy[0] + size // 2 + 5, xy[1] + size // 2 + 5),
+               size, who["name"], accent, who.get("avatar"))
 
 
 def _name(d, text, x, y, room, size, anchor="la"):

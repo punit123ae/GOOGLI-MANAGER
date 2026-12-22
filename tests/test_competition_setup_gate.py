@@ -309,7 +309,7 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
         rosters = {25: {"name": "East Bay Cricket Club and Community Academy", "members": [self.author.id]}}
         cog = lb.LeaderboardCog(self.bot)
         with patch("cogs.statistics.lb._team_rosters", return_value=rosters), \
-                patch.object(cog, "team_logos", new=AsyncMock(return_value={})), \
+                patch.object(cog, "team_logos", new=AsyncMock(return_value={})) as logos, \
                 patch("cogs.statistics.lb.render_card", wraps=lb.render_card) as render:
             for scope in (comps.MAIN, comps.GATE):
                 settings.confirm(self.db, 1, scope, ranking="nrr", fielding_enabled=True)
@@ -328,7 +328,12 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
                     for metric, label in metrics:
                         with self.subTest(scope=scope, category=category, metric=metric):
                             view.category, view.metric_key, view.metric_label = category, metric, label
+                            logos.reset_mock()
                             _, card = await view.make_payload()
+                            if category == "Team Fielding":
+                                logos.assert_awaited_once()
+                            else:
+                                logos.assert_not_awaited()
                             self.assertIsNotNone(card)
                             with Image.open(io.BytesIO(card.fp.read())) as image:
                                 self.assertEqual(image.size, (1920, 1080))

@@ -1007,11 +1007,9 @@ class CatchTracker(commands.Cog):
         team_id, team = next(((tid, roster) for tid, roster in rosters.items()
                               if member.id in roster["members"]), (None, {}))
         team_name = team.get("name")
-        team_logo = None
-        if team_name and lb:
-            team_logo = (await lb.team_logos(ctx, {team_id: team_name})).get(team_id)
         data = {"name": member.display_name, "avatar": await lb.avatar_bytes(member) if lb else None,
-                "team": team_name, "logo": team_logo, "caught": caught, "dropped": dropped,
+                "team": team_name, "team_color": lb.registered_team_color(guild, team_id) if lb else None,
+                "caught": caught, "dropped": dropped,
                 "efficiency": _efficiency(caught, dropped), "min_chances": MIN_LABEL_CHANCES}
 
         if page == "player":

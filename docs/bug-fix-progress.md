@@ -14,8 +14,14 @@
 - New legacy stages keep the active competition chosen at creation. Existing stages recover a link only from consistent, stage-scoped score evidence. Stage renames retain the original scorecard scope. Legacy automated imports use the stage link, and their reports use the recorded import key. Admins can explicitly link a known legacy stage using `+competition linkstage <stage> | <competition>`.
 - Older completed planner seasons without stored links recover their competition from recorded raw-stat source IDs when those imports agree. If evidence is missing or conflicts, the competition association is unavailable. Historical data stays in storage, and the team profile keeps the statistics setup gate.
 
+## Phase 2 image foundation
+
+- Shared reports use role-coloured lighting, satin panels, soft shadows and a single antialiased portrait frame. Compared the Runs leaderboard, H2H and Design 6 at native resolution and 414 px wide, with dark, bright, matching and missing role colours.
+- Premium player leaderboard entries, Design 6 and fielding profiles skip crest requests and attached badges. Standalone crests still render for team identity.
+
 ## Verification
 
 - All 163 focused tests passed locally, covering competition setup, imports, reports, team profiles, ranking and tournament integration. Run `python tests/smoke_startup.py --registry <path>` after changes to these command paths.
 - The offline registry matched the previous release with 50 extensions and 328 prefix commands.
 - Phase 2 competition identity passed 151 focused tests covering season rollover, remapping, archived score evidence, unknown and conflicting legacy stages, rename safety and automated import scoping.
+- Phase 2 graphics passed 49 focused tests. Startup and the command registry still match Phase 1.

@@ -16,13 +16,13 @@ Entry points (each returns a list of PNG bytes, one per page):
 Row helper for the commands:
   stat_row(label, a, b, kind, better, a_text, b_text)
 """
-import colorsys
 import io
 import time
 from functools import lru_cache
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
+from cogs.rendering import premium_image as art
 from cogs.rendering.report_frame import ReportCanvas, report_png
 from cogs.rendering.teaminfo_image import (
     CORAL, DEFAULT_ACCENT, DIM, GOLD, H, LOSS, MINT, MUTED, VIOLET, W, WHITE, WIN,
@@ -123,13 +123,8 @@ def _far(x, y, limit=110):
     return sum((p - q) ** 2 for p, q in zip(x, y)) ** 0.5 >= limit
 
 
-def _rotate_hue(color, turn=0.5):
-    h, s, v = colorsys.rgb_to_hsv(*(c / 255 for c in color))
-    return tuple(int(round(c * 255)) for c in colorsys.hsv_to_rgb((h + turn) % 1.0, max(s, 0.55), max(v, 0.85)))
-
-
 def pick_sides(color_a, color_b):
-    """Two clearly different side colours; a missing colour gets a default, a clash gets recoloured."""
+    """Preserve team hues and choose distinct fallbacks for missing colours."""
     a = tuple(int(c) for c in color_a) if color_a else None
     b = tuple(int(c) for c in color_b) if color_b else None
     if a is None and b is None:
@@ -138,8 +133,6 @@ def pick_sides(color_a, color_b):
         return (DEFAULT_ACCENT if _far(DEFAULT_ACCENT, b) else SIDE_B_FALLBACK), b
     if b is None:
         return a, (SIDE_B_FALLBACK if _far(SIDE_B_FALLBACK, a) else DEFAULT_ACCENT)
-    if not _far(a, b, 90):
-        b = _rotate_hue(b)
     return a, b
 
 
@@ -375,10 +368,9 @@ def _footer(c, left_text, guild):
 def _player_block(c, who, accent, left):
     """Avatar, name, team pill and two mini stats for one player on the hero."""
     d = c.d
-    ring = _round_image(_open(who.get("avatar")), 200, ring=accent, ring_w=6, initial=who["name"][:1])
-    ax = 70 if left else W - 70 - ring.size[0]
-    _paste(c.image, ring, (ax, 52))
-    tx = ax + ring.size[0] + 28 if left else ax - 28
+    ax = 176 if left else W - 176
+    art.avatar(c.image, (ax, 158), 200, who["name"], accent, who.get("avatar"))
+    tx = ax + 134 if left else ax - 134
     anchor = "la" if left else "ra"
     room = 374
     name = who["name"]
@@ -432,8 +424,8 @@ def _h2h_matches_page(data, col_a, col_b):
     d = c.seal()
 
     # header: both players, title and the tally in the middle
-    _paste(c.image, _round_image(_open(a.get("avatar")), 58, ring=c.a, ring_w=3, initial=a["name"][:1]), (72, 34))
-    _paste(c.image, _round_image(_open(b.get("avatar")), 58, ring=c.b, ring_w=3, initial=b["name"][:1]), (W - 72 - 64, 34))
+    art.avatar(c.image, (104, 66), 58, a["name"], c.a, a.get("avatar"))
+    art.avatar(c.image, (W - 104, 66), 58, b["name"], c.b, b.get("avatar"))
     _title(d, (150, 38), _clip(d, a["name"].upper(), 360, 30, "head"), _fit(d, a["name"].upper(), 360, 30, 18, "head"), WHITE, "la")
     _title(d, (W - 150, 38), _clip(d, b["name"].upper(), 360, 30, "head"), _fit(d, b["name"].upper(), 360, 30, 18, "head"), WHITE, "ra")
     _text(d, (W // 2, 40), "MATCHES AGAINST EACH OTHER", 20, WHITE, "mm")
@@ -607,10 +599,9 @@ def _leader_side(c, box, who, accent, left, label_color):
     if who is None:
         _text(d, (x1 + 160 if left else x2 - 160, (y1 + y2) // 2), "NO DATA YET", 22, DIM, "mm", "bold")
         return
-    ring = _round_image(_open(who.get("avatar")), 104, ring=accent, ring_w=4, initial=who["name"][:1])
-    ax = x1 + 30 if left else x2 - 30 - ring.size[0]
-    _paste(c.image, ring, (ax, y1 + (y2 - y1 - ring.size[1]) // 2))
-    tx = ax + ring.size[0] + 22 if left else ax - 22
+    ax = x1 + 86 if left else x2 - 86
+    art.avatar(c.image, (ax, (y1 + y2) // 2), 104, who["name"], accent, who.get("avatar"))
+    tx = ax + 78 if left else ax - 78
     anchor = "la" if left else "ra"
     room = 270
     name = who["name"].upper()

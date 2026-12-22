@@ -2,7 +2,7 @@
 
 import re
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw
 
 from cogs.rendering import premium_image as art
 
@@ -89,43 +89,21 @@ def _personal_accent(you, category_accent):
 
 
 def _podium_surface(box, edge, first):
-    _, _, w, h = box
-    size = w, h
-    slate = (26, 27, 36)
-    face = art.gradient(size, [art.mix(slate, edge, .12), slate, (15, 16, 23)])
-    art.spot(face, (w * 3 // 4, 42), (w * 3 // 4, h * 2), art.mix(slate, edge, .28 if first else .17), .76)
-    art.spot(face, (12, h // 2), (w // 2, h), (11, 13, 21), .62)
-    frame = art.gradient(size, [art.mix(slate, edge, .50), art.mix(slate, edge, .31), (30, 30, 39)])
-    frame.paste(face, (0, 0), art.rounded(size, 21, 1))
-    glint = Image.new("L", size)
-    gleam = ImageDraw.Draw(glint)
-    length = int(w * .79) - 38
-    for x in range(length):
-        t = x / length
-        gleam.point((38 + x, 1), fill=round(118 * min(t * 9, 1) * (1 - t)))
-    frame.paste(art.mix(edge, art.WHITE, .20), (0, 0), glint.filter(ImageFilter.GaussianBlur(.3)))
-    return frame
+    return art.surface(box, edge, featured=first)
 
 
 def _rank_mark(layer, rank, edge):
     """An illuminated imprint on the panel, with a soft lower edge and a thin light catch."""
-    w, h = layer.size
+    w = layer.width
     first = rank == 1
     size = 225 if first else 188
-    mask = Image.new("L", layer.size)
-    at = (w - 16, 11 if first else 19)
-    ImageDraw.Draw(mask).text(at, f"{rank:02}", font=art.font(size, "italic"), anchor="rt", fill=255)
-    dark = Image.new("L", layer.size)
-    dark.paste(mask.crop((0, 0, w, h - 4)), (0, 4))
-    layer.paste((7, 8, 13), (0, 0), dark.filter(ImageFilter.GaussianBlur(3)).point(lambda v: v // 4))
-    base = (24, 26, 37)
-    tone = art.gradient(layer.size, [art.mix(base, edge, .46), art.mix(base, edge, .26), (22, 24, 33)])
-    art.spot(tone, (w - 102, 28), (230, 205), art.mix(base, edge, .56), .63)
-    layer.paste(tone, (0, 0), mask.point(lambda v: v * (79 if first else 56) // 100))
-    lower = Image.new("L", layer.size)
-    lower.paste(mask.crop((0, 0, w, h - 1)), (0, 1))
-    crest = ImageChops.subtract(mask, lower).point(lambda v: v * (48 if first else 32) // 100)
-    layer.paste(art.mix(base, edge, .67), (0, 0), crest)
+    art.watermark(layer, f"{rank:02}", edge, size=size, position=(w - 16, 11 if first else 19))
+
+
+def _portrait(image, center, diameter, entry, accent):
+    team = entry.get("is_team", False)
+    art.avatar(image, center, diameter, entry["name"], entry.get("team_color") or accent,
+               entry.get("logo" if team else "avatar"), team=team)
 
 
 def _tag(draw, pos, text, color):
@@ -166,8 +144,7 @@ def _podium(image, box, entry, accent, metric, you, *, fantasy=False):
         _tag(draw, (left + 135, 15), "YOUR TEAM" if entry.get("is_team") else "YOU", identity_tone)
 
     diameter = 104 if first else 88
-    art.avatar(layer, (left + diameter // 2, 54 + diameter // 2), diameter, entry["name"], identity_tone or edge,
-               entry.get("avatar"), entry.get("logo"), team=entry.get("is_team", False))
+    _portrait(layer, (left + diameter // 2, 54 + diameter // 2), diameter, entry, identity_tone or edge)
     identity = left + diameter + 20
     team_name = entry.get("team")
     art.put(draw, (identity, 66 if team_name else 81), entry["name"], 39 if first else 34,
@@ -259,8 +236,7 @@ def _standings(image, entries, accent, metric, y, you, *, fantasy=False):
         else:
             art.put(d, (X + 20, cy), f"{rank:02}", 31, art.MUTED, "lm", "heavy", width=58)
         _movement(d, X + 77, cy - 7 if identity_tone else cy, entry.get("delta"))
-        art.avatar(image, (X + 148, cy), 40, entry["name"], identity_tone or art.mix(accent, art.DIM, .52),
-                   entry.get("avatar"), entry.get("logo"), team=entry.get("is_team", False))
+        _portrait(image, (X + 148, cy), 40, entry, identity_tone or art.mix(accent, art.DIM, .52))
         team = entry.get("team")
         art.put(d, (X + 190, cy - 9 if team else cy), entry["name"], 31, art.WHITE, "lm", "heavy",
                 width=SUPPORT_X[0] - X - 215)

@@ -4,14 +4,15 @@ import io
 from functools import lru_cache
 from types import SimpleNamespace
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from cogs.rendering import teaminfo_image as ti
 
-INK = (14, 13, 19)
-WHITE = (248, 244, 240)
-MUTED = (196, 185, 185)
-DIM = (155, 145, 150)
+INK = (15, 22, 35)
+WHITE = (249, 249, 253)
+MUTED = (211, 220, 234)
+DIM = (167, 182, 204)
+SLATE = (108, 134, 176)
 GREEN, RED = (122, 220, 164), (255, 127, 137)
 BAT, BOWL, FIELD, FANTASY = (255, 128, 94), (172, 132, 255), (60, 224, 176), (255, 196, 64)
 _FONTS = {"heavy": "InterDisplay-ExtraBold.otf", "italic": "InterDisplay-BlackItalic.otf",
@@ -75,21 +76,21 @@ def spot(image, center, radii, color, opacity):
                 falloff.resize((2 * rx, 2 * ry), Image.Resampling.BICUBIC))
 
 
-@lru_cache(maxsize=9)
-def backdrop(size, accent):
+@lru_cache(maxsize=8)
+def backdrop(size, accent=None, secondary=None):
+    """Visible colour across the page, with darker corners for readable type."""
     w, h = size
-    image = gradient(size, [INK, mix(INK, accent, .046), (10, 10, 15)])
-    spot(image, (w * 63 // 100, h // 5), (w * 2 // 3, h * 3 // 4), mix(INK, accent, .35), .82)
-    spot(image, (w // 6, h // 2), (w // 2, h * 4 // 5), mix(INK, accent, .25), .35)
-    noise = Image.effect_noise(size, 13).convert("RGB")
-    image = Image.blend(image, ImageChops.soft_light(image, noise), .42)
-    texture = Image.new("RGBA", size)
-    draw = ImageDraw.Draw(texture)
-    for i in range(8):
-        inset = i * 22
-        draw.arc((w // 2 + inset, -h // 2 + inset, w + w // 6 - inset, h // 2 - inset),
-                 18, 157, fill=accent + (17 - i,), width=1)
-    return Image.alpha_composite(image.convert("RGBA"), texture).convert("RGB")
+    left = ti._visible_accent(accent or SLATE)
+    right = ti._visible_accent(secondary or accent or SLATE)
+    def field(color):
+        return gradient(size, [mix(INK, color, .30), mix(INK, color, .18), mix(INK, color, .12)])
+    image = field(left)
+    if right != left:
+        sweep = Image.linear_gradient("L").transpose(Image.Transpose.ROTATE_90)
+        image = Image.composite(field(right), image, sweep.resize(size, Image.Resampling.BILINEAR))
+    spot(image, (w // 6, h // 3), (w * 3 // 4, h), mix(INK, left, .54), .77)
+    spot(image, (w * 5 // 6, h // 2), (w * 2 // 3, h), mix(INK, right, .48), .70)
+    return image
 
 
 @lru_cache(maxsize=30)
@@ -106,11 +107,11 @@ def surface(box, edge, *, featured=False, radius=22):
     """Satin face with a fine light-facing rim and fading lower edge."""
     _, _, w, h = box
     size = w, h
-    top = mix((30, 27, 34), edge, .15)
-    body = gradient(size, [mix(top, INK, .36), top, mix(INK, edge, .034)])
-    spot(body, (int(w * .64), -45), (w, h * 2), mix(top, edge, .32), .40 if featured else .25)
+    shade = mix((31, 41, 59), edge, .17)
+    top = mix(shade, edge, .25 if featured else .14)
+    body = gradient(size, [top, shade, mix(INK, edge, .11)])
     # The rim tapers into the surface instead of drawing a full-strength outline.
-    layer = gradient(size, [mix(edge, WHITE, .20), mix(edge, INK, .65), mix(edge, INK, .84)])
+    layer = gradient(size, [mix(top, edge, .59), mix(shade, edge, .29), mix(INK, edge, .24)])
     layer.paste(body, (0, 0), rounded(size, radius - 1, 1))
     d = ImageDraw.Draw(layer)
     if w > 74:
@@ -122,10 +123,10 @@ def place_surface(image, box, layer, *, shadow=True, radius=22):
     x, y, w, h = box
     mask = rounded((w, h), radius)
     if shadow:
-        pad = 38
+        pad = 27
         shade = Image.new("L", (w + 2 * pad, h + 2 * pad))
-        shade.paste(mask, (pad, pad + 11))
-        soft = shade.filter(ImageFilter.GaussianBlur(18)).point(lambda a: round(a * .58))
+        shade.paste(mask, (pad, pad + 8))
+        soft = shade.filter(ImageFilter.GaussianBlur(13)).point(lambda a: round(a * .38))
         image.paste((0, 0, 4), (x - pad, y - pad), soft)
     image.paste(layer, (x, y), mask)
 
@@ -134,28 +135,29 @@ def watermark(layer, value, accent, *, size, position):
     f = font(size, "italic")
     mask = Image.new("L", layer.size)
     ImageDraw.Draw(mask).text(position, value, font=f, anchor="rt", fill=255)
-    fill = gradient(layer.size, [mix(INK, accent, .47), mix(INK, accent, .34), mix(INK, accent, .13)])
-    layer.paste(fill, (0, 0), mask.point(lambda a: round(.84 * a)))
-    edge = Image.new("L", layer.size)
-    ImageDraw.Draw(edge).text(position, value, font=f, anchor="rt", fill=0, stroke_width=1, stroke_fill=123)
-    layer.paste(mix(INK, accent, .53), (0, 0), edge)
+    fill = gradient(layer.size, [mix(accent, WHITE, .38), accent, mix(INK, accent, .42)])
+    layer.paste(fill, (0, 0), mask.point(lambda a: round(.23 * a)))
 
 
-def avatar(image, center, diameter, name, tone, photo=None, club=None, *, team=False):
+def avatar(image, center, diameter, name, tone, photo=None, *, team=False):
+    """One antialiased rim. Team crests use the same frame with contained artwork."""
     x, y = center[0] - diameter // 2, center[1] - diameter // 2
-    d = ImageDraw.Draw(image)
-    d.ellipse((x - 4, y, x + diameter + 4, y + diameter + 7), fill=INK)
-    d.ellipse((x - 4, y - 4, x + diameter + 4, y + diameter + 4), outline=mix(INK, tone, .48))
-    d.ellipse((x - 1, y - 1, x + diameter + 1, y + diameter + 1), outline=mix(tone, WHITE, .20), width=2)
-    badge = ti._round_image(ti._open(club if team else photo), diameter, ring_w=0,
-                            initial=ti._tag(name) if team else (name[:1] or "?").upper(),
-                            fill=mix((35, 31, 41), tone, .22), contain=team)
-    ti._paste(image, badge, (x, y))
-    if club and not team:
-        small = 40 if diameter > 85 else 20
-        mark = ti._round_image(ti._open(club), small, ring=mix(tone, WHITE, .10), ring_w=2,
-                               initial="", fill=INK, contain=True)
-        ti._paste(image, mark, (x + diameter - small + 7, y + diameter - small + 7))
+    accent = ti._visible_accent(tone or SLATE)
+    rim = max(1, round(diameter * .024))
+    outer = diameter + 2 * rim
+    mask = rounded((outer, outer), outer // 2)
+    pad = max(4, diameter // 15)
+    shadow = Image.new("L", (outer + 2 * pad, outer + 2 * pad))
+    shadow.paste(mask, (pad, pad))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(pad * .48)).point(lambda a: round(a * .48))
+    image.paste(INK, (x - rim - pad, y - rim - pad + rim), shadow)
+    edge = gradient((outer, outer), [mix(accent, WHITE, .28), accent, mix(INK, accent, .50)])
+    image.paste(edge, (x - rim, y - rim), mask)
+    source = photo if isinstance(photo, Image.Image) else ti._open(photo)
+    portrait = ti._round_image(source, diameter, ring_w=0,
+                               initial=ti._tag(name) if team else str(name or "?").strip()[:1].upper() or "?",
+                               fill=mix(INK, accent, .25), contain=team)
+    ti._paste(image, portrait, (x, y))
 
 
 def png(image, *, compress_level=6):

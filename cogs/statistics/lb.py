@@ -806,20 +806,23 @@ class LeaderboardView(discord.ui.View):
         current = computed[first:first + PAGE_SIZE]
         rosters = _team_rosters(guild.id)
         team_by_player = {uid: team_id for team_id, team in rosters.items() for uid in team["members"]}
-        teams = {uid if is_team else team_by_player.get(uid) for uid, _ in current}
-        logos = await self.cog.team_logos(self.ctx, {tid: rosters[tid]["name"] for tid in teams if tid in rosters})
+        team_ids = {uid if is_team else team_by_player.get(uid) for uid, _ in current}
+        logos = (await self.cog.team_logos(self.ctx, {tid: rosters[tid]["name"] for tid in team_ids if tid in rosters})
+                 if is_team and self.premium else {})
+        colors = ({tid: self.cog.registered_team_color(guild, tid) for tid in team_ids if tid is not None}
+                  if self.premium else {})
         field_form = (self.cog.catch_form(guild.id, self.competition, [uid for uid, _ in current])
                       if is_fielding else {})
 
         async def entry(rank, uid, value):
             tid = uid if is_team else team_by_player.get(uid)
             team = rosters.get(tid, {})
-            common = {"rank": rank, "value": _display_plain(key, value), "logo": logos.get(tid),
+            common = {"rank": rank, "value": _display_plain(key, value), "team_color": colors.get(tid),
                       "delta": deltas.get(uid)}
             if is_team:
                 rec = team_stats[uid]
                 details = _fielding_support(key, rec["caught"], rec["dropped"])
-                return dict(common, name=rec["name"], is_team=True, support=details)
+                return dict(common, name=rec["name"], logo=logos.get(tid), is_team=True, support=details)
             member = guild.get_member(uid)
             name = member.name if member else f"Player {str(uid)[-4:]}"
             rows = self.rows_by_user.get(uid, [])
@@ -844,7 +847,7 @@ class LeaderboardView(discord.ui.View):
         server = display_brand(guild)
         if self.premium:
             if you and first < you["rank"] <= first + len(entries):
-                you["team_color"] = self.cog.registered_team_color(guild, team_by_player.get(author_id))
+                you["team_color"] = colors.get(team_by_player.get(author_id))
             image = await render_png(render_card, competition, self.category, self.metric_label, entries,
                                      self.page + 1, pages, total, server_name=server, you=you)
             filename = "leaderboard-hd.png"

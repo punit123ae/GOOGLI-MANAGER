@@ -6,24 +6,24 @@ from cogs.rendering import premium_image as art
 from cogs.rendering.teaminfo_image import _visible_accent
 
 BODY_SIZE = 1600, 900
-NEUTRAL = (26, 32, 44)
 
 
 def panel(image, box, accent, *, radius=17, featured=False, shadow=True):
     x1, y1, x2, y2 = box
     placement = (x1, y1, x2 - x1, y2 - y1)
-    tone = art.mix(NEUTRAL, accent, .39 if featured else .24)
-    face = art.surface(placement, tone, featured=featured, radius=radius)
+    face = art.surface(placement, accent, featured=featured, radius=radius)
     art.place_surface(image, placement, face, radius=radius, shadow=shadow)
 
 
 class ReportCanvas:
     """A soft two-colour page whose foreground cards keep a neutral reading surface."""
 
-    def __init__(self, left, right):
-        self.a, self.b = _visible_accent(left), _visible_accent(right)
-        self.image = art.backdrop(BODY_SIZE, art.mix((58, 82, 111), self.a, .27)).copy()
-        art.spot(self.image, (1320, 260), (690, 610), art.mix(NEUTRAL, self.b, .34), .53)
+    def __init__(self, left=None, right=None):
+        self.a = _visible_accent(left or art.SLATE)
+        self.b = _visible_accent(right or left or art.SLATE)
+        if right is not None and self.a == self.b:
+            self.b = art.mix(self.a, art.WHITE if sum(self.a) < 690 else art.INK, .21)
+        self.image = art.backdrop(BODY_SIZE, left, right).copy()
         self.cards = []
         self.d = ImageDraw.Draw(self.image)
 

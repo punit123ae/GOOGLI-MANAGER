@@ -41,7 +41,7 @@ def _bar(draw, x, y, w, h, parts, scale):
 
 def _player(image, data):
     name, team = data["name"], data.get("team")
-    art.avatar(image, (104, 148), 96, name, MINT, data.get("avatar"), data.get("logo"))
+    art.avatar(image, (104, 148), 96, name, data.get("team_color") or MINT, data.get("avatar"))
     d = ImageDraw.Draw(image)
     art.put(d, (177, 106 if team else 129), name, 60, art.WHITE, "lt", "heavy", width=1335, minimum=27)
     if team:
@@ -125,7 +125,7 @@ def _team(image, data):
     art.put(d, (48, 91), "Team comparison", 56, art.WHITE, "lt", "heavy")
     if data.get("team"):
         art.caption(d, (49, 164), data["team"], 25, art.MUTED, width=885)
-    art.avatar(image, (1122, 130), 62, data["name"], MINT, data.get("avatar"), data.get("logo"))
+    art.avatar(image, (1122, 130), 62, data["name"], data.get("team_color") or MINT, data.get("avatar"))
     art.put(d, (1168, 130), data["name"], 29, art.WHITE, "lm", "heavy", width=380, minimum=20)
 
     left_w, top = 896, 218
@@ -216,7 +216,7 @@ def _overview(image, data):
 
 
 def render_report(page, data):
-    image = art.backdrop((W, H), MINT).copy()
+    image = art.backdrop((W, H), data.get("team_color") or MINT).copy()
     titles = {"player": "PLAYER FIELDING", "team": "TEAM COMPARISON", "overview": "SERVER FIELDING"}
     art.header(image, titles[page], data["competition"], MINT)
     {"player": _player, "team": _team, "overview": _overview}[page](image, data)

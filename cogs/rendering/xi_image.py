@@ -10,6 +10,7 @@ Players are the dicts built by cogs/teams/xi_engine.py.
 from PIL import ImageDraw
 
 from cogs.rendering import premium_image as art
+from cogs.rendering import premium_image as art
 from cogs.rendering.report_frame import ReportCanvas, panel, report_png
 from cogs.rendering.teaminfo_image import (
     DIM, MUTED, W, WHITE, _backdrop_color, _fit, _clip, _lighten, _num, _open, _paste, _pill,
@@ -152,8 +153,7 @@ def _xi_card(page, side, box, p, accent):
     name, avatar = _who(side, p)
     d.rounded_rectangle((x1, y1 + 20, x1 + 6, y2 - 20), radius=3, fill=color)
     _text(d, (x1 + 22, y1 + 14), f"#{p['order']}", 14, DIM, "la", "head")
-    ring = _round_image(avatar, 92, ring=color, ring_w=4, initial=name[:1])
-    _paste(page.image, ring, (x1 + 22, y1 + 36))
+    art.avatar(page.image, (x1 + 72, y1 + 86), 92, name, accent, avatar)
     _badge(d, x1 + 22 + 92 - 8, y1 + 36 + 92 - 8, 22, p["value"], 22)
     room = x2 - (x1 + 134) - 16
     shown = _clip(d, name, room, _fit(d, name, room, 25, 17, "head"), "head")
@@ -230,8 +230,7 @@ def _sub_card(page, side, box, p, accent):
     name, avatar = _who(side, p)
     cx = (x1 + x2) // 2
     d.rounded_rectangle((x1 + 24, y1, x2 - 24, y1 + 6), radius=3, fill=color)
-    ring = _round_image(avatar, 150, ring=color, ring_w=5, initial=name[:1])
-    _paste(page.image, ring, (cx - 75, y1 + 28))
+    art.avatar(page.image, (cx + 5, y1 + 108), 150, name, accent, avatar)
     _badge(d, cx + 62, y1 + 28 + 140, 30, p["value"], 28)
     shown = _clip(d, name, x2 - x1 - 40, _fit(d, name, x2 - x1 - 40, 30, 18, "head"), "head")
     _text(d, (cx, y1 + 212), shown, _fit(d, shown, x2 - x1 - 40, 30, 18, "head"), WHITE, "ma", "head")
@@ -570,9 +569,8 @@ def _page_cxi_key(a, b):
                 _text(d, (sx, y1 + row_h / 2), "NO PLAYER", 20, DIM, anchor.replace("a", "m"))
                 continue
             name, avatar = _who(side, p)
-            ring = _round_image(avatar, 96, ring=accent, ring_w=4, initial=name[:1])
             px = sx if anchor == "la" else sx - 96
-            _paste(c.image, ring, (px, y1 + 36))
+            art.avatar(c.image, (px + 51, y1 + 87), 96, name, accent, avatar)
             tx = sx + 118 if anchor == "la" else sx - 118
             _text(d, (tx, y1 + 46), _clip(d, name, 400, _fit(d, name, 400, 30, 18, "head"), "head"),
                   _fit(d, name, 400, 30, 18, "head"), WHITE, anchor, "head")

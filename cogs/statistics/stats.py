@@ -2778,22 +2778,9 @@ class Stats(commands.Cog):
         caught, dropped = (int(row[0]), int(row[1])) if row else (0, 0)
         return caught, dropped, caught * 5 - dropped * 10
 
-    async def _design6_team_context(self, ctx, member):
-        """Team name, logo bytes and role colour for the Design 6 card (all optional, never raises)."""
-        info = {"team_name": None, "team_logo": None, "team_color": None}
-        try:
-            name = get_player_team_name(member)
-            if name and name != "NO TEAM CONNECTED":
-                info["team_name"] = name
-                info["team_color"] = player_team_color(member)
-                teams = self.bot.get_cog("TeamRegistration")
-                if teams is not None:
-                    team, error = teams._resolve_team(ctx.guild.id, name)
-                    if team is not None and not error:
-                        info["team_logo"] = await asyncio.wait_for(teams._team_logo_bytes(ctx, team), timeout=12)
-        except Exception as exc:
-            print(f"[stats] Design 6 team context unavailable: {type(exc).__name__}: {exc}", flush=True)
-        return info
+    def _design6_team_context(self, member):
+        """Team name and role colour for the Design 6 player card."""
+        return {"team_name": get_player_team_name(member), "team_color": player_team_color(member)}
 
     @staticmethod
     async def _drop_loading_message(message):
@@ -3600,7 +3587,7 @@ class Stats(commands.Cog):
                     graph_rows = self.get_form_graph_rows(ctx.guild.id, member, rows, competition,
                                                           fielding_enabled=fielding_enabled)
                     from cogs.statistics.h2h import render_png
-                    team_info = await self._design6_team_context(ctx, member)
+                    team_info = self._design6_team_context(member)
                     try:
                         from cogs.rendering import stats_design6
                         image = await render_png(

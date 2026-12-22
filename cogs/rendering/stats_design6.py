@@ -7,23 +7,21 @@ The horizontal player profile sits above the performance cards, recent form and 
 Batting and bowling expand into the available space when fielding is disabled.
 """
 import io
+from types import SimpleNamespace
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
-from cogs.rendering import teaminfo_image as ti
+from cogs.rendering import premium_image as art, teaminfo_image as ti
+from cogs.rendering.report_frame import panel
 
 CORAL, VIOLET, MINT, GOLD = ti.CORAL, ti.VIOLET, ti.MINT, ti.GOLD
 WHITE, MUTED, DIM, STEEL = ti.WHITE, ti.MUTED, ti.DIM, ti.STEEL
 TIERS = [(0, (112, 132, 166)), (10, (255, 196, 87)), (30, (255, 140, 80)), (50, (255, 96, 128)), (100, (232, 120, 255))]
 
 
-def _theme(team_logo, team_color):
-    logo = ti._open(team_logo)
-    if logo is not None and max(logo.size) > 640:
-        logo = ti.ImageOps.contain(logo, (640, 640), method=ti.Image.Resampling.LANCZOS)
-    raw = tuple(int(c) for c in team_color) if team_color else ti.accent_from_logo(logo)
-    accent = ti._visible_accent(raw)
-    return {"accent": accent, "accent2": ti._lighten(accent, 0.35), "bg": ti._backdrop_color(raw), "logo": logo}
+def _theme(team_color):
+    accent = ti._visible_accent(team_color or art.SLATE)
+    return {"accent": accent, "accent2": ti._lighten(accent, 0.35)}
 
 
 def _tier(runs):
@@ -119,11 +117,9 @@ def category_rows(c):
 def _identity(page, name, team, avatar, track, stats):
     d, theme = page.d, page.theme
     accent, accent2 = theme["accent"], theme["accent2"]
-    ti._profile_badge(page, (78, 94), ti._open(avatar), 104, accent, name[:1])
-    if theme["logo"] is not None or team != "NO TEAM CONNECTED":
-        ti._profile_badge(page, (157, 161), theme["logo"], 41, accent, team[:1], contain=True)
-    ti._profile_text(d, (225, 95), team, 512, 16, 14, accent2, kind="bold")
-    ti._profile_text(d, (223, 124), name, 503, 53, 25)
+    art.avatar(page.image, (136, 149), 104, name, accent, avatar)
+    ti._profile_text(d, (223, 94), name, 503, 53, 25)
+    ti._profile_text(d, (225, 151), team, 512, 16, 14, accent2, kind="bold")
     matches = stats["t"]["matches"]
     match_label = f"{matches} {'MATCH' if matches == 1 else 'MATCHES'}"
     mx = 225
@@ -270,10 +266,10 @@ def _fantasy_card(page, box, stats, ranks, track):
 def render(member, rows, *, avatar=None, team_logo=None, team_color=None, team_name=None, guild_name=None,
            competition_label=None, fielding_points=0, catches_caught=0, catches_dropped=0, fielding_enabled=True,
            recent_matches=None, ranks=None):
-    """PNG BytesIO of the premium Design 6 card."""
+    """PNG BytesIO of Design 6. The legacy team_logo argument is ignored."""
     stats = collect(member, rows, fielding_points=fielding_points, catches_caught=catches_caught,
                     catches_dropped=catches_dropped, fielding_enabled=fielding_enabled)
-    theme = _theme(team_logo, team_color)
+    theme = _theme(team_color)
     track = ti._mix((17, 22, 34), theme["accent"], 0.14)
     cats = category_rows(stats)
     if stats["fielding"]:
@@ -281,10 +277,14 @@ def render(member, rows, *, avatar=None, team_logo=None, team_color=None, team_n
     else:
         boxes = [(48, 244, 791, 604), (809, 244, 1552, 604)]
     fantasy_box = (975, 622, 1552, 852)
-    page = ti._Page(theme)
+    image = art.backdrop((ti.W, ti.H), team_color).copy()
+    page = SimpleNamespace(image=image, theme=theme)
     surfaces = [((48, 70, 1552, 226), None), ((48, 622, 957, 852), None), (fantasy_box, GOLD)]
     surfaces.extend((box, category[-1]) for box, category in zip(boxes, cats))
-    ti._refined_surfaces(page, surfaces)
+    for box, accent in surfaces:
+        panel(image, box, ti._mix(theme["accent"], accent, .42) if accent else theme["accent"],
+              radius=19, featured=accent is None)
+    page.d = ImageDraw.Draw(image)
     ti._profile_header(page, "PLAYER PROFILE", competition_label)
     name = str(getattr(member, "name", "PLAYER"))
     _identity(page, name, str(team_name or "NO TEAM CONNECTED").upper(), avatar, track, stats)

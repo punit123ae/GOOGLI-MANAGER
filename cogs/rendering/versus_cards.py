@@ -3,12 +3,11 @@
 The page is split down the middle: the left half glows in the left side's colour and the
 right half in the right side's colour. Stat rows grow outwards from the centre line.
 """
-import colorsys
-
+from cogs.rendering import premium_image as art
 from cogs.rendering.report_frame import ReportCanvas, report_png
 from cogs.rendering.teaminfo_image import (
     DIM, MUTED, W, WHITE, _clip, _fit, _lighten, _mix, _open, _paste, _pill,
-    _round_image, _text, _visible_accent, font,
+    _round_image, _text, font,
 )
 
 INK = (12, 18, 32)
@@ -19,34 +18,19 @@ CX = W // 2
 
 # --------------------------------------------------------------------------- colours
 
-def _distance(a, b):
-    return sum((a[i] - b[i]) ** 2 for i in range(3)) ** 0.5
-
-
-def pick_colors(left, right):
-    """Role colours for each side; near-identical or missing colours are separated."""
-    left = tuple(left) if left else FALLBACK_LEFT
-    right = tuple(right) if right else FALLBACK_RIGHT
-    if _distance(_visible_accent(left), _visible_accent(right)) < 90:
-        h, s, v = colorsys.rgb_to_hsv(*(c / 255 for c in right))
-        right = tuple(int(c * 255) for c in colorsys.hsv_to_rgb((h + 0.5) % 1, max(s, 0.6), max(v, 0.9)))
-    return left, right
-
-
 def _setup(left, right):
-    left_c, right_c = pick_colors(left.get("color"), right.get("color"))
-    canvas = ReportCanvas(left_c, right_c)
-    return canvas, _visible_accent(left_c), _visible_accent(right_c)
+    canvas = ReportCanvas(left.get("color") or FALLBACK_LEFT, right.get("color") or FALLBACK_RIGHT)
+    return canvas, canvas.a, canvas.b
 
 
 # --------------------------------------------------------------------------- pieces
 
 def _side_header(canvas, d, side, accent, left_side, top=52):
     """Logo/avatar ring, name and chips for one side of the hero card."""
-    picture = _open(side.get("image"))
     size = 190
     px = 84 if left_side else W - 84 - size - 12
-    _paste(canvas.image, _round_image(picture, size, ring=accent, ring_w=6, initial=side["name"][:1]), (px, top))
+    art.avatar(canvas.image, (px + 101, top + 101), size, side["name"], accent, side.get("image"),
+               team=side.get("is_team", False))
     name = side["name"].upper()
     text_w = 360
     anchor_x = 312 if left_side else W - 312
@@ -305,7 +289,8 @@ def _team_side(data):
         chips.append(f"{str(standing['group']).upper()} • #{standing['rank']}")
         chips.append(f"W{standing['won']} L{standing['lost']}")
     chips.append(f"ROSTER {data['roster_size']}")
-    return {"name": data["name"], "image": data.get("logo"), "color": data.get("team_color"), "chips": chips}
+    return {"name": data["name"], "image": data.get("logo"), "color": data.get("team_color"), "chips": chips,
+            "is_team": True}
 
 
 def team_inputs(a, b):
