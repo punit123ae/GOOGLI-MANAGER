@@ -2,6 +2,7 @@
 import io
 import sqlite3
 import unittest
+from contextlib import closing
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -49,6 +50,14 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(settings.get(self.db, 2, comps.MAIN).configured)
         self.assertFalse(settings.get(self.db, 1, self.key).configured)
 
+    def test_database_errors_are_not_missing_configuration(self):
+        for table, column in (("competition_settings", "fielding_enabled"), ("ranking_settings", "method")):
+            with self.subTest(table=table), closing(sqlite3.connect(":memory:")) as db:
+                settings.confirm(db, 1, comps.MAIN, ranking="nrr", fielding_enabled=True)
+                db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+                with self.assertRaisesRegex(sqlite3.OperationalError, column):
+                    settings.require(db, 1, comps.MAIN)
+
     async def test_settings_command_and_save_reject_non_admin(self):
         cmd = setranking.SetRanking(self.bot)
         self.ctx.author, self.ctx.reply = self.member, AsyncMock()
@@ -64,6 +73,18 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(settings.get(self.db, 1, self.key).configured)
         self.assertEqual(settings.setup_message(self.bot, self.guild, self.member), settings.MEMBER_MESSAGE)
         self.assertEqual(settings.setup_message(self.bot, self.guild, self.author), settings.ADMIN_MESSAGE)
+
+    async def test_settings_save_surfaces_sqlite_read_failure(self):
+        view = setranking.RankingView(setranking.SetRanking(self.bot), self.author.id, self.guild, self.key)
+        self.addCleanup(view.stop)
+        view.draft["ranking"] = "rpwr"
+        interaction = NS(guild=self.guild, user=self.author,
+                         response=NS(send_message=AsyncMock(), edit_message=AsyncMock()))
+        with patch.object(settings, "get", side_effect=sqlite3.OperationalError("database is locked")):
+            await view.save.callback(interaction)
+        self.assertIn("database", interaction.response.send_message.call_args.args[0])
+        interaction.response.edit_message.assert_not_called()
+        self.assertEqual(view.draft, {"ranking": "rpwr"})
 
     def test_shared_import_rejects_defaults_and_preserves_recorded_catches(self):
         cog = NS(db=self.db)
@@ -95,6 +116,52 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
         menu._values = [self.key]
         await menu.callback(interaction)
         self.assertEqual(view.choice, self.key)
+
+    async def test_manual_import_reports_success_in_both_catches_modes(self):
+        cog = Stats(self.bot)
+        channel = NS(id=42, send=AsyncMock())
+        self.guild.get_channel = lambda _: channel
+        cog.get_raw_stats_report_channel_id = lambda _: channel.id
+        cog.command_allowed = AsyncMock(return_value=True)
+        cog._match_team_snapshot = lambda *_: {}
+        self.author.mention = "<@73>"
+        self.ctx.reply, self.ctx.send = AsyncMock(), AsyncMock()
+        self.ctx.channel = channel
+        self.bot.wait_for = AsyncMock(return_value=NS(content="2"))
+        counts = {5: {"taken": 2, "dropped": 1}}
+        cog.scan_recent_catches = AsyncMock(return_value=({5: 0}, counts, {5: 3}))
+
+        for source_id, enabled in ((101, False), (102, True)):
+            with self.subTest(catches=enabled):
+                settings.confirm(self.db, 1, self.key, ranking="nrr", fielding_enabled=enabled)
+                source = NS(id=source_id, guild=self.guild, channel=channel,
+                            content="Match #12\nRaw statistics of the match:\n```python\n5,44,20,0,0,0,0\n```")
+                cog.replied_message = AsyncMock(return_value=source)
+                self.ctx.send.reset_mock()
+                channel.send.reset_mock()
+                with patch("cogs.statistics.stats.CompetitionImportView",
+                           return_value=NS(choice=self.key, wait=AsyncMock())), patch(
+                               "cogs.statistics.stats.CatchSyncView",
+                               return_value=NS(choice=True, wait=AsyncMock())) as prompt:
+                    await Stats.add_stats.callback(cog, self.ctx)
+                    self.assertEqual(prompt.call_count, int(enabled))
+                    self.assertIn("Imported **Configured Cup**", self.ctx.send.call_args.args[0])
+                    self.assertEqual("Catch sync (2h)" in self.ctx.send.call_args.args[0], enabled)
+                    self.assertEqual(channel.send.await_count, 3)
+                    header = channel.send.call_args_list[0].kwargs["embed"].description
+                    for expected in ("<@73>", f"/42/{source_id}", "**Imported players:** 1",
+                                     "**Catch scan:** " + ("2 hour(s)" if enabled else "skipped")):
+                        self.assertIn(expected, header)
+                    await Stats.add_stats.callback(cog, self.ctx)
+                    self.assertIn("already been imported", self.ctx.reply.call_args.args[0])
+                    self.assertEqual(channel.send.await_count, 3)
+
+        self.assertEqual([tuple(row) for row in self.db.execute(
+            "SELECT source_message_id, competition FROM stats_imports ORDER BY source_message_id")],
+            [(101, self.key), (102, self.key)])
+        self.assertEqual([tuple(row) for row in self.db.execute(
+            "SELECT source_message_id, opportunities, catches_taken, catches_dropped FROM player_match_fielding")],
+            [(102, 3, 2, 1)])
 
     async def test_legacy_automatic_import_checks_scope_before_fetching(self):
         from cogs.automation.automation import BotServices, StepError

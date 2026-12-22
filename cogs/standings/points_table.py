@@ -536,10 +536,10 @@ class PointsTable(commands.Cog):
         except Exception:
             return None
 
-    def _standing_entry(self, guild_id, group_key, team_name, stage_name=None):
+    def _standing_entry(self, guild_id, group_key, team_name, stage_name=None, *, historical=False):
         """One team's row in one group (rank, record, points, active ranking metric) or None."""
-        context = self._group_context(guild_id, group_key)
-        method = self._group_method(guild_id, group_key)
+        context = self._group_context(guild_id, group_key, archived=historical)
+        method = context["settings"].ranking
         group_name, rows = self._group_data(guild_id, group_key, method, context)
         for position, item in enumerate(rows, start=1):
             if item["team_name"].casefold() != str(team_name).casefold():
@@ -582,6 +582,8 @@ class PointsTable(commands.Cog):
             stage_key = group_key.split("::", 1)[0]
             stage_name = next((n for k, n in _stage_list(guild_id) if k == stage_key), stage[1] if stage else None)
             return self._standing_entry(guild_id, group_key, team_name, stage_name)
+        except sqlite3.Error:
+            raise
         except Exception as exc:
             print(f"[points] team_standing failed: {type(exc).__name__}: {exc}")
         return None
@@ -604,11 +606,14 @@ class PointsTable(commands.Cog):
                 if stage_key in seen_stage:
                     continue
                 seen_stage.add(stage_key)
-                entry = self._standing_entry(guild_id, group_key, team_name, names.get(stage_key, stage_key))
+                entry = self._standing_entry(guild_id, group_key, team_name,
+                                             names.get(stage_key, stage_key), historical=True)
                 if entry is None:
                     continue
                 entry["matches"] = self._team_scorecards(guild_id, entry["competition"], stage_key, team_name)
                 out.append(entry)
+        except sqlite3.Error:
+            raise
         except Exception as exc:
             print(f"[points] team_history failed: {type(exc).__name__}: {exc}")
         return out
@@ -637,15 +642,12 @@ class PointsTable(commands.Cog):
             })
         return matches[-limit:]
 
-    def _stage_competition(self, guild_id, group_key):
+    def _stage_competition(self, guild_id, group_key, *, archived=False):
         """Statistics competition a legacy stage belongs to: a competition named like the stage,
         otherwise the server's default competition."""
-        try:
-            stage_key = str(group_key).split("::", 1)[0]
-            name = next((n for k, n in _stage_list(guild_id) if k == stage_key), stage_key)
-            return comps.resolve(self.bot.db, guild_id, name) or comps.default(self.bot.db, guild_id)
-        except (sqlite3.Error, AttributeError):
-            return None
+        stage_key = str(group_key).split("::", 1)[0]
+        name = next((n for k, n in _stage_list(guild_id) if k == stage_key), stage_key)
+        return comps.resolve(self.bot.db, guild_id, name, archived=archived) or comps.default(self.bot.db, guild_id)
 
     def _active_settings(self, guild_id):
         """Settings of the competition the current +points stage uses (defaults when none)."""
@@ -667,9 +669,9 @@ class PointsTable(commands.Cog):
             return ranking.TIEBREAK
         return ranking.get_method(self.bot.db, guild_id, competition)
 
-    def _group_context(self, guild_id, group_key):
+    def _group_context(self, guild_id, group_key, *, archived=False):
         """Competition, its settings and recorded tie/no-result counts. Reads bot.db: main thread only."""
-        competition = self._stage_competition(guild_id, group_key)
+        competition = self._stage_competition(guild_id, group_key, archived=archived)
         if competition is None:
             return {"competition": None, "settings": comp_settings.CompetitionSettings(int(guild_id), ""), "extras": {}}
         return {"competition": competition,

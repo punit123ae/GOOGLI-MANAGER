@@ -14,7 +14,6 @@ staff set it, and anything that needs it then reports N/A.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-import sqlite3
 import time
 
 from cogs.standings import ranking
@@ -124,14 +123,11 @@ def _int_or(value, default):
 def get(db, guild_id, competition):
     """Effective settings; unset values fall back to the defaults above."""
     method = ranking.get_method(db, guild_id, competition)
-    try:
-        ensure(db)
-        row = db.execute(
-            "SELECT fielding_enabled,match_format,scheduled_overs,win_points,loss_points,tie_points,nr_points,configured,updated_at "
-            "FROM competition_settings WHERE guild_id=? AND competition=?",
-            (int(guild_id), competition)).fetchone()
-    except sqlite3.Error:
-        row = None
+    ensure(db)
+    row = db.execute(
+        "SELECT fielding_enabled,match_format,scheduled_overs,win_points,loss_points,tie_points,nr_points,configured,updated_at "
+        "FROM competition_settings WHERE guild_id=? AND competition=?",
+        (int(guild_id), competition)).fetchone()
     if row is None:
         return CompetitionSettings(int(guild_id), competition, ranking=method)
     fielding, fmt, overs, win, loss, tie, nr, configured, revision = row

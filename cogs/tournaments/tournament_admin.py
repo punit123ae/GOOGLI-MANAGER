@@ -539,21 +539,17 @@ class TournamentAdmin(commands.Cog):
         self.wake.set()
         await s.send("Tournament created! Open `+auto` or use the existing tournament commands.")
 
-    def stats_key_for(self,guild_id,competition):
+    def stats_key_for(self,guild_id,competition, *, archived=False):
         """The stats competition a tournament competition is mapped to, or None."""
         db=getattr(self.bot,"db",None)
         if db is None:
             return None
-        try:
-            chosen=self.flow.get(guild_id,"competition:"+competition.casefold())
-            catalog=comps.catalog(db,guild_id)
-            if chosen is None:
-                chosen=comps.resolve(db,guild_id,competition)
-                if chosen is None and competition.casefold()=="main league":
-                    chosen=comps.MAIN
-            return chosen if chosen in catalog else None
-        except sqlite3.Error:
-            return None
+        chosen=self.flow.get(guild_id,"competition:"+competition.casefold())
+        if chosen is None:
+            chosen=comps.resolve(db,guild_id,competition,archived=archived)
+            if chosen is None and competition.casefold()=="main league":
+                chosen=comps.MAIN
+        return chosen if chosen in comps.catalog(db,guild_id,archived=archived) else None
 
     def apply_points(self,guild_id,key,win,loss,*,competition=None,season=None):
         """Push a competition's win/loss points into its tournament league stages that have not

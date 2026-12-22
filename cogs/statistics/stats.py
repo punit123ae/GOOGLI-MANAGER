@@ -2715,10 +2715,11 @@ class Stats(commands.Cog):
             color=discord.Color.from_rgb(55, 150, 255),
             timestamp=datetime.now(timezone.utc),
         )
+        catch_scan = f"{hours} hour(s)" if hours else "skipped"
         header.description = (
             f"**Added by:** {ctx.author.mention}\n"
             f"**Raw stats:** [Open original message]({source_link})\n"
-            f"**Catch scan:** {hours} hour(s)\n" if hours else "**Catch scan:** skipped\n"
+            f"**Catch scan:** {catch_scan}\n"
             f"**Imported players:** {len(rows)}\n"
             f"**Catch points:** +5 caught / -10 dropped"
         )
@@ -3251,7 +3252,7 @@ class Stats(commands.Cog):
             top_names.append(f"{player_name} (**{points:.2f} points**)")
 
         catch_summary = ""
-        if prompt.choice:
+        if hours:
             caught_total = sum(v["taken"] for v in catch_counts.values())
             dropped_total = sum(v["dropped"] for v in catch_counts.values())
             catch_summary = (

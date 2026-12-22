@@ -246,10 +246,10 @@ class RankingView(discord.ui.View):
         bot, gid = self.cog.bot, self.guild.id
         if not comp_settings.can_configure(bot, interaction.guild, interaction.user):
             return await interaction.response.send_message("You need Manage Server permission.", ephemeral=True)
-        if not self.ready():
-            return await interaction.response.send_message("Select the required settings before saving.", ephemeral=True)
         admin = bot.get_cog("TournamentAdmin")
         try:
+            if not self.ready():
+                return await interaction.response.send_message("Select the required settings before saving.", ephemeral=True)
             if not self.unlinked and self.selected not in comps.catalog(bot.db, gid):
                 raise comp_settings.SettingsError("Competition unavailable. Run +compsettings again.")
             settings = comp_settings.validate(replace(self.settings(), **self.draft))
@@ -270,7 +270,11 @@ class RankingView(discord.ui.View):
                     teaminfo.invalidate_profile_cache(gid)
             self.draft.clear()
             self.notice = "Settings saved. You can change them anytime using +compsettings."
-        except (comp_settings.SettingsError, ranking.RankingError, planner.PlanError, sqlite3.Error) as exc:
+        except sqlite3.Error as exc:
+            print(f"[compsettings] database error for server {gid}: {exc}", flush=True)
+            return await interaction.response.send_message(
+                "Couldn't access the competition settings database. Try again or contact bot staff.", ephemeral=True)
+        except (comp_settings.SettingsError, ranking.RankingError, planner.PlanError) as exc:
             self.notice = f"Could not save settings. {exc}"
             return await self._finish(interaction)
         await self._finish(interaction)

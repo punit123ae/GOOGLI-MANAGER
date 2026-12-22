@@ -148,24 +148,29 @@ class ScopingTest(unittest.TestCase):
         from cogs.teams.membership import TeamCommandsB
         db = sqlite3.connect(":memory:")
         db.row_factory = sqlite3.Row
+        team_db = sqlite3.connect(":memory:")
+        team_db.row_factory = sqlite3.Row
+        self.addCleanup(team_db.close)
+        team_db.executescript("""
+          CREATE TABLE team_players(team_id INTEGER,user_id INTEGER,added_at REAL);
+          CREATE TABLE team_role_settings(team_id INTEGER, role_id INTEGER, enabled INTEGER);""")
         db.executescript("""
           CREATE TABLE stats_imports(source_message_id INTEGER PRIMARY KEY,guild_id INTEGER,imported_by INTEGER,imported_at REAL,competition TEXT);
           CREATE TABLE player_match_stats(source_message_id INTEGER,user_id INTEGER,runs INTEGER,balls_faced INTEGER,runs_conceded INTEGER,balls_bowled INTEGER,wickets INTEGER,not_out INTEGER);
           CREATE TABLE match_teams(source_message_id INTEGER,user_id INTEGER,team_name TEXT);
-          CREATE TABLE player_match_fielding(source_message_id INTEGER,user_id INTEGER,catches_taken INTEGER,catches_dropped INTEGER);
-          CREATE TABLE fielding_stats(guild_id INTEGER,user_id INTEGER,catches_caught INTEGER,catches_dropped INTEGER);
-          CREATE TABLE team_players(team_id INTEGER,user_id INTEGER);""")
+          CREATE TABLE player_match_fielding(source_message_id INTEGER,user_id INTEGER,catches_taken INTEGER,catches_dropped INTEGER,opportunities INTEGER);
+          CREATE TABLE fielding_stats(guild_id INTEGER,user_id INTEGER,catches_caught INTEGER,catches_dropped INTEGER);""")
         for source, comp, runs in ((1, "MAIN TOURNAMENT", 50), (2, "Season 4", 70), (3, None, 5)):
             db.execute("INSERT INTO stats_imports VALUES(?,?,?,?,?)", (source, 1, 0, 0, comp))
             db.execute("INSERT INTO player_match_stats VALUES(?,?,?,?,?,?,?,?)", (source, 10, runs, 30, 0, 0, 0, 0))
             db.execute("INSERT INTO match_teams VALUES(?,?,?)", (source, 10, "Alpha"))
-            db.execute("INSERT INTO player_match_fielding VALUES(?,?,?,?)", (source, 10, 2, 1))
+            db.execute("INSERT INTO player_match_fielding VALUES(?,?,?,?,?)", (source, 10, 2, 1, 3))
         db.execute("INSERT INTO stats_imports VALUES(9,2,0,0,'MAIN TOURNAMENT')")           # another server
         db.execute("INSERT INTO player_match_stats VALUES(9,10,999,30,0,0,0,0)")
         db.execute("INSERT INTO match_teams VALUES(9,10,'Alpha')")
         db.execute("INSERT INTO fielding_stats VALUES(1,10,77,7)")
         self.cog = TeamCommandsB()
-        self.cog.db = db
+        self.cog.db = team_db
         self.cog.bot = SimpleNamespace(db=db)
         self.team = {"name": "Alpha", "captain_id": 10, "vice_captain_id": None, "id": 1}
         self.addCleanup(db.close)
@@ -191,16 +196,16 @@ class ScopingTest(unittest.TestCase):
 
 
     def test_overview_leaders_rank_against_the_competition_and_respect_catches_setting(self):
-        from cogs.tournaments import comp_settings
+        from cogs.tournaments import comp_settings, competitions
         from cogs.statistics.lb import LeaderboardCog
 
-        db = self.cog.db
-        db.execute("CREATE TABLE team_role_settings(team_id INTEGER, role_id INTEGER, enabled INTEGER)")
+        db = self.cog.bot.db
+        competitions.rename(db, 1, "Season 4", "Summer Cup")
         db.execute("UPDATE player_match_stats SET runs_conceded=18, balls_bowled=12, wickets=2 WHERE source_message_id=2")
         for uid, conceded, wickets, catches in ((5, 100, 3, 0), (20, 18, 2, 8)):
             db.execute("INSERT INTO player_match_stats VALUES(2,?,70,30,?,12,?,0)", (uid, conceded, wickets))
             db.execute("INSERT INTO match_teams VALUES(2,?,'Beta')", (uid,))
-            db.execute("INSERT INTO player_match_fielding VALUES(2,?,?,0)", (uid, catches))
+            db.execute("INSERT INTO player_match_fielding VALUES(2,?,?,0,?)", (uid, catches, catches))
         lb = LeaderboardCog(self.cog.bot)
         team = dict(self.team, logo_url=None)
         ctx = SimpleNamespace(guild=SimpleNamespace(id=1, name="League",
@@ -211,7 +216,8 @@ class ScopingTest(unittest.TestCase):
         for fielding in (False, True):
             settings = comp_settings.confirm(db, 1, "Season 4", ranking="nrr", fielding_enabled=fielding)
             standing = {"competition": "Season 4", "settings": settings}
-            cogs = {"LeaderboardCog": lb, "PointsTable": SimpleNamespace(team_standing=lambda *_: standing)}
+            cogs = {"LeaderboardCog": lb, "PointsTable": SimpleNamespace(team_standing=lambda *_: standing,
+                    team_history=lambda *_: [standing, {"competition": "MAIN TOURNAMENT"}])}
             self.cog.bot.get_cog = cogs.get
             data = asyncio.run(self.cog._team_profile_data(ctx, team, [10], fetch_avatars=False))
             ranks = {p["unit"]: p["rank"] for p in data["leaders"]}
@@ -224,6 +230,114 @@ class ScopingTest(unittest.TestCase):
             sections = [section["title"] for section in data["sections"]]
             self.assertEqual(sections, ["BATTING", "BOWLING"] + (["FIELDING"] if fielding else []) + ["FANTASY"])
             self.assertEqual(data["sections"][-1]["top"][0]["player"]["uid"], 10)
+            self.assertEqual(data["competition"], "Summer Cup")
+            self.assertEqual([entry["competition_label"] for entry in data["history"]], ["Summer Cup"])
+        self.assertFalse(self.cog.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name IN ('competition_settings', 'competition_catalog')").fetchone())
+
+    def test_team_without_standing_uses_the_guild_default_on_the_bot_db(self):
+        from cogs.tournaments import comp_settings, competitions
+        db = self.cog.bot.db
+        with db:
+            competitions.ensure(db)
+            db.execute("INSERT INTO competition_defaults VALUES(1, 'Season 4')")
+        configured = comp_settings.confirm(db, 1, "Season 4", ranking="rpwr", fielding_enabled=False)
+        self.cog.bot.get_cog = lambda _: None
+        self.assertEqual(self.cog._team_profile_scope(SimpleNamespace(id=1), self.team), (None, configured))
+        with self.assertRaises(comp_settings.NotConfigured):
+            self.cog._team_profile_scope(SimpleNamespace(id=2), self.team)
+
+    def test_settings_save_and_profile_cache_use_the_shared_database(self):
+        from cogs.standings.setranking import RankingView, SetRanking
+        from cogs.statistics.stats import Stats
+        from cogs.teams import membership
+        from cogs.tournaments import comp_settings
+
+        async def exercise():
+            db = self.cog.bot.db
+            standing = {"competition": "Season 4", "points": 4}
+            self.cog.bot.get_cog = {"PointsTable": SimpleNamespace(team_standing=lambda *_: standing)}.get
+            guild = SimpleNamespace(id=1)
+            author = SimpleNamespace(id=10, guild_permissions=SimpleNamespace(manage_guild=True))
+            loading = SimpleNamespace(edit=AsyncMock())
+            ctx = SimpleNamespace(bot=self.cog.bot, guild=guild, author=author, send=AsyncMock(return_value=loading))
+            self.cog._resolve_team = lambda *_: (dict(self.team, logo_url=None), None)
+            self.cog._username = lambda *_: "Captain"
+            self.cog._max_players = lambda _: 15
+            self.cog._team_profile_data = AsyncMock()
+            membership.invalidate_profile_cache(1)
+            self.addCleanup(membership.invalidate_profile_cache, 1)
+
+            async def open_profile():
+                await self.cog.team_info.callback(self.cog, ctx, team_name="Alpha")
+                return loading.edit.call_args.kwargs
+
+            before = await open_profile()
+            self.assertEqual(before["content"], comp_settings.ADMIN_MESSAGE)
+            self.cog._team_profile_data.assert_not_called()
+            save = RankingView(SetRanking(self.cog.bot), author.id, guild, "Season 4")
+            self.addCleanup(save.stop)
+            save.draft.update(ranking="nrr", fielding_enabled=False)
+            await save.save.callback(SimpleNamespace(guild=guild, user=author,
+                                                     response=SimpleNamespace(edit_message=AsyncMock())))
+            with patch.object(membership, "_controlled_team_render", new=AsyncMock(
+                    return_value=SimpleNamespace(page_count=3))) as render:
+                first = await open_profile()
+                self.addCleanup(first["view"].stop)
+                self.assertIsNone(first["content"])
+                self.assertFalse(first["view"].settings.fielding_enabled)
+                self.addCleanup((await open_profile())["view"].stop)
+                self.assertEqual(render.await_count, 1)
+
+                standing = dict(standing, points=6)
+                self.addCleanup((await open_profile())["view"].stop)
+                self.assertEqual(render.await_count, 2)
+
+                Stats.store_import(SimpleNamespace(db=db), 6, 1, 10, "Season 4", [(10, 26, 12, 0, 0, 0, 0)])
+                self.addCleanup((await open_profile())["view"].stop)
+                self.assertEqual(render.await_count, 3)
+
+                comp_settings.confirm(db, 1, "Season 4", fielding_enabled=True)
+                interaction = SimpleNamespace(user=author, followup=SimpleNamespace(send=AsyncMock()))
+                self.assertFalse(await membership._current_profile_settings(interaction, ctx, first["view"].settings))
+                self.assertIn("settings changed", interaction.followup.send.call_args.args[0])
+
+        asyncio.run(exercise())
+
+    def test_active_scope_and_archived_planner_history_use_their_mapped_competitions(self):
+        from cogs.tournaments import comp_settings, competitions, tournament_admin, tournament_planner as planner
+
+        db = self.cog.bot.db
+        past_key = competitions.create(db, 1, "Old Cup stats")
+        comp_settings.confirm(db, 1, past_key, ranking="rpwr", fielding_enabled=True)
+        competitions.archive(db, 1, past_key)
+        current_settings = comp_settings.confirm(db, 1, "Season 4", ranking="nrr", fielding_enabled=False)
+        guild = SimpleNamespace(id=1, name="League", get_member=lambda _: SimpleNamespace(name="Captain"))
+        self.cog._team_logo_bytes = AsyncMock(return_value=None)
+        self.cog._max_players = lambda _: 20
+
+        def plan(name, method):
+            return planner.validate_plan(name, ["Alpha", "Beta"], [
+                dict(competition=name, name="Groups", source="all", kind="league",
+                     groups=1, legs=1, top=1, ranking=method),
+            ])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = planner.TournamentStore(Path(tmp) / "planner.db")
+            admin = tournament_admin.TournamentAdmin(self.cog.bot, store)
+            self.cog.bot.get_cog = {"TournamentAdmin": admin}.get
+            store.create(1, plan("Old Cup", "rpwr"))
+            sid, rev, _ = store.current(1)
+            store.create(1, plan("Current Cup", "nrr"), expected=(sid, rev))
+            admin.flow.put(1, "competition:old cup", past_key)
+            admin.flow.put(1, "competition:current cup", "Season 4")
+            standing, settings = self.cog._team_profile_scope(guild, self.team)
+            self.assertEqual(settings, current_settings)
+            self.assertEqual(standing["method"], "nrr")
+            data = asyncio.run(self.cog._team_profile_data(SimpleNamespace(guild=guild),
+                               dict(self.team, logo_url=None), [10], fetch_avatars=False, scope=(standing, settings)))
+            self.assertEqual([(entry["season"], entry["method"]) for entry in data["history"]],
+                             [("Current Cup", "nrr"), ("Old Cup", "rpwr")])
 
 
 if __name__ == "__main__":
@@ -281,6 +395,14 @@ class StandingHistoryTest(unittest.TestCase):
         self.assertEqual([(m["opp"], m["result"]) for m in gamma], [("Alpha", "L"), ("Beta", "L")])
         self.assertEqual(self.cog.team_history(1, "Nobody"), [])
         self.assertEqual(self.cog.team_history(2, "Alpha"), [])
+
+    def test_history_keeps_the_archived_stage_competition(self):
+        from cogs.tournaments import comp_settings, competitions
+        key = competitions.create(self.db, 1, "Stage 1")
+        comp_settings.confirm(self.db, 1, key, ranking="rpwr", fielding_enabled=False, win_points=3)
+        competitions.archive(self.db, 1, key)
+        entry = self.cog.team_history(1, "Alpha")[0]
+        self.assertEqual((entry["competition"], entry["method"], entry["points"]), (key, "rpwr", 6))
 
 
 class PlannerHistoryTest(unittest.TestCase):

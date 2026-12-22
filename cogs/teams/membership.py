@@ -60,7 +60,7 @@ def _field_entry(rec):
 
 
 _AVATAR_CACHE = {}           # (user id, avatar hash) -> PNG bytes
-_TEAMINFO_CACHE = {}          # (guild, team, roster) -> (timestamp, images)
+_TEAMINFO_CACHE = {}          # profile cache key -> (timestamp, standing, renderer)
 _TEAMINFO_TTL = 120           # seconds a finished set of team images is reused
 
 
@@ -133,14 +133,23 @@ async def _controlled_team_render(func, *args):
     return await render_png(func, *args)
 
 
-async def _current_profile_settings(interaction, ctx, settings):
+def _profile_settings_message(ctx, settings, member, command="+teaminfo"):
     db, guild = ctx.bot.db, ctx.guild
     current = comp_settings.get(db, guild.id, settings.competition)
     if not current.configured:
-        message = comp_settings.setup_message(ctx.bot, guild, interaction.user)
-    elif current != settings or settings.competition not in comps.catalog(db, guild.id):
-        message = "Competition settings changed. Open +teaminfo again."
-    else:
+        return comp_settings.setup_message(ctx.bot, guild, member)
+    if current != settings or settings.competition not in comps.catalog(db, guild.id):
+        return f"Competition settings changed. Open {command} again."
+    return None
+
+
+async def _current_profile_settings(interaction, ctx, settings, command="+teaminfo"):
+    try:
+        message = _profile_settings_message(ctx, settings, interaction.user, command)
+    except sqlite3.Error as exc:
+        print(f"[teaminfo] settings validation failed for server {ctx.guild.id}: {exc}", flush=True)
+        message = "Couldn't read the competition settings. Try again or contact bot staff."
+    if message is None:
         return True
     await interaction.followup.send(message, ephemeral=True)
     return False
@@ -1124,8 +1133,7 @@ class TeamCommandsB:
 
     def _team_profile_scope(self, guild, team):
         from cogs.tournaments import tournament_bridge as bridge, tournament_planner as planner
-        points = self.bot.get_cog("PointsTable")
-        standing = points.team_standing(guild.id, team["name"]) if hasattr(points, "team_standing") else None
+        db = self.bot.db
         current = bridge.active(self.bot, guild.id)
         if current:
             admin, _, _, plan = current
@@ -1136,7 +1144,9 @@ class TeamCommandsB:
                 if selected not in assigned:
                     selected = next((stage for stage in assigned if stage["qualified"] is None), assigned[-1])
                 key = admin.stats_key_for(guild.id, selected["competition"])
-                settings = comp_settings.require(self.db, guild.id, key)
+                if key is None:
+                    raise comp_settings.NotConfigured(comp_settings.ADMIN_MESSAGE)
+                settings = comp_settings.require(db, guild.id, key)
                 if selected["kind"] == "league":
                     group, actual = next((i, n) for i, pool in enumerate(selected["pools"], 1)
                                          for n in pool if bridge.norm(n) == name)
@@ -1154,15 +1164,25 @@ class TeamCommandsB:
                 else:
                     standing = None
                 return standing, settings
-        competition = (standing or {}).get("competition") or comps.default(self.db, guild.id)
-        return standing, comp_settings.require(self.db, guild.id, competition)
+        points = self.bot.get_cog("PointsTable")
+        standing = points.team_standing(guild.id, team["name"]) if hasattr(points, "team_standing") else None
+        competition = (standing or {}).get("competition") or comps.default(db, guild.id)
+        return standing, comp_settings.require(db, guild.id, competition)
+
+    def _team_profile_cache_key(self, guild_id, team_id, ordered_ids, settings):
+        db = self.bot.db
+        revision = None
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='lb_stats_revision' AND type='table'").fetchone():
+            revision = db.execute("SELECT revision FROM lb_stats_revision WHERE guild_id=?", (guild_id,)).fetchone()
+        return (int(guild_id), int(team_id), tuple(int(uid) for uid in ordered_ids),
+                settings, comps.label(db, guild_id, settings.competition), revision[0] if revision else 0)
 
     async def _team_profile_data(self, ctx, team, ordered_ids, fetch_avatars=True, *, scope=None):
         """Everything the premium team-profile images need, gathered from the bot's own data."""
         from cogs.statistics.lb import _totals
         from cogs.statistics.stats import fantasy_raw_points
 
-        guild = ctx.guild
+        guild, db = ctx.guild, self.bot.db
         standing, settings = scope if scope is not None else self._team_profile_scope(guild, team)
         competition = settings.competition
         member_ids = list(dict.fromkeys(
@@ -1183,14 +1203,18 @@ class TeamCommandsB:
         # Everything below is scoped to ONE competition: the one the team's current stage belongs
         # to (the server default when it has no stage), with that competition's own settings.
         points_cog = self.bot.get_cog("PointsTable")
-        history = points_cog.team_history(guild.id, team["name"]) if hasattr(points_cog, "team_history") else []
+        legacy_history = points_cog.team_history(guild.id, team["name"]) if hasattr(points_cog, "team_history") else []
         from cogs.tournaments import tournament_bridge
         admin = self.bot.get_cog("TournamentAdmin")
-        history = [entry for entry in tournament_bridge.team_history(self.bot, guild.id, team["name"])
-                   if comp_settings.get(self.db, guild.id, admin.stats_key_for(guild.id, entry["competition_label"])).configured] + [
-            dict(entry, legacy=True, competition_label=comps.label(self.db, guild.id, entry["competition"]))
-            for entry in history if comp_settings.get(self.db, guild.id, entry["competition"]).configured
-        ]
+        history = []
+        for entry in tournament_bridge.team_history(self.bot, guild.id, team["name"]):
+            key = admin.stats_key_for(guild.id, entry["competition_label"], archived=True)
+            if key is not None and comp_settings.get(db, guild.id, key).configured:
+                history.append(entry)
+        for entry in legacy_history:
+            key = entry["competition"]
+            if key is not None and comp_settings.get(db, guild.id, key).configured:
+                history.append(dict(entry, legacy=True, competition_label=comps.label(db, guild.id, key)))
         fielding_on = bool(settings.fielding_enabled)
         stat_rows = self._team_stat_rows(guild.id, team, competition)
         fielding = self._team_fielding_totals(guild.id, team, competition) if fielding_on else {}
@@ -1372,7 +1396,7 @@ class TeamCommandsB:
             "players": players, "captain": by_uid.get(captain_id), "vice": by_uid.get(vice_id) if vice_id else None,
             "roster_size": len(ordered_ids), "roster_max": self._max_players(guild.id),
             "standing": standing, "sections": sections, "leaders": leaders,
-            "competition": comps.label(self.db, guild.id, competition),
+            "competition": comps.label(db, guild.id, competition),
             "ranking": (standing or {}).get("method", settings.ranking), "fielding_enabled": fielding_on,
             "history": history,
             "totals": {
@@ -1438,9 +1462,10 @@ class TeamCommandsB:
             scope = self._team_profile_scope(guild, team)
             data = await self._team_profile_data(profile_ctx, team, ordered_ids, scope=scope)
             images = await _controlled_team_render(render_team_pages, data)
-            if comp_settings.get(self.db, guild.id, scope[1].competition) != scope[1]:
-                return await loading.edit(content="Competition settings changed. Open +testteaminfo again.")
-            view = TestTeamInfoView(ctx, images, scope=(profile_ctx, scope[1]))
+            message = _profile_settings_message(profile_ctx, scope[1], ctx.author, "+testteaminfo")
+            if message:
+                return await loading.edit(content=message)
+            view = TestTeamInfoView(ctx, images, scope=(profile_ctx, scope[1], "+testteaminfo"))
             view.message = await loading.edit(
                 content=None, attachments=[discord.File(io.BytesIO(images[0]), filename="teaminfo.png")], view=view
             )
@@ -1541,34 +1566,40 @@ class TeamCommandsB:
             value="\n".join(roster) if roster else "No players yet.",
             inline=False,
         )
-        from cogs.tournaments import tournament_bridge as bridge
-        current=bridge.active(self.bot,ctx.guild.id)
-        if current:
-            admin, _, _, plan = current
-            stages = [stage for stage in plan["stages"] if comp_settings.get(
-                self.db, ctx.guild.id, admin.stats_key_for(ctx.guild.id, stage["competition"])).configured]
-            statuses = bridge.team_status(dict(plan, stages=stages), str(team["name"])) if stages else []
-            if statuses:
-                roster_embed.add_field(name="Active tournament",value="\n".join(statuses)[:1024],inline=False)
         if team["logo_url"]:
             roster_embed.set_thumbnail(url=team["logo_url"])
 
         loading = await ctx.send("⏳ Building the team profile...")
         try:
-            scope = self._team_profile_scope(ctx.guild, team)
-            settings = scope[1]
-            cache_key = (int(ctx.guild.id), int(team["id"]), tuple(int(u) for u in ordered_ids), settings)
+            from cogs.tournaments import tournament_bridge as bridge
+            current = bridge.active(self.bot, ctx.guild.id)
+            if current:
+                admin, _, _, plan = current
+                configured = set()
+                for name in dict.fromkeys(stage["competition"] for stage in plan["stages"]):
+                    key = admin.stats_key_for(ctx.guild.id, name)
+                    if key is not None and comp_settings.get(self.bot.db, ctx.guild.id, key).configured:
+                        configured.add(name)
+                stages = [stage for stage in plan["stages"] if stage["competition"] in configured]
+                statuses = bridge.team_status(dict(plan, stages=stages), str(team["name"]))
+                if statuses:
+                    roster_embed.add_field(name="Active tournament", value="\n".join(statuses)[:1024], inline=False)
+            standing, settings = self._team_profile_scope(ctx.guild, team)
+            cache_key = self._team_profile_cache_key(ctx.guild.id, team["id"], ordered_ids, settings)
             hit = _TEAMINFO_CACHE.get(cache_key)
-            if hit and time.time() - hit[0] < _TEAMINFO_TTL:
-                renderer = hit[1]
+            if hit and time.time() - hit[0] < _TEAMINFO_TTL and standing == hit[1]:
+                renderer = hit[2]
             else:
                 started = time.perf_counter()
-                data = await self._team_profile_data(ctx, team, ordered_ids, scope=scope)
+                data = await self._team_profile_data(ctx, team, ordered_ids, scope=(standing, settings))
                 renderer = await _controlled_team_render(TeamPageRenderer, data)
+                message = _profile_settings_message(ctx, settings, ctx.author)
+                if message:
+                    return await loading.edit(content=message, embed=roster_embed)
                 print(f"[teaminfo] data ready in {time.perf_counter()-started:.1f}s (pages draw on demand)", flush=True)
                 if len(_TEAMINFO_CACHE) >= 2:
                     _TEAMINFO_CACHE.pop(next(iter(_TEAMINFO_CACHE)))
-                _TEAMINFO_CACHE[cache_key] = (time.time(), renderer)
+                _TEAMINFO_CACHE[cache_key] = (time.time(), standing, renderer)
             view = TeamInfoMixedView(ctx, roster_embed, renderer, settings=settings)
             view.message = await loading.edit(
                 content=None, embed=roster_embed, attachments=[], view=view

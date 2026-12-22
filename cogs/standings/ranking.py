@@ -296,12 +296,9 @@ def ensure(db):
 
 
 def get_method(db, guild_id, competition):
-    try:
-        ensure(db)
-        row = db.execute("SELECT method FROM ranking_settings WHERE guild_id=? AND competition=?",
-                         (int(guild_id), competition)).fetchone()
-    except sqlite3.Error:
-        return TIEBREAK
+    ensure(db)
+    row = db.execute("SELECT method FROM ranking_settings WHERE guild_id=? AND competition=?",
+                     (int(guild_id), competition)).fetchone()
     return normalize(row[0]) if row else TIEBREAK
 
 
