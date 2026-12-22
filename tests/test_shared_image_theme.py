@@ -1,6 +1,8 @@
 import unittest
 from unittest.mock import patch
 
+from PIL import Image
+
 from cogs.rendering import premium_image as art
 from cogs.rendering.lb_card import render_card
 from cogs.rendering.report_frame import ReportCanvas
@@ -10,6 +12,14 @@ from tests.teaminfo_fixture import png
 
 
 class SharedImageTests(unittest.TestCase):
+    def test_brand_rule_tracks_both_comparison_sides(self):
+        image = Image.new("RGB", (1600, 100), art.INK)
+        art.header(image, "PLAYER HEAD TO HEAD", "League", (215, 58, 95), secondary=(65, 141, 231))
+        left, right = image.getpixel((54, 55)), image.getpixel((1546, 55))
+        self.assertGreater(left[0], left[2])
+        self.assertGreater(right[2], right[0])
+        self.assertEqual(image.getpixel((47, 55)), art.INK)
+
     def test_dark_bright_and_identical_colours_preserve_team_hues(self):
         maroon, gold = (46, 6, 17), (255, 210, 45)
         canvas = ReportCanvas(maroon, gold)

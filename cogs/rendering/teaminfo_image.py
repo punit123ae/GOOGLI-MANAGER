@@ -571,7 +571,7 @@ def _profile_brand_logo():
         return None
 
 
-def _profile_header(page, title, competition=None):
+def _profile_header(page, title, competition=None, *, title_color=MUTED, rules=None):
     d = page.d
     logo = _profile_brand_logo()
     if logo is not None:
@@ -580,12 +580,16 @@ def _profile_header(page, title, competition=None):
     _text(d, (100, 30), "GOOGLI", 20, WHITE, "lm", "head")
     wordmark_x = 100 + d.textlength("GOOGLI ", font=font(20, "head"))
     _text(d, (wordmark_x, 30), "MANAGER", 20, WHITE, "lm", "head")
-    rule = _profile_rule(page.theme)
+    rule = rules[0] if rules else _profile_rule(page.theme)
     d.line((302, 20, 302, 40), fill=rule)
-    _text(d, (320, 30), title, 15, MUTED, "lm")
+    _text(d, (320, 30), title, 15, title_color, "lm")
     if competition:
         _profile_text(d, (1552, 30), str(competition).upper(), 680, 17, 14, page.theme["accent2"], "rm", "bold")
-    d.line((48, 55, 1552, 55), fill=rule)
+    if rules and rules[0] != rules[1]:
+        for x in range(48, 1553):
+            d.point((x, 55), fill=_mix(*rules, (x - 48) / 1504))
+    else:
+        d.line((48, 55, 1552, 55), fill=rule)
 
 
 def _profile_metrics(d, x, y, width, cells, size=28):

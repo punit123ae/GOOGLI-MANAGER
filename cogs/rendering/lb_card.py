@@ -1,6 +1,7 @@
 """The 16:9 Googli Manager leaderboard shared by +lbh and +testlb."""
 
 import re
+from functools import lru_cache
 
 from PIL import Image, ImageChops, ImageDraw
 
@@ -19,6 +20,25 @@ TITLES = {
     "Highest Catch Efficiency": "Catch Efficiency", "Total Fantasy Points": "Fantasy Points",
 }
 SUPPORT_LABELS = {"STRIKE RATE": "SR", "AVERAGE": "AVG", "CATCH RATE": "RATE"}
+
+
+@lru_cache(maxsize=4)
+def _leaderboard_backdrop(accent):
+    """The approved competition palette, with light concentrated behind the podium."""
+    ink = (14, 13, 19)
+    size = W, H
+    image = art.gradient(size, [ink, art.mix(ink, accent, .046), (10, 10, 15)])
+    art.spot(image, (W * 63 // 100, H // 5), (W * 2 // 3, H * 3 // 4), art.mix(ink, accent, .35), .82)
+    art.spot(image, (W // 6, H // 2), (W // 2, H * 4 // 5), art.mix(ink, accent, .25), .35)
+    noise = Image.effect_noise(size, 13).convert("RGB")
+    image = Image.blend(image, ImageChops.soft_light(image, noise), .42)
+    texture = Image.new("RGBA", size)
+    draw = ImageDraw.Draw(texture)
+    for i in range(8):
+        inset = i * 22
+        draw.arc((W // 2 + inset, -H // 2 + inset, W + W // 6 - inset, H // 2 - inset),
+                 18, 157, fill=accent + (17 - i,), width=1)
+    return Image.alpha_composite(image.convert("RGBA"), texture).convert("RGB")
 
 
 def _split_value(value):
@@ -64,7 +84,8 @@ def _fantasy_form(draw, x, y, values, accent, width, *, labels=True):
         if labels:
             art.caption(draw, (x, yy + 1), unit, 13, art.DIM)
         for i, value in enumerate(values):
-            number = value.split("/", 1)[row]
+            runs, _, wickets = value.partition("/")
+            number = (runs, wickets or "—")[row]
             tone = art.mix(accent, art.WHITE, .22) if i == len(values) - 1 else art.MUTED
             art.put(draw, (x + inset + step * (i + .5), yy), number, 17, tone, "mt",
                     width=step - 4, minimum=14)
@@ -89,15 +110,23 @@ def _personal_accent(you, category_accent):
 
 
 def _podium_surface(box, edge, first):
-    return art.surface(box, edge, featured=first)
+    _, _, w, h = box
+    size = w, h
+    anchor = (23, 25, 36)
+    lit = art.mix(anchor, edge, .27 if first else .22)
+    face = art.gradient(size, [art.mix(anchor, edge, .11), anchor, (15, 17, 25)])
+    art.spot(face, (w - 86, 18), (w * 4 // 5, h * 2), lit, .76)
+    frame = art.gradient(size, [art.mix(anchor, edge, .57), art.mix(anchor, edge, .29), (30, 31, 41)])
+    frame.paste(face, (0, 0), art.rounded(size, 21, 1))
+    return frame
 
 
 def _rank_mark(layer, rank, edge):
     """An illuminated imprint on the panel, with a soft lower edge and a thin light catch."""
     w = layer.width
     first = rank == 1
-    size = 225 if first else 188
-    art.watermark(layer, f"{rank:02}", edge, size=size, position=(w - 16, 11 if first else 19))
+    art.watermark(layer, f"{rank:02}", edge, size=217 if first else 178,
+                  position=(w - 20, 10 if first else 15), depth=.45 if first else .36)
 
 
 def _portrait(image, center, diameter, entry, accent):
@@ -147,10 +176,10 @@ def _podium(image, box, entry, accent, metric, you, *, fantasy=False):
     _portrait(layer, (left + diameter // 2, 54 + diameter // 2), diameter, entry, identity_tone or edge)
     identity = left + diameter + 20
     team_name = entry.get("team")
-    art.put(draw, (identity, 66 if team_name else 81), entry["name"], 39 if first else 34,
+    art.put(draw, (identity, 62 if team_name else 81), entry["name"], 39 if first else 34,
             art.WHITE, "lt", "heavy", width=w - identity - 25, minimum=20)
     if team_name:
-        art.put(draw, (identity, 111), team_name, 22, art.MUTED, width=w - identity - 25)
+        art.put(draw, (identity, 104), team_name, 21, art.MUTED, width=w - identity - 25)
 
     value, detail = _split_value(entry["value"])
     form_title, recent = _form(entry.get("recent"))
@@ -159,15 +188,15 @@ def _podium(image, box, entry, accent, metric, you, *, fantasy=False):
     # Recent form and the main value have disjoint columns for all metrics and lengths.
     if recent:
         if fantasy:
-            art.caption(draw, (left, h - 125), f"LAST {len(recent)} MATCHES", 15, art.MUTED, width=form_width)
-            _fantasy_form(draw, left, h - 103, recent, accent, form_width)
+            art.caption(draw, (left, h - 126), f"LAST {len(recent)} MATCHES", 15, art.MUTED, width=form_width)
+            _fantasy_form(draw, left, h - 105, recent, accent, form_width)
         else:
             art.caption(draw, (left, h - 127), form_title.upper(), 16, art.MUTED, width=form_width)
             _trend(draw, left, h - 103, recent, accent, wide=True, cell=min(57, form_width // 5))
-    art.put(draw, (w - left, h - 91), value, 109 if first else 93,
+    art.put(draw, (w - left, h - 86), value, 104 if first else 90,
             art.mix(accent, art.WHITE, .15) if first else accent, "rb", "heavy",
             width=stat_width, minimum=24)
-    art.caption(draw, (w - left, h - 83), detail or metric, 17,
+    art.caption(draw, (w - left, h - 79), detail or ("POINTS" if fantasy else metric), 17,
                 art.mix(accent, art.WHITE, .38), "rt", width=stat_width)
 
     metrics = entry.get("support", ())
@@ -184,24 +213,24 @@ def _podium(image, box, entry, accent, metric, you, *, fantasy=False):
         _personal_rim(image, box, identity_tone, 22)
 
 
-def _row_surface(image, box, accent, identity_tone):
+def _personal_row(image, box, identity_tone):
     x, y, w, h = box
-    top, bottom = (26, 27, 37), (15, 17, 25)
-    if identity_tone:
-        top, bottom = art.mix(top, identity_tone, .17), art.mix(bottom, identity_tone, .07)
-    pane = art.gradient((w, h), [top, bottom])
-    art.spot(pane, (w, h // 2), (340, h * 3), art.mix(top, accent, .20), .54)
-    mask = art.rounded((w, h), 10)
-    image.paste((11, 11, 17), (x, y + 2), mask)
-    image.paste(pane, (x, y), mask)
-    draw = ImageDraw.Draw(image)
-    draw.line((x + 24, y, x + w - 24, y), fill=art.mix(top, identity_tone or accent, .22 if identity_tone else .11))
-    if identity_tone:
-        _personal_rim(image, box, identity_tone, 10)
+    top, bottom = art.mix((24, 27, 39), identity_tone, .20), art.mix((16, 19, 30), identity_tone, .10)
+    image.paste(art.gradient((w, h), [top, bottom]), (x, y), art.rounded((w, h), 10))
+    _personal_rim(image, box, identity_tone, 10)
 
 
 def _standings(image, entries, accent, metric, y, you, *, fantasy=False):
+    top = y + 29
+    row_height = 72 if y > 400 else min(96, 810 // len(entries))
+    panel = (X, y - 10, RIGHT - X, top - y + row_height * len(entries) + 6)
+    _, _, w, h = panel
+    base = (19, 21, 30)
+    face = art.gradient((w, h), [(28, 30, 42), base, (15, 17, 25)])
+    art.spot(face, (w, h // 2), (420, h), art.mix(base, accent, .17), .66)
+    art.place_surface(image, panel, face, radius=15)
     d = ImageDraw.Draw(image)
+    d.line((X + 20, top, RIGHT - 20, top), fill=art.mix((41, 44, 57), accent, .20))
     schemas = {tuple(label for label, _ in entry.get("support", ())) for entry in entries
                if entry.get("support")}
     schema = next(iter(schemas)) if len(schemas) == 1 else ()
@@ -219,16 +248,17 @@ def _standings(image, entries, accent, metric, y, you, *, fantasy=False):
     if form_titles:
         art.caption(d, (FORM_X - (25 if fantasy else 0), y),
                     "RECENT  ·  RUNS / WKTS" if fantasy else heading, width=270)
-    art.caption(d, (RIGHT - 26, y), metric, 18, art.mix(accent, art.WHITE, .22), "rt", width=237)
-
-    top = y + 29
-    row_height = 72 if y > 400 else min(96, 810 // len(entries))
+    art.caption(d, (RIGHT - 26, y), "POINTS" if fantasy else metric, 18,
+                art.mix(accent, art.WHITE, .22), "rt", width=218)
     for i, entry in enumerate(entries):
         yy = top + row_height * i
         rank = entry["rank"]
         identity_tone = _personal_accent(you, accent) if you and rank == you["rank"] else None
-        _row_surface(image, (X, yy, RIGHT - X, row_height - 8), accent, identity_tone)
-        cy = yy + (row_height - 8) // 2
+        if i:
+            d.line((X + 20, yy, RIGHT - 20, yy), fill=(39, 42, 55))
+        if identity_tone:
+            _personal_row(image, (X + 8, yy + 4, RIGHT - X - 16, row_height - 8), identity_tone)
+        cy = yy + row_height // 2
         if identity_tone:
             art.put(d, (X + 20, cy - 8), f"{rank:02}", 29, identity_tone, "lm", "heavy", width=58)
             art.caption(d, (X + 20, cy + 15), "YOUR TEAM" if entry.get("is_team") else "YOU",
@@ -262,7 +292,7 @@ def _standings(image, entries, accent, metric, y, you, *, fantasy=False):
 def render_card(competition, category, stat_label, entries, page_number, pages, total, *, server_name="", you=None):
     """Draw competition ranks and the selected metric without reading or changing statistics."""
     accent = CATEGORY_COLORS[category]
-    image = art.backdrop((W, H), accent).copy()
+    image = _leaderboard_backdrop(accent).copy()
     art.header(image, "LEADERBOARD", competition, accent)
     d = ImageDraw.Draw(image)
     title = TITLES.get(stat_label, stat_label)

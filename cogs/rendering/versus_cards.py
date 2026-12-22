@@ -4,7 +4,8 @@ The page is split down the middle: the left half glows in the left side's colour
 right half in the right side's colour. Stat rows grow outwards from the centre line.
 """
 from cogs.rendering import premium_image as art
-from cogs.rendering.report_frame import ReportCanvas, report_png
+from cogs.rendering.report_frame import report_png
+from cogs.rendering.versus_image import _ComparisonCanvas
 from cogs.rendering.teaminfo_image import (
     DIM, MUTED, W, WHITE, _clip, _fit, _lighten, _mix, _open, _paste, _pill,
     _round_image, _text, font,
@@ -19,7 +20,7 @@ CX = W // 2
 # --------------------------------------------------------------------------- colours
 
 def _setup(left, right):
-    canvas = ReportCanvas(left.get("color") or FALLBACK_LEFT, right.get("color") or FALLBACK_RIGHT)
+    canvas = _ComparisonCanvas(left.get("color") or FALLBACK_LEFT, right.get("color") or FALLBACK_RIGHT)
     return canvas, canvas.a, canvas.b
 
 
@@ -157,7 +158,7 @@ def render_overview(title, left, right, rows, edges, footer="GOOGLI MANAGER"):
         else:
             _text(d, (x + 22, strip_top + 46), _clip(d, detail, slot - 60, 22), _fit(d, detail, slot - 60, 22, 14), tone, kind="head")
     _footer(d, footer)
-    return report_png(canvas.image, title, accent=la)
+    return report_png(canvas.image, title, accent=la, secondary=ra)
 
 
 def render_leaders(title, left, right, leaders, footer="GOOGLI MANAGER"):
@@ -216,7 +217,7 @@ def render_leaders(title, left, right, leaders, footer="GOOGLI MANAGER"):
             w = int(d.textlength(tag, font=font(16))) + 32
             _pill(d, CX - w // 2, top + 152, tag, 16, fill=who, fg=INK, pad=16, h=32)
     _footer(d, footer)
-    return report_png(canvas.image, title, accent=la)
+    return report_png(canvas.image, title, accent=la, secondary=ra)
 
 
 def render_matches(title, left, right, matches, summary, footer="GOOGLI MANAGER"):
@@ -252,7 +253,7 @@ def render_matches(title, left, right, matches, summary, footer="GOOGLI MANAGER"
             d.rounded_rectangle((70, y, 78, y + row_h) if w == 1 else (1522, y, 1530, y + row_h),
                                 radius=4, fill=la if w == 1 else ra)
     _footer(d, footer)
-    return report_png(canvas.image, title, accent=la)
+    return report_png(canvas.image, title, accent=la, secondary=ra)
 
 
 class Renderer:

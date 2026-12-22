@@ -4,7 +4,7 @@ import io
 from functools import lru_cache
 from types import SimpleNamespace
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 from cogs.rendering import teaminfo_image as ti
 
@@ -46,12 +46,17 @@ def caption(draw, xy, value, size=17, color=MUTED, anchor="lt", *, width=None):
     put(draw, xy, value, size, color, anchor, width=width, minimum=13)
 
 
-def header(image, title, competition, accent):
-    """Reuse the exact approved teaminfo lockup, scaled uniformly on wider canvases."""
+def header(image, title, competition, accent, *, secondary=None):
+    """Use the approved teaminfo lockup with accents sampled against the page."""
+    left, right = ti._visible_accent(accent), ti._visible_accent(secondary or accent)
+    y = round(55 * image.width / ti.W)
+    left_bg = image.getpixel((round(image.width * .06), y))[:3]
+    right_bg = image.getpixel((round(image.width * .94), y))[:3]
     page = SimpleNamespace(image=Image.new("RGBA", (ti.W, 60)),
-                           theme={"accent": accent, "accent2": mix(accent, WHITE, .42)})
+                           theme={"accent2": mix(right, WHITE, .42)})
     page.d = ImageDraw.Draw(page.image)
-    ti._profile_header(page, title, competition)
+    ti._profile_header(page, title, competition, title_color=mix(left, WHITE, .46),
+                       rules=(mix(left_bg, left, .35), mix(right_bg, right, .35)))
     if image.width != ti.W:
         page.image = page.image.resize((image.width, round(60 * image.width / ti.W)), Image.Resampling.LANCZOS)
     image.paste(page.image, (0, 0), page.image)
@@ -131,12 +136,19 @@ def place_surface(image, box, layer, *, shadow=True, radius=22):
     image.paste(layer, (x, y), mask)
 
 
-def watermark(layer, value, accent, *, size, position):
+def watermark(layer, value, accent, *, size, position, depth=0.32):
     f = font(size, "italic")
     mask = Image.new("L", layer.size)
     ImageDraw.Draw(mask).text(position, value, font=f, anchor="rt", fill=255)
-    fill = gradient(layer.size, [mix(accent, WHITE, .38), accent, mix(INK, accent, .42)])
-    layer.paste(fill, (0, 0), mask.point(lambda a: round(.23 * a)))
+    shadow = Image.new("L", layer.size)
+    shadow.paste(mask, (1, 4))
+    layer.paste((5, 7, 13), (0, 0), shadow.filter(ImageFilter.GaussianBlur(3)).point(lambda a: a // 3))
+    fill = gradient(layer.size, [mix(accent, WHITE, .18), mix(INK, accent, .57), INK])
+    layer.paste(fill, (0, 0), mask.point(lambda a: round(depth * a)))
+    lower = Image.new("L", layer.size)
+    lower.paste(mask, (0, 1))
+    edge = ImageChops.subtract(mask, lower).point(lambda a: round(depth * .8 * a))
+    layer.paste(mix(accent, WHITE, .24), (0, 0), edge)
 
 
 def avatar(image, center, diameter, name, tone, photo=None, *, team=False):

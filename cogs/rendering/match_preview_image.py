@@ -10,12 +10,12 @@ Pure Pillow, no Discord objects. data = {
     "guild": server name,
 }
 """
-from cogs.rendering.report_frame import ReportCanvas, report_png
+from cogs.rendering.report_frame import report_png
 from cogs.rendering.teaminfo_image import (
     DIM, LOSS, MUTED, W, WHITE, WIN, _clip, _fit, _open, _paste, _pill, _round_image, _tag, _text,
 )
 from cogs.rendering.versus_image import (
-    BAT_COLOR, BOWL_COLOR, EDGE, FIELD_COLOR, INK, RECORD_COLOR, TRACK, _draw_row, _footer, _png,
+    BAT_COLOR, BOWL_COLOR, EDGE, FIELD_COLOR, INK, RECORD_COLOR, TRACK, _ComparisonCanvas, _draw_row, _footer,
     _title, _tug, pick_sides,
 )
 
@@ -129,7 +129,7 @@ def _tile(c, box, factor, a_tag, b_tag):
 def render_match_preview(data):
     a, b = data["a"], data["b"]
     col_a, col_b = pick_sides(a.get("color"), b.get("color"))
-    c = ReportCanvas(col_a, col_b)
+    c = _ComparisonCanvas(col_a, col_b)
     prediction = data["prediction"]
     factors = prediction["factors"]
     gap, left, right = 20, 50, 1550
@@ -147,4 +147,4 @@ def render_match_preview(data):
     for box, factor in zip(boxes, factors):
         _tile(c, box, factor, a_tag, b_tag)
     _footer(c, f"GOOGLI MANAGER  •  MATCH PREVIEW  •  {a['name']} vs {b['name']}"[:90], data.get("guild"))
-    return report_png(c.image, "MATCH PREVIEW", data.get("guild"), c.a)
+    return report_png(c.image, "MATCH PREVIEW", data.get("guild"), col_a, secondary=col_b)

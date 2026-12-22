@@ -246,6 +246,15 @@ class _Canvas:
         return self.d
 
 
+class _ComparisonCanvas(_Canvas):
+    """The original role-colour split and glass cards with the report header."""
+
+    def __init__(self, col_a, col_b):
+        super().__init__(col_a, col_b)
+        if self.a == self.b:
+            self.b = art.mix(self.a, art.WHITE if sum(self.a) < 690 else art.INK, .21)
+
+
 # --------------------------------------------------------------------------- drawing helpers
 
 def _title(d, xy, value, size, fill=WHITE, anchor="la", kind="head"):
@@ -355,7 +364,7 @@ def _scoreboard(c, a_total, b_total, a_name, b_name, caption):
 
 def _footer(c, left_text, guild):
     d = c.d
-    if isinstance(c, ReportCanvas):
+    if isinstance(c, (ReportCanvas, _ComparisonCanvas)):
         left_text = left_text.removeprefix("GOOGLI MANAGER  •  ")
         guild = None  # the brand rail supplies the server label
     _text(d, (60, 872), left_text.upper(), 13, DIM)
@@ -386,7 +395,7 @@ def _player_block(c, who, accent, left):
 
 
 def _h2h_stats_page(data, col_a, col_b):
-    c = ReportCanvas(col_a, col_b)
+    c = _ComparisonCanvas(col_a, col_b)
     groups = data["groups"]
     boxes = [(50, 302, 530, 852), (560, 302, 1040, 852), (1070, 302, 1550, 852)]
     for box in boxes:
@@ -411,7 +420,7 @@ def _fmt_date(ts):
 
 
 def _h2h_matches_page(data, col_a, col_b):
-    c = ReportCanvas(col_a, col_b)
+    c = _ComparisonCanvas(col_a, col_b)
     a, b = data["a"], data["b"]
     shown = list(data.get("matches") or [])[:7]
     extra = int(data.get("match_total", len(shown))) - len(shown)
@@ -477,14 +486,14 @@ def render_h2h_page(data, index):
     """Draw ONE page (0 = stats, 1 = matches) - lets the bot draw page 2 only if somebody opens it."""
     col_a, col_b = pick_sides(data["a"].get("color"), data["b"].get("color"))
     return report_png((_h2h_stats_page, _h2h_matches_page)[index](data, col_a, col_b),
-                      "PLAYER HEAD TO HEAD", data.get("guild"), col_a)
+                      "PLAYER HEAD TO HEAD", data.get("guild"), col_a, secondary=col_b)
 
 
 def render_compare_page(data, index):
     """Draw ONE page (0 = comparison, 1 = top performers)."""
     col_a, col_b = pick_sides(data["a"].get("color"), data["b"].get("color"))
     return report_png((_compare_main_page, _compare_people_page)[index](data, col_a, col_b),
-                      "TEAM COMPARISON", data.get("guild"), col_b)
+                      "TEAM COMPARISON", data.get("guild"), col_a, secondary=col_b)
 
 
 def render_h2h_pages(data, only_first=False):
@@ -567,7 +576,7 @@ def _win_strip(c, prob, a_name, b_name):
 
 
 def _compare_main_page(data, col_a, col_b):
-    c = ReportCanvas(col_a, col_b)
+    c = _ComparisonCanvas(col_a, col_b)
     groups = data["groups"]
     prob = data.get("win_prob")
     if prob:      # room for the win probability bar: the four cards start lower and are a little tighter
@@ -615,7 +624,7 @@ def _leader_side(c, box, who, accent, left, label_color):
 
 
 def _compare_people_page(data, col_a, col_b):
-    c = ReportCanvas(col_a, col_b)
+    c = _ComparisonCanvas(col_a, col_b)
     a, b = data["a"], data["b"]
     leaders = data.get("leaders") or []
     c.card((50, 22, 1550, 106), 24)

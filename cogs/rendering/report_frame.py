@@ -39,7 +39,7 @@ class ReportCanvas:
         return self.d
 
 
-def framed(image, label, context=None, accent=art.BOWL):
+def framed(image, label, context=None, accent=art.BOWL, *, secondary=None):
     """Reserve a full-width brand rail so existing chart labels keep their native size."""
     width = image.width
     rail = max(1, round(65 * width / BODY_SIZE[0]))
@@ -48,9 +48,9 @@ def framed(image, label, context=None, accent=art.BOWL):
     fade = Image.linear_gradient("L").resize((width, rail))
     output.paste(carry, (0, 0), fade)
     output.paste(image, (0, rail))
-    art.header(output, label, context, accent)
+    art.header(output, label, context, accent, secondary=secondary)
     return output
 
 
-def report_png(image, label, context=None, accent=art.BOWL):
-    return art.png(framed(image, label, context, accent), compress_level=3)
+def report_png(image, label, context=None, accent=art.BOWL, *, secondary=None):
+    return art.png(framed(image, label, context, accent, secondary=secondary), compress_level=3)

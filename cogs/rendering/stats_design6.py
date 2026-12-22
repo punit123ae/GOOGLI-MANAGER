@@ -277,7 +277,7 @@ def render(member, rows, *, avatar=None, team_logo=None, team_color=None, team_n
     else:
         boxes = [(48, 244, 791, 604), (809, 244, 1552, 604)]
     fantasy_box = (975, 622, 1552, 852)
-    image = art.backdrop((ti.W, ti.H), team_color).copy()
+    image = ti._background(ti._backdrop_color(team_color or art.SLATE)).copy()
     page = SimpleNamespace(image=image, theme=theme)
     surfaces = [((48, 70, 1552, 226), None), ((48, 622, 957, 852), None), (fantasy_box, GOLD)]
     surfaces.extend((box, category[-1]) for box, category in zip(boxes, cats))
@@ -285,7 +285,7 @@ def render(member, rows, *, avatar=None, team_logo=None, team_color=None, team_n
         panel(image, box, ti._mix(theme["accent"], accent, .42) if accent else theme["accent"],
               radius=19, featured=accent is None)
     page.d = ImageDraw.Draw(image)
-    ti._profile_header(page, "PLAYER PROFILE", competition_label)
+    art.header(page.image, "PLAYER PROFILE", competition_label, theme["accent"])
     name = str(getattr(member, "name", "PLAYER"))
     _identity(page, name, str(team_name or "NO TEAM CONNECTED").upper(), avatar, track, stats)
     for box, category in zip(boxes, cats):

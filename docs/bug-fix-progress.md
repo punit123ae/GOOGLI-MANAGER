@@ -25,3 +25,9 @@
 - The offline registry matched the previous release with 50 extensions and 328 prefix commands.
 - Phase 2 competition identity passed 151 focused tests covering season rollover, remapping, archived score evidence, unknown and conflicting legacy stages, rename safety and automated import scoping.
 - Phase 2 graphics passed 49 focused tests. Startup and the command registry still match Phase 1.
+
+## Background and premium leaderboard refinement
+
+- Restored the premium leaderboard's approved category lighting and the split role-colour canvas for head-to-head and match comparisons. The Googli Manager header follows the active palette while retaining the approved lockup.
+- Refined the podium and standings presentation. Fixed a reproduced overlap between three-digit podium scores and long team names. The Fantasy board retains all supporting values and recent run and wicket figures.
+- Inspected Runs, Fantasy Points and H2H at full size and 414 px wide. All 35 focused tests passed. Startup loaded 50 extensions and 328 commands, and the registry matched Phase 2.

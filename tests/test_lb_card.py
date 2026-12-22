@@ -83,22 +83,24 @@ class LeaderboardCardTests(unittest.TestCase):
         observed = {}
 
         def capture(draw, xy, value, *args, **kwargs):
-            if value in ("beast_highonlife", "East Bay Players", "123", "10", "98765.43", "FANTASY POINTS"):
+            if value in ("beast_highonlife", "Coastal Bay Academy Cricket Club", "123", "10",
+                         "98765.43", "478", "POINTS"):
                 observed[value] = draw.textbbox(xy, value, font=kwargs["font"], anchor=kwargs["anchor"])
             return draw_text(draw, xy, value, *args, **kwargs)
 
-        for rank, box in ((1, (0, 0, 672, 313)), (2, (0, 0, 543, 285))):
-            with self.subTest(rank=rank):
+        for rank, box, value in ((1, (0, 0, 672, 313), "98765.43"),
+                                 (2, (0, 0, 543, 285), "478")):
+            with self.subTest(rank=rank, value=value):
                 observed.clear()
-                item = entry(rank, name="beast_highonlife", team="East Bay Players",
-                             value="98765.43", recent="LAST 5 R/W  123/10 · 95/4 · 48/3 · 72/1 · 0/0")
+                item = entry(rank, name="beast_highonlife", team="Coastal Bay Academy Cricket Club",
+                             value=value, recent="LAST 5 R/W  123/10 · 95/4 · 48/3 · 72/1 · 0/0")
                 with patch.object(ImageDraw.ImageDraw, "text", capture):
                     _podium(Image.new("RGB", box[2:]), box, item, FANTASY, "FANTASY POINTS", None, fantasy=True)
-                score = observed["98765.43"]
+                score = observed[value]
                 self.assertLess(observed["123"][2], score[0])
                 self.assertLess(observed["123"][3], observed["10"][1])
-                self.assertLess(observed["East Bay Players"][3], score[1])
-                self.assertLessEqual(score[3], observed["FANTASY POINTS"][1])
+                self.assertLess(observed["Coastal Bay Academy Cricket Club"][3], score[1])
+                self.assertLessEqual(score[3], observed["POINTS"][1])
                 for left, top, right, bottom in observed.values():
                     self.assertTrue(0 <= left < right <= box[2] and 0 <= top < bottom <= box[3])
 
