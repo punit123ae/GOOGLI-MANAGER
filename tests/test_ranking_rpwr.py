@@ -14,8 +14,9 @@ from unittest.mock import AsyncMock, patch
 
 from PIL import Image
 
-from cogs import ranking, tournament_flow as flow, tournament_planner as p
-from cogs import points_table_rpwr as design
+from cogs.standings import ranking
+from cogs.tournaments import tournament_flow as flow, tournament_planner as p
+from cogs.rendering import points_table_rpwr as design
 from tests.imagecheck import changed, empty, measure_grid
 
 HAS_DISCORD = importlib.util.find_spec("discord") is not None
@@ -369,7 +370,7 @@ class IntegrationTest(unittest.IsolatedAsyncioTestCase):
         return self.store.current(guild)
 
     async def test_publisher_records_rpwr_once_and_qualifies_automatically(self):
-        from cogs import tournament_publish as publish
+        from cogs.tournaments import tournament_publish as publish
         plan = league_plan()
         play_all(plan)
         sid, rev, _ = self.activate(plan)
@@ -395,7 +396,7 @@ class IntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(f.get("flow_event", {}).get("features") == ["points"] for f in final["fixtures"]))
 
     async def test_publisher_rejects_incomplete_statistics(self):
-        from cogs import tournament_publish as publish
+        from cogs.tournaments import tournament_publish as publish
         sid, _, _ = self.activate(league_plan())
         cog = SimpleNamespace(bot=SimpleNamespace(), store=self.store, wake=asyncio.Event())
         pub = publish.Publisher(cog, self.flow)
@@ -406,7 +407,7 @@ class IntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("stats", self.store.current(1)[2]["stages"][0]["fixtures"][0])
 
     async def test_publisher_records_ball_counts_so_nrr_qualifies(self):
-        from cogs import tournament_publish as publish
+        from cogs.tournaments import tournament_publish as publish
         plan = league_plan("nrr")
         play_all(plan)
         sid, rev, _ = self.activate(plan)
@@ -438,9 +439,9 @@ class IntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("bf", f["stats"]["teams"][f["a"]])
 
     async def test_point_pages_choose_design_per_stage_method(self):
-        from cogs import tournament_publish as publish
-        from cogs import points_table_designs as designs
-        pts = importlib.import_module("cogs.points table")
+        from cogs.tournaments import tournament_publish as publish
+        from cogs.rendering import points_table_designs as designs
+        pts = importlib.import_module("cogs.standings.points_table")
         cog = pts.PointsTable.__new__(pts.PointsTable)
         bot = SimpleNamespace(get_cog=lambda name: cog)
         guild = SimpleNamespace(id=1, name="Googli")
@@ -457,7 +458,7 @@ class IntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({Image.open(io.BytesIO(d)).size for *_, d in pages}, {(1376, 768)})
 
     async def test_wizard_asks_ranking_and_accepts_all_three(self):
-        from cogs import tournament_admin as a
+        from cogs.tournaments import tournament_admin as a
         from tests.test_tournament_planner_ui import FakeSession
         bot = SimpleNamespace(get_cog=lambda n: None)
         cog = a.TournamentAdmin(bot, self.store)
@@ -474,7 +475,7 @@ class IntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.current(1)[2]["stages"][0]["ranking"], "nrr")     # failed attempts changed nothing
 
     async def test_apply_ranking_updates_only_mapped_unfinished_stages_and_queues_points(self):
-        from cogs import tournament_admin as a
+        from cogs.tournaments import tournament_admin as a
         db = sqlite3.connect(":memory:")
         bot = SimpleNamespace(get_cog=lambda n: None, db=db)
         cog = a.TournamentAdmin(bot, self.store)
@@ -490,8 +491,8 @@ class IntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(j["feature"], j["state"]) for j in jobs], [("points", "pending")])
 
     async def test_setranking_view_per_competition_and_all_methods(self):
-        from cogs import setranking
-        from cogs import tournament_admin as a
+        from cogs.standings import setranking
+        from cogs.tournaments import tournament_admin as a
         db = sqlite3.connect(":memory:")
         admin = a.TournamentAdmin(SimpleNamespace(get_cog=lambda n: None, db=db), self.store)
         bot = SimpleNamespace(db=db, get_cog=lambda n: admin if n == "TournamentAdmin" else None)
@@ -521,8 +522,8 @@ class LegacyPointsTest(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.pts = importlib.import_module("cogs.points table")
-        self.groups = importlib.import_module("cogs.groups")
+        self.pts = importlib.import_module("cogs.standings.points_table")
+        self.groups = importlib.import_module("cogs.tournaments.groups")
         self.db = sqlite3.connect(":memory:")
         self.db.executescript("""
           CREATE TABLE stats_imports(source_message_id INTEGER PRIMARY KEY,guild_id INTEGER,imported_by INTEGER,imported_at REAL,competition TEXT);

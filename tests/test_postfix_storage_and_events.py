@@ -5,12 +5,12 @@ import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock, patch
 import discord
-from cogs import teams1
-from cogs.teams1 import TeamCore, TeamListView
-from cogs.teamleaders import TeamLeaders
-from cogs.autolock import AutoLock
-from cogs.balltrack import BallTrack
-from cogs.auction import Auction
+from cogs.teams import registration as teams1
+from cogs.teams.registration import TeamCore, TeamListView
+from cogs.teams.teamleaders import TeamLeaders
+from cogs.automation.autolock import AutoLock
+from cogs.statistics.balltrack import BallTrack
+from cogs.teams.auction import Auction
 
 def memory_db():
     db=sqlite3.connect(":memory:")
@@ -46,7 +46,7 @@ class Teams(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(v.page,0)
         v.stop()
     async def test_team_ping_concurrent(self):
-        from cogs.teams2 import TeamCommandsA
+        from cogs.teams.administration import TeamCommandsA
         self.core._ensure_ping_tables=lambda: TeamCommandsA._ensure_ping_tables(self.core)
         self.db.execute("INSERT INTO team_role_settings(team_id,role_id) VALUES(1,20)")
         role=NS(id=20,mention="<@&20>")
@@ -103,7 +103,7 @@ class BallTests(unittest.IsolatedAsyncioTestCase):
         match=dict(message_id=3,versions=1,start=0,end=float("inf"))
         guild=NS(members=[])
         c._save(1,2,3,"create","",[{"title":"status"}],[])
-        with patch("cogs.balltrack.ballparse.analyse",side_effect=lambda *a,**k:object()) as analyse,patch("cogs.balltrack.ballparse.match_info",return_value={}):
+        with patch("cogs.statistics.balltrack.ballparse.analyse",side_effect=lambda *a,**k:object()) as analyse,patch("cogs.statistics.balltrack.ballparse.match_info",return_value={}):
             first=c._result_info(2,match,guild)[0]
             self.assertIs(c._result_info(2,match,guild)[0],first)
             c._save(1,2,4,"create","",[{"title":"AFK"}],[])

@@ -1,7 +1,7 @@
 import io
 import unittest
 from PIL import Image
-from cogs.network_safety import validate_image_bytes
+from cogs.shared.network_safety import validate_image_bytes
 
 class ImageSafetyTests(unittest.TestCase):
     def test_valid(self):

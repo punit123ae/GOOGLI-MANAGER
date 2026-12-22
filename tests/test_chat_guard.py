@@ -1,5 +1,5 @@
 import unittest
-from cogs import chat_guard as g
+from cogs.admin import chat_guard as g
 
 
 class FixedRng:

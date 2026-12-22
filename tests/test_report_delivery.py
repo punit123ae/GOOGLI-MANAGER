@@ -1,7 +1,7 @@
 import sqlite3
 import unittest
 from types import SimpleNamespace as NS
-from cogs.report_delivery import DeliveryQueue
+from cogs.shared.report_delivery import DeliveryQueue
 
 class Tests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):

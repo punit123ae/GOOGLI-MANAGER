@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
-from cogs import tournament_core as tc
+from cogs.tournaments import tournament_core as tc
 
 
 def points_db():
@@ -56,7 +56,7 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         """)
         self.bot = NS(db=db, user=NS(id=99), guilds=[], get_cog=lambda name: FakePoints() if name == "PointsTable" else None,
                       get_guild=lambda gid: None)
-        from cogs.automation import Automation
+        from cogs.automation.automation import Automation
         self.cog = Automation(self.bot)
         self.core = self.cog.core
 
@@ -174,15 +174,15 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         """)
         tdb.commit()
         tdb.close()
-        fake_stats = types.ModuleType("cogs.stats")
+        fake_stats = types.ModuleType("cogs.statistics.stats")
         fake_stats.parse_raw_stats = lambda text: [(10, 5, 5, 0, 0, 0, 0), (11, 1, 1, 0, 0, 0, 0), (20, 0, 0, 3, 6, 1, 0)]
         msg = NS(id=777, guild=NS(id=1), channel=NS(id=500), content="Raw statistics of the match:")
-        with patch.dict(sys.modules, {"cogs.stats": fake_stats}):
+        with patch.dict(sys.modules, {"cogs.statistics.stats": fake_stats}):
             await self.cog._raw_stats_seen(msg)
         self.assertEqual(self.core.match(uid)["stats_source_id"], 777)
         # players from outside both squads: no match is guessed
         fake_stats.parse_raw_stats = lambda text: [(900, 5, 5, 0, 0, 0, 0), (901, 1, 1, 0, 0, 0, 0)]
-        with patch.dict(sys.modules, {"cogs.stats": fake_stats}):
+        with patch.dict(sys.modules, {"cogs.statistics.stats": fake_stats}):
             await self.cog._raw_stats_seen(NS(id=778, guild=NS(id=1), channel=NS(id=500), content="Raw statistics of the match:"))
         self.assertTrue(all(m["stats_source_id"] in (None, 777) for m in self.core.matches(1)))
 

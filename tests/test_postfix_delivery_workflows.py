@@ -8,10 +8,10 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock, patch
 import discord
-from cogs.balltrack import BallTrack
+from cogs.statistics.balltrack import BallTrack
 from cogs.predictions import Predictions
-from cogs.autoresults import AutoResults
-from cogs.result_identity import ResultPublisher
+from cogs.automation.autoresults import AutoResults
+from cogs.matches.result_identity import ResultPublisher
 
 def db_at(path):
     db=sqlite3.connect(path)
@@ -112,7 +112,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         cog=NS(_result_channel=lambda _:self.ch,_already_posted=lambda _:{1},_publisher=pub,
                _new_session=session,_find_results=AsyncMock(side_effect=lambda *a,**k:({1:("A","B","won by 1 run","https://example.org/a",source)},[])),
                _ask_yes=AsyncMock(return_value=True),bot=NS(user=NS(id=5)))
-        with patch.dict("os.environ",{"OCR_SPACE_API_KEY":"test"}),patch("cogs.autoresults.parse_schedule",return_value=[(1,1,2,20)]):
+        with patch.dict("os.environ",{"OCR_SPACE_API_KEY":"test"}),patch("cogs.automation.autoresults.parse_schedule",return_value=[(1,1,2,20)]):
             await AutoResults.autoresult.callback(cog,ctx)
             self.assertEqual(self.ch.send_count,1)
             self.assertIn("legacy posting history",status.edit.call_args.kwargs["content"])

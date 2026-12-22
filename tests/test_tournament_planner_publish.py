@@ -12,13 +12,13 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from cogs import tournament_planner as p, tournament_flow as flow, comp_settings
+from cogs.tournaments import tournament_planner as p, tournament_flow as flow, comp_settings
 from PIL import Image
 
 HAS_DISCORD=importlib.util.find_spec("discord") is not None
 if HAS_DISCORD:
     import discord
-    from cogs import tournament_admin as admin, tournament_publish as publish
+    from cogs.tournaments import tournament_admin as admin, tournament_publish as publish
 
 def make(n=4):
     plan=p.validate_plan("Cup",[f"T{i}" for i in range(n)],[
@@ -55,7 +55,7 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
         self.stadiums={t.casefold():55 for t in self.plan["teams"]}
 
     async def test_real_schedule_parser(self):
-        from cogs.matchday import parse_fixtures
+        from cogs.matches.matchday import parse_fixtures
         with patch.object(publish,"display_brand",return_value="Kashmir Titans"):
             messages=publish.schedule_messages(self.guild,self.plan,self.plan["stages"][0],1,self.team_roles,self.stadiums,strict=True)
         self.assertEqual(len(messages),1)
@@ -74,7 +74,7 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
                 publish.schedule_messages(self.guild,self.plan,self.plan["stages"][0],1,self.team_roles,{},strict=True)
 
     async def test_points_background_real_renderer(self):
-        mod=importlib.import_module("cogs.points table")
+        mod=importlib.import_module("cogs.standings.points_table")
         self.cogs["PointsTable"]=mod.PointsTable.__new__(mod.PointsTable)
         with patch.object(publish,"display_brand",return_value="Kashmir Titans"):
             pages=await publish.point_pages(self.bot,self.guild,make(14))
@@ -87,8 +87,8 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
             img.verify()
 
     async def test_classic_background_remains_available_as_backup(self):
-        from cogs import points_table_designs as designs
-        mod=importlib.import_module("cogs.points table")
+        from cogs.rendering import points_table_designs as designs
+        mod=importlib.import_module("cogs.standings.points_table")
         self.cogs["PointsTable"]=mod.PointsTable.__new__(mod.PointsTable)
         with patch.object(designs,"CLASSIC_NORMAL",True),patch.object(publish,"display_brand",return_value="Kashmir Titans"):
             pages=await publish.point_pages(self.bot,self.guild,make(14))
@@ -134,7 +134,7 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
             send.assert_not_awaited()
 
     async def test_stats_import_once_report_and_leaderboards(self):
-        from cogs import stats, lb
+        from cogs.statistics import stats, lb
         fixture=self.plan["stages"][0]["fixtures"][0]
         uids=[1,2]
         row_a=(1,30,15,0,0,0,True)
@@ -170,7 +170,7 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({r["feature"] for r in self.admin.flow.rows(1,self.sid)},{"highest","wickets","fantasy"})
 
     async def test_leaderboard_uses_original_view_and_three_metrics(self):
-        from cogs import lb
+        from cogs.statistics import lb
         comp_settings.confirm(self.db, 1, "MAIN TOURNAMENT", ranking="nrr", fielding_enabled=True)
         self.admin.flow.put(1,"channel:leaderboards",55)
         cog=SimpleNamespace(bot=self.bot,_rows=lambda *args:{},
@@ -191,7 +191,7 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
                          ["**HIGHEST RUNS**","**HIGHEST WICKETS**","**MOST FANTASY POINTS**"])
 
     async def test_runs_aggregate_ranking_not_best_innings(self):
-        from cogs import lb
+        from cogs.statistics import lb
         comp_settings.confirm(self.db, 1, "MAIN TOURNAMENT", ranking="nrr", fielding_enabled=False)
         self.admin.flow.put(1,"channel:leaderboards",55)
         row={"match":1,"imported_at":1.0,"runs":60,"balls_faced":24,
@@ -206,7 +206,7 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
             await self.pub.leaderboard(self.guild,self.sid,"highest","MAIN TOURNAMENT")
 
     async def test_scorecard_approval_records_winner_and_updates_standings(self):
-        from cogs import tournament_winner as w
+        from cogs.tournaments import tournament_winner as w
         fixture=self.plan["stages"][0]["fixtures"][0]
         self.admin.flow.release(1,self.sid,[(fixture["id"],55)])
         self.admin.flow.set_mode(1,"winner","approval")
@@ -252,7 +252,7 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("result_evidence",saved)
 
     async def test_stale_scorecard_not_queued(self):
-        from cogs import tournament_winner as w
+        from cogs.tournaments import tournament_winner as w
         fixture=self.plan["stages"][0]["fixtures"][0]
         self.admin.flow.release(1,self.sid,[(fixture["id"],55)])
         self.admin.flow.set_mode(1,"winner","automatic")
@@ -266,7 +266,7 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.admin.flow.rows(1,self.sid),[])
 
     async def test_real_leaderboard_images(self):
-        from cogs import lb
+        from cogs.statistics import lb
         comp_settings.confirm(self.db, 1, "MAIN TOURNAMENT", ranking="nrr", fielding_enabled=False)
         self.admin.flow.put(1,"channel:leaderboards",55)
         row={"match":1,"imported_at":1.0,"runs":48,"balls_faced":24,
@@ -274,7 +274,7 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
         cog=lb.LeaderboardCog(self.bot)
         cog._rows=lambda *args:{1:[row]}
         self.cogs["LeaderboardCog"]=cog
-        with patch("cogs.brand.display_brand",return_value="Kashmir Titans"),patch.object(self.pub,"upsert",AsyncMock()) as send:
+        with patch("cogs.shared.brand.display_brand",return_value="Kashmir Titans"),patch.object(self.pub,"upsert",AsyncMock()) as send:
             for metric in ("highest","wickets","fantasy"):
                 await self.pub.leaderboard(self.guild,self.sid,metric,"MAIN TOURNAMENT")
                 card=send.call_args.args[5]
@@ -283,7 +283,7 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
                 im.verify()
 
     async def test_planner_lock_keeps_recovery_record_and_legacy_mode(self):
-        from cogs.autolock import AutoLock
+        from cogs.automation.autolock import AutoLock
         self.db.row_factory=sqlite3.Row
         cog=AutoLock(self.bot)
         self.cogs["TournamentAdmin"]=self.admin
@@ -302,7 +302,7 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
             setter.assert_not_awaited()
 
     async def test_raw_listener_trusted_home_stadium_and_release(self):
-        from cogs import stats,lb
+        from cogs.statistics import stats, lb
         fixture=self.plan["stages"][0]["fixtures"][0]
         self.admin.flow.set_mode(1,"stats","approval")
         self.admin.flow.set_mode(1,"lock","automatic")

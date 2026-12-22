@@ -1,6 +1,6 @@
 import sqlite3
 import unittest
-from cogs.result_scope import migrate_imported_results, unresolved_match, assign_legacy_scope
+from cogs.standings.result_scope import migrate_imported_results, unresolved_match, assign_legacy_scope
 
 class Tests(unittest.TestCase):
     def setUp(self):

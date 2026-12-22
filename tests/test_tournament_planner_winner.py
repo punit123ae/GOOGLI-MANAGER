@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace as Obj
-from cogs import tournament_flow as flow, tournament_winner as winner
+from cogs.tournaments import tournament_flow as flow, tournament_winner as winner
 
 
 class WinnerTests(unittest.TestCase):

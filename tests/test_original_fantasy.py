@@ -1,6 +1,6 @@
 import unittest
-from cogs.stats import fantasy_raw_points, Stats
-from cogs.lb import LeaderboardCog
+from cogs.statistics.stats import fantasy_raw_points, Stats
+from cogs.statistics.lb import LeaderboardCog
 
 class OriginalFantasyTests(unittest.TestCase):
     def test_original_penalty(self):

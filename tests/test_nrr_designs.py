@@ -9,8 +9,9 @@ from types import SimpleNamespace
 
 from PIL import Image
 
-from cogs import points_table_designs as designs
-from cogs import ranking, tournament_flow as flow, tournament_planner as p
+from cogs.rendering import points_table_designs as designs
+from cogs.standings import ranking
+from cogs.tournaments import tournament_flow as flow, tournament_planner as p
 from tests.imagecheck import changed, empty, measure_grid
 from tests.test_ranking_rpwr import TEAMS, WINNERS, league_plan, play_all
 
@@ -332,10 +333,10 @@ class DesignsTest(unittest.TestCase):
             designs.render(d, "Group A", rows)
 
     def test_classic_files_are_kept_as_backups(self):
-        root = Path(designs.__file__).parent
+        from cogs.shared.paths import ASSETS_DIR
         for name in ("points_table_landscape_bg.png", "points_table_background.jpeg", "points_table_rpwr_bg.png"):
-            self.assertTrue((root / name).is_file(), name)
-        mod = importlib.import_module("cogs.points table")
+            self.assertTrue((ASSETS_DIR / name).is_file(), name)
+        mod = importlib.import_module("cogs.standings.points_table")
         buffer = mod.make_table_image("A", [dict(team_name="X", matches_won=1, matches_lost=0, points=2, history=["W"])], "Kashmir Titans")
         self.assertEqual(Image.open(buffer).size, (1376, 768))
 

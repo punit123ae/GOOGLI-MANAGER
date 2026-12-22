@@ -1,4 +1,4 @@
-"""SQLite adapter fixture tests. Run on bot checkout with actual cogs.stats if available.
+"""SQLite adapter fixture tests. Run on bot checkout with actual cogs.statistics.stats if available.
 For the standalone website source bundle, use independent known-value formula fixtures.
 Never read a production database or start Discord.
 """
@@ -9,7 +9,7 @@ ROOT=Path(__file__).resolve().parents[1]; CODE=ROOT/'bot'/'cogs' if (ROOT/'bot'/
 BUNDLE=not (CODE/'stats.py').exists()
 if BUNDLE:
     package=types.ModuleType('cogs'); package.__path__=[str(CODE)]; sys.modules['cogs']=package
-    stats=types.ModuleType('cogs.stats')
+    stats=types.ModuleType('cogs.statistics.stats')
     def totals(rs): return {'runs':sum(r['runs'] for r in rs)}
     def fantasy(rs,t=None):
         bp=0; wp=0; nb=sum(r['balls_bowled'] for r in rs); nw=sum(r['wickets'] for r in rs);penalty=1 if nw==0 and nb>5 else .5
@@ -20,7 +20,7 @@ if BUNDLE:
     stats.totals=totals; stats.fantasy_raw_points=fantasy; stats.impact_scores=lambda rs,t=None:tuple(max(0,min(99,round(v))) for v in fantasy(rs,t)[:2]);stats.overall_rating=lambda b,w:round((b+w)/2) if min(b,w)>=75 else max(b,w)
     def classify(t,rs):
         a,b,_=fantasy(rs); return 'ALL-ROUNDER' if min(a,b)>0 and min(a,b)>=max(a,b)*.5 else 'BATTER' if a>=b else 'BOWLER'
-    stats.classify_player=classify;sys.modules['cogs.stats']=stats
+    stats.classify_player=classify;sys.modules['cogs.statistics.stats']=stats
     # WebsiteSync definition imports discord.py. Stub the decorators only; actual data functions are tested.
     d=types.ModuleType('discord');ex=types.ModuleType('discord.ext');ex.commands=types.SimpleNamespace(Cog=object)
     def loop(**kw):
@@ -29,7 +29,7 @@ if BUNDLE:
     ex.tasks=types.SimpleNamespace(loop=loop);d.ext=ex;sys.modules['discord']=d;sys.modules['discord.ext']=ex
 else:
     sys.path.insert(0,str(ROOT))
-from cogs import website_data as wd,website_sync as ws
+from cogs.integrations import website_data as wd, website_sync as ws
 class ExportTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name);self.addCleanup(self.temp.cleanup)

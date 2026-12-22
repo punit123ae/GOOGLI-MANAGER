@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 from PIL import Image
 
-from cogs import teaminfo_image as ti
+from cogs.rendering import teaminfo_image as ti
 from tests.teaminfo_fixture import png, team_data
 
 
@@ -144,8 +144,8 @@ class ScopingTest(unittest.TestCase):
     """Team statistics come from ONE competition and only from the players' team at match time."""
 
     def setUp(self):
-        import cogs.teams1  # noqa: F401  (teams1 and teams3 import each other; teams1 is the entry point)
-        from cogs.teams3 import TeamCommandsB
+        import cogs.teams.registration  # noqa: F401  (teams1 and teams3 import each other; teams1 is the entry point)
+        from cogs.teams.membership import TeamCommandsB
         db = sqlite3.connect(":memory:")
         db.row_factory = sqlite3.Row
         db.executescript("""
@@ -191,8 +191,8 @@ class ScopingTest(unittest.TestCase):
 
 
     def test_overview_leaders_rank_against_the_competition_and_respect_catches_setting(self):
-        from cogs import comp_settings
-        from cogs.lb import LeaderboardCog
+        from cogs.tournaments import comp_settings
+        from cogs.statistics.lb import LeaderboardCog
 
         db = self.cog.db
         db.execute("CREATE TABLE team_role_settings(team_id INTEGER, role_id INTEGER, enabled INTEGER)")
@@ -240,7 +240,9 @@ class StandingHistoryTest(unittest.TestCase):
         self.add_match = lambda *a, **k: base.LegacyPointsTest.add_match(self, *a, **k)
 
     def test_standing_carries_the_selected_method_and_metric(self):
-        from cogs import ranking, comp_settings, match_scores as ms
+        from cogs.standings import ranking
+        from cogs.tournaments import comp_settings
+        from cogs.matches import match_scores as ms
         entry = self.cog.team_standing(1, "Alpha")
         self.assertEqual((entry["method"], entry["metric"], entry["rank"], entry["of"]), ("tiebreak", None, 1, 3))
         ranking.set_method(self.db, 1, "MAIN TOURNAMENT", "rpwr")
@@ -256,14 +258,14 @@ class StandingHistoryTest(unittest.TestCase):
         self.assertEqual(self.cog.team_standing(1, "Nobody"), None)
 
     def test_standing_uses_the_competitions_own_points_scheme(self):
-        from cogs import comp_settings
+        from cogs.tournaments import comp_settings
         self.assertEqual(self.cog.team_standing(1, "Alpha")["points"], 4)
         comp_settings.set_points_preset(self.db, 1, "MAIN TOURNAMENT", "3-0-1-1", 9)
         self.assertEqual(self.cog.team_standing(1, "Alpha")["points"], 6)
         self.assertEqual(self.cog.team_standing(1, "Alpha")["settings"].win_points, 3)
 
     def test_history_lists_stage_rank_and_recorded_scorecards_only_for_this_team(self):
-        from cogs import match_scores as ms
+        from cogs.matches import match_scores as ms
         rec = ms.parse_form("Alpha", "Gamma", "150/6 20.0", "120/10 18.2", "20", "B", "A")
         ms.record(self.db, 1, "MAIN TOURNAMENT", ms.legacy_scope("stage 1"), "k1", rec, 7)
         other = ms.parse_form("Beta", "Gamma", "90/3 10.0", "89/9 10.0", "10", "none", "A")
@@ -283,7 +285,8 @@ class StandingHistoryTest(unittest.TestCase):
 
 class PlannerHistoryTest(unittest.TestCase):
     def test_saved_stage_uses_official_ranking_and_recorded_results(self):
-        from cogs import match_scores, tournament_bridge, tournament_planner as planner
+        from cogs.matches import match_scores
+        from cogs.tournaments import tournament_bridge, tournament_planner as planner
 
         def make_season(method):
             plan = planner.validate_plan(f"{method} season", ["Alpha", "Beta"], [

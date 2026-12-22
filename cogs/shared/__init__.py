@@ -1,0 +1,1 @@
+"""Googli Manager shared modules."""

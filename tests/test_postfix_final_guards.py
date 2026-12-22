@@ -5,8 +5,8 @@ import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock, patch
 
-from cogs import h2h
-from cogs.report_delivery import DeliveryQueue
+from cogs.statistics import h2h
+from cogs.shared.report_delivery import DeliveryQueue
 
 
 class Guards(unittest.IsolatedAsyncioTestCase):
@@ -45,7 +45,7 @@ class Guards(unittest.IsolatedAsyncioTestCase):
         queue.due = Mock(side_effect=[sqlite3.OperationalError("locked"), [{"job": "one"}]])
         bot = NS(wait_until_ready=AsyncMock(), is_closed=Mock(side_effect=[False, False, True]))
         deliver = AsyncMock()
-        with patch("cogs.report_delivery.asyncio.sleep", new=AsyncMock()) as sleep:
+        with patch("cogs.shared.report_delivery.asyncio.sleep", new=AsyncMock()) as sleep:
             await queue.run_worker(bot, deliver)
         deliver.assert_awaited_once_with({"job": "one"})
         self.assertEqual([c.args[0] for c in sleep.await_args_list], [30,5])

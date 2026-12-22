@@ -5,10 +5,10 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
-from cogs.utility import Utility
-from cogs.h2h import ImagePager
-from cogs import teams1  # Load the team entry point before its mixins, as bot.py does.
-from cogs.teams3 import TestTeamInfoView, TeamInfoMixedView
+from cogs.admin.utility import Utility
+from cogs.statistics.h2h import ImagePager
+from cogs.teams import registration as teams1  # Load the team entry point before its mixins, as bot.py does.
+from cogs.teams.membership import TestTeamInfoView, TeamInfoMixedView
 
 class Permissions(unittest.IsolatedAsyncioTestCase):
     async def test_shared_gate(self):
@@ -70,7 +70,7 @@ class Pagination(unittest.IsolatedAsyncioTestCase):
         renderer=SimpleNamespace(page_count=3,render=lambda _:b"png")
         v=TeamInfoMixedView(ctx,None,renderer)
         from unittest.mock import patch
-        with patch("cogs.h2h.render_png", new=AsyncMock(return_value=b"png")):
+        with patch("cogs.statistics.h2h.render_png", new=AsyncMock(return_value=b"png")):
             await asyncio.gather(v._show(self.interaction(),1,relative=True),v._show(self.interaction(),1,relative=True))
         self.assertEqual(v.index,2)
         v.stop()

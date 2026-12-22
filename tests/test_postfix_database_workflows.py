@@ -6,10 +6,12 @@ from pathlib import Path
 from contextlib import closing, chdir
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
-from cogs import groups, reserves, matchnumbers, reservenumbering
-from cogs.reserve_storage import open_reserve_db, reserve_db_path, legacy_reserve_path, import_legacy
+from cogs.tournaments import groups
+from cogs.teams import reserves, reservenumbering
+from cogs.matches import matchnumbers
+from cogs.storage.reserve_storage import open_reserve_db, reserve_db_path, legacy_reserve_path, import_legacy
 
-points = importlib.import_module("cogs.points table")
+points = importlib.import_module("cogs.standings.points_table")
 
 class Workflows(unittest.IsolatedAsyncioTestCase):
     def setUp(self):

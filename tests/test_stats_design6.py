@@ -4,7 +4,8 @@ import unittest
 
 from PIL import Image
 
-from cogs import stats as S, stats_design6 as d6
+from cogs.statistics import stats as S
+from cogs.rendering import stats_design6 as d6
 from tests.stats6_fixture import AVATAR, member, recent, rows
 from tests.teaminfo_fixture import png
 

@@ -6,7 +6,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock, patch
 
 import discord
-from cogs import auction as mod
+from cogs.teams import auction as mod
 
 
 class AuctionRateLimitTests(unittest.IsolatedAsyncioTestCase):

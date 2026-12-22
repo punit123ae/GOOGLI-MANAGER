@@ -1,8 +1,8 @@
 import unittest
 from types import SimpleNamespace as NS
 import aiohttp
-from cogs.network_safety import validate_url, public_get, read_limited
-from cogs.autoresults import AutoResults
+from cogs.shared.network_safety import validate_url, public_get, read_limited
+from cogs.automation.autoresults import AutoResults
 
 class Response:
     def __init__(self,status=200,headers=None,chunks=(),length=None):

@@ -1,7 +1,7 @@
 import sqlite3
 import unittest
 
-from cogs.prefix_store import DEFAULT_PREFIX, PrefixStore, validate
+from cogs.shared.prefix_store import DEFAULT_PREFIX, PrefixStore, validate
 
 
 class ValidateTests(unittest.TestCase):

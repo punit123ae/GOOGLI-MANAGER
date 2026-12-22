@@ -6,8 +6,8 @@ import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
-from cogs import tournament_core as tc
-from cogs.automation import (
+from cogs.tournaments import tournament_core as tc
+from cogs.automation.automation import (
     Automation, AutomationSettingsView, ConfirmWinnerView, DashboardView, MatchManagerView,
 )
 
@@ -144,7 +144,7 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         guild = NS(id=1, get_channel=lambda channel_id: FakeChannel(channel_id)
                    if channel_id == 777 else None)
         self.bot.get_guild = lambda gid: guild if gid == 1 else None
-        with patch("cogs.automation.discord.TextChannel", FakeChannel):
+        with patch("cogs.automation.automation.discord.TextChannel", FakeChannel):
             await view._channel(interaction)
         self.assertEqual(self.cog.core.config(1, "report_channel"), "777")
         await view._clear(interaction)

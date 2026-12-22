@@ -29,8 +29,8 @@ Existing encrypted sessions, HMAC upload verification, replay protection, per-gu
 ## Tests
 
 - Node 22+: `node tests/security.test.mjs`, `node tests/v13_security.test.mjs` (SQLite + mocked Discord, no live credentials).
-- Python: `python tests/test_v13_export.py` in the source bundle uses independent known-value formula fixtures and stub Discord decorators. In the bot checkout, the same test imports the real `cogs.stats` functions. Actual production data/parser and live bot startup are separate checks.
+- Python: `python tests/test_v13_export.py` in the source bundle uses independent known-value formula fixtures and stub Discord decorators. In the bot checkout, the same test imports the real `cogs.statistics.stats` functions. Actual production data/parser and live bot startup are separate checks.
 - Browser: `python tests/v13_browser_check.py`, `python tests/v13_admin_check.py`, `python tests/v10_studio_check.py`; requires Playwright and Chromium. The browser harness mocks API responses rather than logging into Discord. `GM_CHROMIUM_PATH` may override the browser executable; `GM_TEST_ARTIFACTS` chooses screenshot output.
-- `node --check site/{app,fx,admin,_worker,sw}.js` individually, and `python -m py_compile bot/cogs/website_data.py bot/cogs/website_sync.py`.
+- `node --check site/{app,fx,admin,_worker,sw}.js` individually, and `python -m py_compile bot/cogs/integrations/website_data.py bot/cogs/integrations/website_sync.py`.
 
 Live Discord, Katabump, Cloudflare, hardware GPU, physical Safari, free-tier resource usage, model service and full production dataset coverage are not established by local tests. Check GitHub Actions and perform a staging/production smoke test before relying on new data. If rolling back the site, revert to the prior Pages deployment; it will not enforce newly added V13 workspace restrictions. Keep the D1 additions. Revert both bot files together if reverting the exporter.

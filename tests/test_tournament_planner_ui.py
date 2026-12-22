@@ -10,11 +10,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from cogs import tournament_planner as p
+from cogs.tournaments import tournament_planner as p
 
 HAS_DISCORD = importlib.util.find_spec("discord") is not None
 if HAS_DISCORD:
-    from cogs import tournament_admin as a
+    from cogs.tournaments import tournament_admin as a
 
 
 class FakeSession:

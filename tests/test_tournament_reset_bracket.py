@@ -10,13 +10,13 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from cogs import tournament_planner as p
-from cogs import tournament_flow as flow
-from cogs import tournament_bracket as bracket
+from cogs.tournaments import tournament_planner as p
+from cogs.tournaments import tournament_flow as flow
+from cogs.rendering import tournament_bracket as bracket
 
 HAS_DISCORD = importlib.util.find_spec("discord") is not None
 if HAS_DISCORD:
-    from cogs import tournament_admin as a
+    from cogs.tournaments import tournament_admin as a
 
 
 def league(name="Groups",source="all",groups=2,legs=1,top=2,competition="Main"):

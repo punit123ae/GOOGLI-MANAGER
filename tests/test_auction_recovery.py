@@ -2,8 +2,8 @@ import asyncio
 import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
-from cogs.auction import Auction
-from cogs.stats import fantasy_raw_points
+from cogs.teams.auction import Auction
+from cogs.statistics.stats import fantasy_raw_points
 
 
 class AuctionRecoveryTests(unittest.IsolatedAsyncioTestCase):

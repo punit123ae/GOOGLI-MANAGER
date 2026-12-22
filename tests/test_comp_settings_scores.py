@@ -9,7 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from cogs import comp_settings as cs, match_scores as ms, ranking, tournament_flow as flow, tournament_planner as p
+from cogs.tournaments import comp_settings as cs, tournament_flow as flow, tournament_planner as p
+from cogs.matches import match_scores as ms
+from cogs.standings import ranking
 from tests.test_ranking_rpwr import league_plan, play_all, WINNERS
 
 HAS_DISCORD = importlib.util.find_spec("discord") is not None
@@ -350,7 +352,7 @@ class PlannerScoreTest(unittest.TestCase):
 @unittest.skipUnless(HAS_DISCORD, "discord.py is not installed")
 class ApplyPlannerTest(unittest.TestCase):
     def setUp(self):
-        from cogs import recordscore
+        from cogs.standings import recordscore
         self.rs = recordscore
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -426,7 +428,7 @@ class ApplyPlannerTest(unittest.TestCase):
 @unittest.skipUnless(HAS_DISCORD, "discord.py is not installed")
 class SettingsPanelTest(unittest.IsolatedAsyncioTestCase):
     async def test_panel_changes_only_the_selected_competition_and_server(self):
-        from cogs import setranking
+        from cogs.standings import setranking
         db = make_db()
         bot = SimpleNamespace(db=db, get_cog=lambda name: None)
         view = setranking.RankingView(SimpleNamespace(bot=bot), 5, SimpleNamespace(id=1), MAIN)

@@ -7,7 +7,7 @@ from collections import Counter
 from pathlib import Path
 from PIL import Image
 
-from cogs import tournament_planner as p
+from cogs.tournaments import tournament_planner as p
 
 
 def league(name="Group stage",source="all",groups=2,legs=1,top=2,**kw):

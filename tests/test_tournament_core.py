@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from cogs import tournament_core as tc
+from cogs.tournaments import tournament_core as tc
 
 
 def fx(a, b, no, rnd=1, stage="stage 1", group="stage 1::a", **kw):

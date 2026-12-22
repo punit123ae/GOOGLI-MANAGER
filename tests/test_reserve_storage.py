@@ -1,6 +1,6 @@
 import hashlib, sqlite3, tempfile, unittest
 from pathlib import Path
-from cogs.reserve_storage import open_reserve_db, reserve_db_path, legacy_reserve_path, import_legacy
+from cogs.storage.reserve_storage import open_reserve_db, reserve_db_path, legacy_reserve_path, import_legacy
 from contextlib import closing
 class T(unittest.TestCase):
  def setUp(self):

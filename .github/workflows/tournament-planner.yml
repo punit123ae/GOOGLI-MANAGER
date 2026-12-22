@@ -3,21 +3,21 @@ on:
   push:
     branches: [tournament-planner-rewrite, tournament-publishing-v2, tournament-winner-lb, tournament-shared-commands, main]
     paths:
-      - 'cogs/tournament_planner.py'
-      - 'cogs/tournament_admin.py'
-      - 'cogs/tournament_bridge.py'
-      - 'cogs/groups.py'
-      - 'cogs/qualify.py'
-      - 'cogs/results.py'
-      - 'cogs/autoresults.py'
-      - 'cogs/stats.py'
-      - 'cogs/matchday.py'
-      - 'cogs/teams3.py'
-      - 'cogs/tournament_flow.py'
-      - 'cogs/tournament_publish.py'
-      - 'cogs/tournament_winner.py'
-      - 'cogs/points table.py'
-      - 'cogs/autolock.py'
+      - 'cogs/tournaments/tournament_planner.py'
+      - 'cogs/tournaments/tournament_admin.py'
+      - 'cogs/tournaments/tournament_bridge.py'
+      - 'cogs/tournaments/groups.py'
+      - 'cogs/tournaments/qualify.py'
+      - 'cogs/matches/results.py'
+      - 'cogs/automation/autoresults.py'
+      - 'cogs/statistics/stats.py'
+      - 'cogs/matches/matchday.py'
+      - 'cogs/teams/membership.py'
+      - 'cogs/tournaments/tournament_flow.py'
+      - 'cogs/tournaments/tournament_publish.py'
+      - 'cogs/tournaments/tournament_winner.py'
+      - 'cogs/standings/points_table.py'
+      - 'cogs/automation/autolock.py'
       - 'tests/test_tournament_planner*.py'
       - 'bot.py'
       - '.github/workflows/tournament-planner.yml'
@@ -31,4 +31,4 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install 'discord.py==2.7.1' 'Pillow==13.0.0'
       - run: python -m unittest discover -s tests -p 'test_tournament_planner*.py' -v
-      - run: python -m py_compile cogs/tournament_*.py cogs/autolock.py 'cogs/points table.py' bot.py
+      - run: python -m py_compile cogs/tournaments/tournament_*.py cogs/automation/autolock.py 'cogs/standings/points_table.py' bot.py

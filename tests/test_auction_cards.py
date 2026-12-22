@@ -1,6 +1,6 @@
 import unittest
 
-from cogs import auction_image as ai
+from cogs.rendering import auction_image as ai
 
 PNG = b"\x89PNG\r\n\x1a\n"
 BASE = {"auction": "Test League", "guild_id": 1, "theme": 1, "currency_display": "HCG", "name": "A very long player name_12345",

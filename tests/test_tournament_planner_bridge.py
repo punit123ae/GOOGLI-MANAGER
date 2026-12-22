@@ -9,11 +9,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from cogs import comp_settings, tournament_bridge as bridge, tournament_flow as flow, tournament_planner as p
+from cogs.tournaments import comp_settings, tournament_bridge as bridge, tournament_flow as flow, tournament_planner as p
 
 HAS_DISCORD = importlib.util.find_spec("discord") is not None
 if HAS_DISCORD:
-    from cogs import tournament_admin as admin, tournament_publish as publish, competitions as comps
+    from cogs.tournaments import tournament_admin as admin, tournament_publish as publish, competitions as comps
 
 
 def make():
@@ -118,7 +118,7 @@ class CommandBridgeTests(unittest.IsolatedAsyncioTestCase):
                                  channel=SimpleNamespace(id=99),send=AsyncMock(),reply=AsyncMock())
 
     async def test_points_commands_use_plan(self):
-        mod=importlib.import_module("cogs.points table")
+        mod=importlib.import_module("cogs.standings.points_table")
         obj=mod.PointsTable.__new__(mod.PointsTable)
         obj.bot=self.bot
         obj._allowed=AsyncMock(return_value=True)
@@ -131,7 +131,7 @@ class CommandBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("pending result(s)",self.ctx.send.call_args.args[0])
 
     async def test_stage_listing_and_disabled_legacy_write(self):
-        from cogs import groups
+        from cogs.tournaments import groups
         obj=groups.Groups.__new__(groups.Groups)
         obj.bot=self.bot
         with patch.object(groups,"connect_group_db",side_effect=AssertionError("legacy group database")):
@@ -149,7 +149,7 @@ class CommandBridgeTests(unittest.IsolatedAsyncioTestCase):
         number=flow.match_no(self.plan,fixture["id"])
         msg=SimpleNamespace(id=444,guild=self.ctx.guild,channel=self.ctx.channel,content="schedule")
         with patch.object(admin,"staff",new=AsyncMock(return_value=True)), \
-             patch("cogs.matchday.parse_fixtures",return_value=(1,[{"match_no":str(number)}])):
+             patch("cogs.matches.matchday.parse_fixtures",return_value=(1,[{"match_no":str(number)}])):
             await bridge.open_from_post(self.ctx,state,msg,str(number))
             self.assertEqual(self.cog.flow.rows(1,self.sid),[])
             self.cog.flow.save_post(1,self.sid,"schedule:1:1:1:0",99,444)
@@ -186,7 +186,7 @@ class CommandBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog.publisher.stats_competition(self.ctx.guild,self.plan["stages"][0]),comps.MAIN)
 
     async def test_manual_stats_link_released_fixture_once(self):
-        from cogs import comp_settings
+        from cogs.tournaments import comp_settings
         fixture=self.plan["stages"][0]["fixtures"][0]
         self.cog.flow.release(1,self.sid,[(fixture["id"],99)])
         rosters={i:{"name":name,"members":[100+i]} for i,name in enumerate(self.plan["teams"])}
@@ -196,7 +196,7 @@ class CommandBridgeTests(unittest.IsolatedAsyncioTestCase):
                                author=SimpleNamespace(id=publish.TRUSTED_STATS_AUTHOR),
                                content=publish.RAW_MARKER,created_at=datetime.now(timezone.utc)+timedelta(seconds=1))
         with patch.object(publish,"team_locations",return_value=({}, {publish.norm(fixture["a"]):99})), \
-             patch("cogs.lb._team_rosters",return_value=rosters):
+             patch("cogs.statistics.lb._team_rosters",return_value=rosters):
             target=await bridge.stats_target(self.bot,self.ctx.guild,source,rows)
             self.assertEqual(target[2]["id"],fixture["id"])
             self.assertEqual(target[3],comps.MAIN)

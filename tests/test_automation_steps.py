@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from cogs import tournament_core as tc
-from cogs import automation_steps as st
+from cogs.tournaments import tournament_core as tc
+from cogs.automation import automation_steps as st
 
 
 class FakeServices:

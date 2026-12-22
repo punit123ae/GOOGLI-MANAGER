@@ -2,7 +2,7 @@ import os, sqlite3, tempfile, unittest, zipfile
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
-from cogs import storage_safety as storage
+from cogs.storage import storage_safety as storage
 
 class StorageTests(unittest.TestCase):
     def setUp(self):

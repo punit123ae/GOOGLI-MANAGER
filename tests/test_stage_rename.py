@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
-from cogs.stage_rename import rename_stage
+from cogs.tournaments.stage_rename import rename_stage
 
 class StageRenameTests(unittest.TestCase):
     def setUp(self):

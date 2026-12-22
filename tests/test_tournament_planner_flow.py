@@ -3,7 +3,7 @@ from pathlib import Path
 from datetime import date
 import unittest
 
-from cogs import tournament_flow as f, tournament_planner as p
+from cogs.tournaments import tournament_flow as f, tournament_planner as p
 
 
 def plan(n=4,**kw):

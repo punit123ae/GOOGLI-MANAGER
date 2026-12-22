@@ -1,8 +1,8 @@
 """Regression coverage for the catch parser retained after removing the old cog."""
 import unittest
 from types import SimpleNamespace as NS
-from cogs.catch_parsing import find_member_id, invalidate_name_index, parse_opportunity
-from cogs.batcatches import BatterCatches
+from cogs.statistics.catch_parsing import find_member_id, invalidate_name_index, parse_opportunity
+from cogs.statistics.batcatches import BatterCatches
 
 
 class CatchParsingTests(unittest.IsolatedAsyncioTestCase):

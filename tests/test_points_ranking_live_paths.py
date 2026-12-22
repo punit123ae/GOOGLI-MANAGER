@@ -10,9 +10,10 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
 from PIL import Image
-from cogs import competitions as comps, comp_settings, ranking, setranking, tournament_admin as admin
-from cogs import tournament_planner as planner, tournament_flow as flow, tournament_publish as publish
-from cogs import points_table_designs as designs
+from cogs.tournaments import competitions as comps, comp_settings, tournament_admin as admin
+from cogs.standings import ranking, setranking
+from cogs.tournaments import tournament_planner as planner, tournament_flow as flow, tournament_publish as publish
+from cogs.rendering import points_table_designs as designs
 from tests.test_ranking_rpwr import league_plan, play_all
 from tests.test_nrr_designs import nrr_stats, TUP
 
@@ -27,7 +28,7 @@ class RankingCommandTests(unittest.IsolatedAsyncioTestCase):
         self.cogs = {}
         self.bot = NS(db=self.db, get_cog=self.cogs.get)
         self.admin = admin.TournamentAdmin(self.bot, self.store)
-        self.mod = importlib.import_module("cogs.points table")
+        self.mod = importlib.import_module("cogs.standings.points_table")
         self.points = self.mod.PointsTable.__new__(self.mod.PointsTable)
         self.points.bot = self.bot
         self.points._sync_points_images = AsyncMock()
@@ -131,7 +132,7 @@ class LogoTests(unittest.IsolatedAsyncioTestCase):
             db.executemany("INSERT INTO registered_teams VALUES(?,?,?,?,?)",
                            [(1,1,"Wide  Logo","approved",data),(2,2,"Other","approved",data),
                             (3,1,"Pending","pending",data),(4,1,"Invalid","approved",b"not an image")])
-        with patch("cogs.lb._team_db_path", return_value=path):
+        with patch("cogs.statistics.lb._team_db_path", return_value=path):
             logos = publish.team_logos(1)
             self.assertEqual(set(logos), {"wide logo"})
             thumb = Image.open(io.BytesIO(logos["wide logo"]))

@@ -5,10 +5,10 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
-from cogs.lb import LAST_GATE_METRICS, METRICS, PAGE_SIZE
-from cogs.lb_card import _form, _personal_accent, _podium, _split_value, _trend, render_card
-from cogs.premium_image import FANTASY
-from cogs.lb_compact import render_card as render_compact
+from cogs.statistics.lb import LAST_GATE_METRICS, METRICS, PAGE_SIZE
+from cogs.rendering.lb_card import _form, _personal_accent, _podium, _split_value, _trend, render_card
+from cogs.rendering.premium_image import FANTASY
+from cogs.rendering.lb_compact import render_card as render_compact
 
 
 def picture(mode="RGB", size=(64, 64)):
@@ -104,7 +104,7 @@ class LeaderboardCardTests(unittest.TestCase):
     def test_requester_badges_and_off_page_footer(self):
         team = entry(12, is_team=True, team=None, support=[])
         viewer = {"rank": 12, "value": "12", "team_color": (38, 124, 229)}
-        with patch("cogs.premium_image.caption") as caption, patch("cogs.premium_image.put") as put:
+        with patch("cogs.rendering.premium_image.caption") as caption, patch("cogs.rendering.premium_image.put") as put:
             render_card("Cup", "Team Fielding", "Most Catches as a Team", [team], 2, 2, 12, you=viewer)
             self.assertIn("YOUR TEAM", [c.args[2] for c in caption.call_args_list])
             self.assertFalse(any(str(c.args[2]).startswith("YOUR RANK") for c in put.call_args_list))

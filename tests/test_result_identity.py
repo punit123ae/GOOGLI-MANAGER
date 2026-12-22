@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
-from cogs.result_identity import ResultPublisher
+from cogs.matches.result_identity import ResultPublisher
 
 class Tests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):

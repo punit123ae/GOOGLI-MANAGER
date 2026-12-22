@@ -3,15 +3,15 @@ on:
   push:
     branches: [auction-edit-rate-fix, points-ranking-logo-fix, main]
     paths:
-      - 'cogs/auction*.py'
-      - 'cogs/tournament_bridge.py'
-      - 'cogs/ranking.py'
-      - 'cogs/setranking.py'
-      - 'cogs/points table.py'
-      - 'cogs/tournament_*.py'
-      - 'cogs/teams3.py'
+      - 'cogs/teams/auction*.py'
+      - 'cogs/tournaments/tournament_bridge.py'
+      - 'cogs/standings/ranking.py'
+      - 'cogs/standings/setranking.py'
+      - 'cogs/standings/points_table.py'
+      - 'cogs/tournaments/tournament_*.py'
+      - 'cogs/teams/membership.py'
       - 'tests/test_points_ranking_live_paths.py'
-      - 'cogs/points_table_designs.py'
+      - 'cogs/rendering/points_table_designs.py'
       - 'tests/test_auction*.py'
       - 'tests/test_competitions.py'
       - 'tests/test_postfix_database_workflows.py'
@@ -36,5 +36,5 @@ jobs:
       - run: python -m unittest -v tests.test_nrr_designs tests.test_ranking_rpwr tests.test_tournament_planner_bridge tests.test_points_ranking_live_paths tests.test_tournament_planner_publish
         env:
           PYTHONPATH: tests
-      - run: python -m py_compile cogs/auction.py cogs/tournament_bridge.py
+      - run: python -m py_compile cogs/teams/auction.py cogs/tournaments/tournament_bridge.py
 

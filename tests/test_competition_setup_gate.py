@@ -7,9 +7,10 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from PIL import Image
 
-from cogs import comp_settings as settings, competitions as comps
-from cogs import lb, setranking
-from cogs.stats import Stats
+from cogs.tournaments import comp_settings as settings, competitions as comps
+from cogs.statistics import lb
+from cogs.standings import setranking
+from cogs.statistics.stats import Stats
 
 
 class SetupGateTest(unittest.IsolatedAsyncioTestCase):
@@ -80,7 +81,7 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(Stats.get_player_rows(cog, 1, 1, self.key)), 2)
 
     async def test_import_dropdown_checks_the_requested_scope(self):
-        from cogs.stats import CompetitionImportView
+        from cogs.statistics.stats import CompetitionImportView
         settings.confirm(self.db, 1, self.key, ranking="tiebreak", fielding_enabled=False)
         view = CompetitionImportView(self.author.id, self.db, 1)
         self.addCleanup(view.stop)
@@ -96,8 +97,8 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view.choice, self.key)
 
     async def test_legacy_automatic_import_checks_scope_before_fetching(self):
-        from cogs.automation import BotServices, StepError
-        from cogs.stats import Stats
+        from cogs.automation.automation import BotServices, StepError
+        from cogs.statistics.stats import Stats
         cog = NS(db=self.db, _match_team_snapshot=Mock(return_value={}), scan_recent_catches=AsyncMock())
         cog.store_import = lambda *args: Stats.store_import(cog, *args)
         self.bot.get_cog, self.bot.user = lambda name: cog if name == "Stats" else None, NS(id=99)
@@ -108,7 +109,7 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
             await BotServices.import_stats(services, match, 7, self.key)
         services._stats_message.assert_not_awaited()
         settings.confirm(self.db, 1, self.key, ranking="rpwr", fielding_enabled=False)
-        with patch("cogs.stats.parse_raw_stats", return_value=[(1, 44, 20, 0, 0, 0, 0)]):
+        with patch("cogs.statistics.stats.parse_raw_stats", return_value=[(1, 44, 20, 0, 0, 0, 0)]):
             await BotServices.import_stats(services, match, 7, self.key)
         cog.scan_recent_catches.assert_not_awaited()
         self.assertEqual(self.db.execute("SELECT competition FROM stats_imports").fetchone()[0], self.key)
@@ -127,7 +128,7 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
         inter = NS(user=self.author, response=NS(defer=AsyncMock()), followup=NS(send=AsyncMock()),
                    message=NS(edit=AsyncMock()))
         capture = Mock(return_value=b"rendered")
-        with patch("cogs.lb.render_card", capture), patch("cogs.lb._team_rosters", return_value={}):
+        with patch("cogs.statistics.lb.render_card", capture), patch("cogs.statistics.lb._team_rosters", return_value={}):
             await menu.callback(inter)
             self.assertEqual(view.competition, self.key)
             first = capture.call_args.args[3]
@@ -151,9 +152,9 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
         for uid in range(1, 13):
             Stats.store_import(NS(db=self.db), uid, 1, 73, self.key, [(uid, 70 - uid, 20, 0, 0, 0, False)])
         cog = lb.LeaderboardCog(self.bot)
-        with patch("cogs.lb.render_card", return_value=b"hd") as hd, \
-                patch("cogs.lb.render_compact", return_value=b"compact") as compact, \
-                patch("cogs.lb._team_rosters", return_value={}):
+        with patch("cogs.statistics.lb.render_card", return_value=b"hd") as hd, \
+                patch("cogs.statistics.lb.render_compact", return_value=b"compact") as compact, \
+                patch("cogs.statistics.lb._team_rosters", return_value={}):
             for premium in (False, True):
                 view = lb.LeaderboardView(cog, self.ctx, competition=self.key, premium=premium)
                 self.addCleanup(view.stop)
@@ -167,7 +168,7 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_fielding_report_switches_scope_and_respects_changes(self):
         import discord
-        from cogs.fielding import CatchTracker, FieldingCompetitionMenu, FieldingImageView
+        from cogs.statistics.fielding import CatchTracker, FieldingCompetitionMenu, FieldingImageView
         tracker = CatchTracker(self.bot)
         self.author.display_name = "The requester"
         self.guild.get_member = lambda uid: self.author if uid == self.author.id else None
@@ -191,8 +192,8 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
                          message=NS(edit=AsyncMock()))
         outsider = NS(user=self.member, response=NS(send_message=AsyncMock()))
         self.assertFalse(await view.interaction_check(outsider))
-        with patch("cogs.fielding_report.render_report", return_value=b"fielding") as render, \
-                patch("cogs.lb._team_rosters", return_value={}):
+        with patch("cogs.rendering.fielding_report.render_report", return_value=b"fielding") as render, \
+                patch("cogs.statistics.lb._team_rosters", return_value={}):
             await menu.callback(interaction)
             key, player = render.call_args.args
             self.assertEqual(key, "player")
@@ -216,7 +217,7 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(render.call_count, 3)
 
     async def test_every_metric_reaches_hd_from_real_competition_data(self):
-        from cogs.fielding import CatchTracker
+        from cogs.statistics.fielding import CatchTracker
         tracker = CatchTracker(self.bot)
         self.author.name = "Requester_with_a_long_username"
         self.guild.get_member = lambda uid: self.author if uid == self.author.id else None
@@ -229,9 +230,9 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
         self.bot.get_cog = lambda name: NS(db=self.db) if name == "TeamRegistration" else None
         rosters = {25: {"name": "East Bay Cricket Club and Community Academy", "members": [self.author.id]}}
         cog = lb.LeaderboardCog(self.bot)
-        with patch("cogs.lb._team_rosters", return_value=rosters), \
+        with patch("cogs.statistics.lb._team_rosters", return_value=rosters), \
                 patch.object(cog, "team_logos", new=AsyncMock(return_value={})), \
-                patch("cogs.lb.render_card", wraps=lb.render_card) as render:
+                patch("cogs.statistics.lb.render_card", wraps=lb.render_card) as render:
             for scope in (comps.MAIN, comps.GATE):
                 settings.confirm(self.db, 1, scope, ranking="nrr", fielding_enabled=True)
                 for i, runs in enumerate((0, 71, 147)):

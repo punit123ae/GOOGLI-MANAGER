@@ -5,8 +5,9 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch, AsyncMock, Mock
-from cogs import competitions as c, brand
-from cogs.lb import LeaderboardCog
+from cogs.tournaments import competitions as c
+from cogs.shared import brand
+from cogs.statistics.lb import LeaderboardCog
 
 class RegistryTests(unittest.TestCase):
     def setUp(self):
@@ -91,10 +92,10 @@ class BrandTests(unittest.IsolatedAsyncioTestCase):
 
 class RealImportTests(unittest.IsolatedAsyncioTestCase):
     async def test_custom_import_callback_and_two_leaderboard_views(self):
-        from cogs import comp_settings
-        from cogs.stats import Stats
-        from cogs.lb import LeaderboardView
-        from cogs.fielding import CatchTracker
+        from cogs.tournaments import comp_settings
+        from cogs.statistics.stats import Stats
+        from cogs.statistics.lb import LeaderboardView
+        from cogs.statistics.fielding import CatchTracker
         db=sqlite3.connect(":memory:")
         db.row_factory=sqlite3.Row
         self.addCleanup(db.close)
@@ -112,7 +113,7 @@ class RealImportTests(unittest.IsolatedAsyncioTestCase):
         ctx=NS(guild=guild,author=NS(id=9,guild_permissions=NS(manage_guild=True)),reply=AsyncMock(),send=AsyncMock())
         stats=NS(bot=bot,db=db,command_allowed=AsyncMock(return_value=True),replied_message=AsyncMock(return_value=NS(id=4,guild=guild,content="synthetic")),
                  _match_team_snapshot=Mock(return_value={}),send_raw_stats_report=AsyncMock())
-        with patch("cogs.stats.parse_raw_stats",return_value=[(5,44,6,0,0,0,0)]),patch("cogs.stats.CatchSyncView",return_value=NS(choice=False,wait=AsyncMock())),patch("cogs.stats.CompetitionImportView",return_value=NS(choice=key,wait=AsyncMock())):
+        with patch("cogs.statistics.stats.parse_raw_stats",return_value=[(5,44,6,0,0,0,0)]),patch("cogs.statistics.stats.CatchSyncView",return_value=NS(choice=False,wait=AsyncMock())),patch("cogs.statistics.stats.CompetitionImportView",return_value=NS(choice=key,wait=AsyncMock())):
             await Stats.add_stats.callback(stats,ctx)
             self.assertIsNone(db.execute("SELECT 1 FROM stats_imports WHERE source_message_id=4").fetchone())
             self.assertEqual(ctx.reply.call_args.args[0],comp_settings.ADMIN_MESSAGE)
@@ -145,13 +146,13 @@ class RealImageTests(unittest.IsolatedAsyncioTestCase):
         import io
         import importlib
         from PIL import Image
-        from cogs import lb_card
-        from cogs.h2h import render_png
-        pt=importlib.import_module("cogs.points table")
+        from cogs.rendering import lb_card
+        from cogs.statistics.h2h import render_png
+        pt=importlib.import_module("cogs.standings.points_table")
         self.assertNotEqual(pt.cache_file(1,"a::b","Alpha"),pt.cache_file(1,"a::b","Beta"))
         self.assertNotEqual(pt.cache_file(1,"a::b","Alpha"),pt.cache_file(2,"a::b","Alpha"))
         self.assertNotEqual(pt.cache_file(1,"a::b","Alpha"),pt.cache_file(1,"a__b","Alpha"))
-        with patch("cogs.premium_image.caption",wraps=lb_card.art.caption) as put:
+        with patch("cogs.rendering.premium_image.caption",wraps=lb_card.art.caption) as put:
             first,second=await asyncio.gather(
                 render_png(lb_card.render_card,"Cup","Batting","Runs",[],1,1,0,server_name="Alpha League"),
                 render_png(lb_card.render_card,"Cup","Batting","Runs",[],1,1,0,server_name="Beta League"),
@@ -168,7 +169,7 @@ class RealImageTests(unittest.IsolatedAsyncioTestCase):
 
 class StatsInteractionTests(unittest.IsolatedAsyncioTestCase):
     async def test_overlapping_stats_switch_is_rejected(self):
-        from cogs.stats import StatsCompetitionSelect
+        from cogs.statistics.stats import StatsCompetitionSelect
         db=sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         entered, release=asyncio.Event(),asyncio.Event()
