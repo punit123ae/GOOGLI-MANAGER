@@ -11,6 +11,7 @@ from cogs.shared.brand import display_brand
 from discord.ext import commands
 
 from cogs.teams import xi_engine
+from cogs.tournaments import comp_settings
 from cogs.statistics.h2h import ImagePager, fetch_avatar, on_cooldown, render_png, team_role_color
 from cogs.rendering.insights_image import render_compare_players, render_form, render_scout_list, render_scout_player
 
@@ -125,7 +126,10 @@ class Insights(commands.Cog):
             rated = self.rated_all(ctx.guild.id)
             a = await self.person(ctx.guild, ids[0], rated)
             b = await self.person(ctx.guild, ids[1], rated)
-            png = await render_png(render_compare_players, {"a": a, "b": b, "guild": display_brand(ctx.guild)})
+            png = await render_png(render_compare_players, {
+                "a": a, "b": b, "guild": display_brand(ctx.guild),
+                "fielding_enabled": comp_settings.fielding_enabled(self.bot.db, ctx.guild.id, "MAIN TOURNAMENT"),
+            })
             await self._send(ctx, loading, png, "compare_players.png")
         except Exception as exc:
             print(f"[compareplayers] failed: {type(exc).__name__}: {exc}", flush=True)

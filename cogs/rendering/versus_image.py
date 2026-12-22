@@ -270,6 +270,38 @@ def _png(image):
     return out.getvalue()
 
 
+def _name_lines(d, name, room, size, *, comfortable=36, minimum=20):
+    """(lines, font size) for a hero name: one large line, or two when it would become tiny.
+
+    Splits at a space, underscore, dot or hyphen. A name without one stays on a single line.
+    """
+    name = " ".join(str(name).split())
+    if d.textlength(name, font=font(comfortable, "head")) <= room:
+        return [name], _fit(d, name, room, size, comfortable, "head")
+    cuts = [i + 1 for i, ch in enumerate(name[:-1]) if ch in " _.-"]
+    if not cuts:
+        fitted = _fit(d, name, room, size, minimum, "head")
+        return [_clip(d, name, room, fitted, "head")], fitted
+    f = font(comfortable, "head")
+    cut = min(cuts, key=lambda i: max(d.textlength(name[:i].strip(), font=f), d.textlength(name[i:].strip(), font=f)))
+    lines = [name[:cut].strip(), name[cut:].strip()]
+    fitted = min(_fit(d, line, room, comfortable, minimum, "head") for line in lines)
+    return [_clip(d, line, room, fitted, "head") for line in lines], fitted
+
+
+def _hero_name(d, x, y, name, room, size, anchor):
+    lines, fitted = _name_lines(d, name, room, size)
+    top = y if len(lines) == 1 else y - 12
+    for i, line in enumerate(lines):
+        _title(d, (x, top + i * (fitted + 5)), line, fitted, WHITE, anchor, "head")
+
+
+def _band_name(d, x, y, name, room, anchor):
+    """Single-line page-header name: shrink first, and only then cut."""
+    size = _fit(d, name, room, 30, 18, "head")
+    _title(d, (x, y), _clip(d, name, room, size, "head"), size, WHITE, anchor)
+
+
 def _tug(d, x1, x2, y, h, share, col_a, col_b):
     """Tug-of-war bar: side A fills from the left, side B from the right."""
     d.rounded_rectangle((x1, y, x2, y + h), radius=h // 2, fill=TRACK)
@@ -280,14 +312,19 @@ def _tug(d, x1, x2, y, h, share, col_a, col_b):
     d.rounded_rectangle((min(x2 - h, cut + 3), y, x2, y + h), radius=h // 2, fill=col_b)
 
 
-def _draw_row(d, x1, x2, y, row, col_a, col_b, pad=28):
-    """label in the middle, both values at the sides (winner lit up with a marker), tug bar below."""
+def _draw_row(d, x1, x2, y, row, col_a, col_b, pad=28, *, quiet=False):
+    """label in the middle, both values at the sides (winner lit up with a marker), tug bar below.
+
+    ``quiet`` (comparison cards) dims the losing side's bar and leaves information-only rows
+    with an empty track, so the bars only draw the eye to rows that were actually won.
+    """
     verdict = _verdict(row)
     cx = (x1 + x2) // 2
     mid = y + 17
     label = row["label"].upper()
-    _text(d, (cx, mid), label, 14, MUTED, "mm")
-    room = max(60, (x2 - x1) / 2 - pad - d.textlength(label, font=font(14)) / 2 - 16)
+    label_size = 16 if quiet else 14
+    _text(d, (cx, mid), label, label_size, MUTED, "mm")
+    room = max(60, (x2 - x1) / 2 - pad - d.textlength(label, font=font(label_size)) / 2 - 16)
     for side in ("a", "b"):
         text = row[side + "_text"]
         missing = row[side] is None
@@ -315,7 +352,16 @@ def _draw_row(d, x1, x2, y, row, col_a, col_b, pad=28):
             if wins:
                 tx = x2 - pad - width - 10
                 d.polygon([(tx - 11, mid + 6), (tx, mid + 6), (tx - 5.5, mid - 6)], fill=accent)
-    _tug(d, x1 + pad, x2 - pad, y + 40, 8, _share(row), col_a, col_b)
+    share = _share(row)
+    bar_a, bar_b = col_a, col_b
+    if quiet:
+        if row["better"] is None:
+            share = None
+        elif verdict > 0:
+            bar_b = art.mix(col_b, TRACK, 0.58)
+        elif verdict < 0:
+            bar_a = art.mix(col_a, TRACK, 0.58)
+    _tug(d, x1 + pad, x2 - pad, y + 40, 8, share, bar_a, bar_b)
 
 
 def _draw_tally(d, right, y, a, b, col_a, col_b, size=26):
@@ -336,7 +382,7 @@ def _draw_group(d, box, group, col_a, col_b, won, row_h, first_row=64):
     _text(d, (x1 + 54, y1 + 21), group["title"], 24, color, "la", "head")
     _draw_tally(d, x2 - 28, y1 + 21, won[0], won[1], col_a, col_b)
     for i, row in enumerate(group["rows"]):
-        _draw_row(d, x1, x2, y1 + first_row + i * row_h, row, col_a, col_b)
+        _draw_row(d, x1, x2, y1 + first_row + i * row_h, row, col_a, col_b, quiet=True)
 
 
 def _scoreboard(c, a_total, b_total, a_name, b_name, caption):
@@ -382,12 +428,12 @@ def _player_block(c, who, accent, left):
     tx = ax + 134 if left else ax - 134
     anchor = "la" if left else "ra"
     room = 374
-    name = who["name"]
-    size = _fit(d, name, room, 51, 18, "head")
-    _title(d, (tx, 74), _clip(d, name, room, size, "head"), size, WHITE, anchor, "head")
-    team = _clip(d, (who.get("team") or "FREE AGENT").upper(), 300, 18)
-    pw = int(d.textlength(team, font=font(18))) + 36
-    _pill(d, tx if left else tx - pw, 152, team, 18, fg=WHITE, outline=accent, pad=18, h=38)
+    _hero_name(d, tx, 74, who["name"], room, 51, anchor)
+    team = (who.get("team") or "FREE AGENT").upper()
+    team_size = _fit(d, team, 338, 18, 14)
+    team = _clip(d, team, 338, team_size)
+    pw = int(d.textlength(team, font=font(team_size))) + 36
+    _pill(d, tx if left else tx - pw, 152, team, team_size, fg=WHITE, outline=accent, pad=18, h=38)
     for i, (label, value) in enumerate((who.get("mini") or [])[:2]):
         sx = tx + i * 150 if left else tx - i * 150
         _text(d, (sx, 206), label, 13, MUTED, anchor)
@@ -407,7 +453,8 @@ def _h2h_stats_page(data, col_a, col_b):
     a_total, b_total, per = _tally(groups)
     _scoreboard(c, a_total, b_total, a["name"], b["name"], data.get("caption", "Head to head"))
     for box, group, won in zip(boxes, groups, per):
-        _draw_group(c.d, box, group, c.a, c.b, won, row_h=62, first_row=70)
+        row_h = 62 if len(group["rows"]) > 4 else 110      # short cards use their height
+        _draw_group(c.d, box, group, c.a, c.b, won, row_h=row_h, first_row=70)
     _footer(c, f"GOOGLI MANAGER  •  HEAD TO HEAD  •  {a['name']} vs {b['name']}"[:90], data.get("guild"))
     return c.image
 
@@ -435,15 +482,17 @@ def _h2h_matches_page(data, col_a, col_b):
     # header: both players, title and the tally in the middle
     art.avatar(c.image, (104, 66), 58, a["name"], c.a, a.get("avatar"))
     art.avatar(c.image, (W - 104, 66), 58, b["name"], c.b, b.get("avatar"))
-    _title(d, (150, 38), _clip(d, a["name"].upper(), 360, 30, "head"), _fit(d, a["name"].upper(), 360, 30, 18, "head"), WHITE, "la")
-    _title(d, (W - 150, 38), _clip(d, b["name"].upper(), 360, 30, "head"), _fit(d, b["name"].upper(), 360, 30, 18, "head"), WHITE, "ra")
+    _band_name(d, 150, 38, a["name"].upper(), 360, "la")
+    _band_name(d, W - 150, 38, b["name"].upper(), 360, "ra")
     _text(d, (W // 2, 40), "MATCHES AGAINST EACH OTHER", 20, WHITE, "mm")
     if shown:
-        summary = (f"{data.get('match_total', len(shown))} MATCH(ES)  •  {a['name']} SCORED MORE IN "
-                   f"{data.get('a_more', 0)}, {b['name']} IN {data.get('b_more', 0)}").upper()
+        # Names are shortened one by one so that both counts always survive.
+        short_a, short_b = (_clip(d, who["name"].upper(), 120, 15) for who in (a, b))
+        summary = (f"{data.get('match_total', len(shown))} MATCH(ES)  •  {short_a} SCORED MORE IN "
+                   f"{data.get('a_more', 0)}, {short_b} IN {data.get('b_more', 0)}")
     else:
         summary = "NO RECORDED MATCHES ON OPPOSING TEAMS"
-    _text(d, (W // 2, 72), _clip(d, summary, 560, 15), 15, MUTED, "mm")
+    _text(d, (W // 2, 72), _clip(d, summary, 600, 15), 15, MUTED, "mm")
 
     if not shown:
         _text(d, (W // 2, 470), "THEY HAVE NOT FACED EACH OTHER YET", 30, DIM, "mm", "head")
@@ -527,10 +576,8 @@ def _team_block(c, team, accent, left):
     _paste(c.image, ring, (ax, 40))
     tx = ax + ring.size[0] + 26 if left else ax - 26
     anchor = "la" if left else "ra"
-    room = 330
-    name = team["name"].upper()
-    size = _fit(d, name, room, 58, 26, "head")
-    _title(d, (tx, 62), _clip(d, name, room, size, "head"), size, WHITE, anchor, "head")
+    room = 336
+    _hero_name(d, tx, 62, team["name"].upper(), room, 58, anchor)
     standing = team.get("standing")
     chips = []
     if standing:
@@ -539,14 +586,17 @@ def _team_block(c, team, accent, left):
     elif team.get("roster"):
         chips.append((team["roster"], False))
     _chips(d, tx, 146, chips, accent, left, room)
+    if team.get("average"):        # an average of many teams has no form of its own
+        return
     history = (standing or {}).get("history", [])[-5:]
     _text(d, (tx, 214), "FORM", 14, MUTED, "lm" if left else "rm")
     if history:
+        colors = {"W": WIN, "L": LOSS, "T": GOLD, "NR": MUTED}
         for i, result in enumerate(history):
-            win = result == "W"
-            cx = (tx + 62 + i * 40) if left else (tx - 62 - i * 40)
-            d.ellipse((cx - 15, 199, cx + 15, 229), fill=WIN if win else LOSS)
-            _text(d, (cx, 214), result, 15, INK, "mm")
+            # Oldest to newest reads left to right on both sides.
+            cx = (tx + 62 + i * 40) if left else (tx - 62 - (len(history) - 1 - i) * 40)
+            d.ellipse((cx - 15, 199, cx + 15, 229), fill=colors.get(result, MUTED))
+            _text(d, (cx, 214), result, 15 if len(result) == 1 else 12, INK, "mm")
     else:
         _text(d, (tx + 62 if left else tx - 62, 214), "NO RESULTS YET", 14, DIM, "lm" if left else "rm")
 
@@ -571,15 +621,22 @@ def _win_strip(c, prob, a_name, b_name):
     mid = by + bh // 2
     _text(d, (50, mid), f"{la}%", 28, c.a if pa >= pb else MUTED, "lm", "head")
     _text(d, (1550, mid), f"{lb}%", 28, c.b if pb > pa else MUTED, "rm", "head")
-    _text(d, (bx1 - 14, mid), _clip(d, a_name.upper(), 200, 14), 14, WHITE, "rm")
-    _text(d, (bx2 + 14, mid), _clip(d, b_name.upper(), 200, 14), 14, WHITE, "lm")
+    for x, name, anchor in ((bx1 - 14, a_name, "rm"), (bx2 + 14, b_name, "lm")):
+        label = name.upper()
+        if d.textlength(label, font=font(14)) > 200:      # a long team name becomes its initials
+            label = _tag(name)
+        _text(d, (x, mid), _clip(d, label, 200, 14), 14, WHITE, anchor)
 
 
 def _compare_main_page(data, col_a, col_b):
     c = _ComparisonCanvas(col_a, col_b)
     groups = data["groups"]
     prob = data.get("win_prob")
-    if prob:      # room for the win probability bar: the four cards start lower and are a little tighter
+    if len(groups) == 3:      # catches off: no fielding card, three taller columns
+        top = 296 if prob else 268
+        boxes = [(x, top, x + 480, 856 if prob else 852) for x in (50, 560, 1070)]
+        row_h = 92
+    elif prob:      # room for the win probability bar: the four cards start lower and are a little tighter
         boxes = [(50, 296, 790, 570), (810, 296, 1550, 570), (50, 582, 790, 856), (810, 582, 1550, 856)]
         row_h = 50
     else:
@@ -628,10 +685,12 @@ def _compare_people_page(data, col_a, col_b):
     a, b = data["a"], data["b"]
     leaders = data.get("leaders") or []
     c.card((50, 22, 1550, 106), 24)
-    row_boxes = [(50, 126 + i * 164, 1550, 126 + i * 164 + 152) for i in range(len(leaders))]
+    pitch = 164 if len(leaders) >= 3 else 200      # two rows (catches off) get more height
+    inset = (pitch - 164) // 2
+    row_boxes = [(50, 126 + i * pitch, 1550, 114 + (i + 1) * pitch) for i in range(len(leaders))]
     for box in row_boxes:
         c.card(box, 24)
-    meet_box = (50, 126 + len(leaders) * 164, 1550, 852)
+    meet_box = (50, 126 + len(leaders) * pitch, 1550, 852)
     c.card(meet_box, 26)
     d = c.seal()
 
@@ -639,13 +698,14 @@ def _compare_people_page(data, col_a, col_b):
     _paste(c.image, _round_image(_open(a.get("logo")), 58, ring=c.a, ring_w=3, initial=a["name"][:1]), (72, 34))
     _paste(c.image, _round_image(_open(b.get("logo")), 58, ring=c.b, ring_w=3, initial=b["name"][:1]), (W - 72 - 64, 34))
     an, bn = a["name"].upper(), b["name"].upper()
-    _title(d, (150, 38), _clip(d, an, 380, 30, "head"), _fit(d, an, 380, 30, 18, "head"), WHITE, "la")
-    _title(d, (W - 150, 38), _clip(d, bn, 380, 30, "head"), _fit(d, bn, 380, 30, 18, "head"), WHITE, "ra")
+    _band_name(d, 150, 38, an, 380, "la")
+    _band_name(d, W - 150, 38, bn, 380, "ra")
     _text(d, (W // 2, 40), "TOP PERFORMERS & MEETINGS", 20, WHITE, "mm")
     _text(d, (W // 2, 72), "MAIN TOURNAMENT  •  WHOLE TEAM HISTORY", 15, MUTED, "mm")
 
     for box, leader in zip(row_boxes, leaders):
         x1, y1, x2, y2 = box
+        y1, y2 = y1 + inset, y2 - inset
         color = leader["color"]
         _leader_side(c, (x1, y1, 790, y2), leader.get("a"), c.a, True, color)
         _leader_side(c, (810, y1, x2, y2), leader.get("b"), c.b, False, color)

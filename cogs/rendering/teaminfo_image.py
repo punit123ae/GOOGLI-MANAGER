@@ -592,13 +592,13 @@ def _profile_header(page, title, competition=None, *, title_color=MUTED, rules=N
         d.line((48, 55, 1552, 55), fill=rule)
 
 
-def _profile_metrics(d, x, y, width, cells, size=28):
+def _profile_metrics(d, x, y, width, cells, size=28, label_size=14):
     """Align open statistic columns by their value and caption."""
     col = width / len(cells)
     for i, (label, value, color) in enumerate(cells):
         sx = x + i * col
         _profile_text(d, (sx, y), value, col - 9, size, 17, MUTED if value == "—" else color)
-        _profile_text(d, (sx, y + size + 4), label, col - 9, 14, 12, MUTED, kind="bold")
+        _profile_text(d, (sx, y + size + 4), label, col - 9, label_size, 12, MUTED, kind="bold")
 
 
 def _overview_player(page, box, who, label, color, avatar_img, fielding):
@@ -844,7 +844,7 @@ def _player_stat_rows(who, fielding):
         [("WKT", _dash(who["wickets"], bowled), VIOLET), ("AVG", _dash(0, bowled and who["wickets"] > 0, _num(who.get("bowl_avg"), 1)), WHITE),
          ("ECON", _dash(0, bowled, _num(who["economy"], 1)), WHITE), ("BEST", _dash(who["best"], bowled), WHITE)],
     ]
-    third = [("HIGH SCORE", _dash(who["hs"], batted), WHITE)]
+    third = [("HS", _dash(who["hs"], batted), WHITE)]
     if fielding:
         seen = bool(who["catches"] or who["dropped"])
         third += [("CATCHES", _dash(who["catches"], seen or played), MINT),

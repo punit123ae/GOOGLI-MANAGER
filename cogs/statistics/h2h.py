@@ -25,7 +25,10 @@ from discord.ext import commands
 
 from cogs.shared import fastblur  # noqa: F401  (makes large blurs cheaper for every card)
 from cogs.statistics.lb import _totals
-from cogs.rendering.versus_image import BAT_COLOR, BOWL_COLOR, FIELD_COLOR, render_h2h_page, render_h2h_pages, stat_row
+from cogs.rendering.versus_image import (
+    BAT_COLOR, BOWL_COLOR, FIELD_COLOR, RECORD_COLOR, render_h2h_page, render_h2h_pages, stat_row,
+)
+from cogs.tournaments import comp_settings
 
 BLUE = discord.Color.from_rgb(55, 150, 255)
 NAME_WIDTH = 9
@@ -439,8 +442,18 @@ def _best_figures(rows):
     return best["wickets"] + 1 / (1 + best["runs_conceded"]), f"{best['wickets']}/{best['runs_conceded']}"
 
 
-def _image_groups(ra, rb, fa, fb):
+def _third_group(rows, fielding_enabled):
+    """The fielding & fantasy card; with catches off only the fantasy points that still count."""
+    if fielding_enabled:
+        return {"title": "FIELDING & FANTASY", "color": FIELD_COLOR, "rows": rows}
+    keep = ("Batting pts", "Bowling pts", "Total fantasy")
+    return {"title": "FANTASY", "color": RECORD_COLOR, "rows": [r for r in rows if r["label"] in keep]}
+
+
+def _image_groups(ra, rb, fa, fb, fielding_enabled=True):
     """The three comparison cards for page 1: batting, bowling, fielding & fantasy."""
+    if not fielding_enabled:
+        fa = fb = (0, 0)
     from cogs.statistics.stats import fantasy_raw_points
 
     ta, tb = _totals(ra), _totals(rb)
@@ -498,11 +511,11 @@ def _image_groups(ra, rb, fa, fb):
     return [
         {"title": "BATTING", "color": BAT_COLOR, "rows": batting},
         {"title": "BOWLING", "color": BOWL_COLOR, "rows": bowling},
-        {"title": "FIELDING & FANTASY", "color": FIELD_COLOR, "rows": fielding},
+        _third_group(fielding, fielding_enabled),
     ], totals
 
 
-def _overall_groups(ra, fa, others, field_others):
+def _overall_groups(ra, fa, others, field_others, fielding_enabled=True):
     """Cards for one player vs the average of all OTHER players.
 
     others: {user_id: rows} for every other player with matches; field_others: {user_id: (caught, dropped)}.
@@ -511,6 +524,8 @@ def _overall_groups(ra, fa, others, field_others):
     """
     from cogs.statistics.stats import fantasy_raw_points
 
+    if not fielding_enabled:
+        fa, field_others = (0, 0), {}
     n = len(others)
     pooled = [r for rows in others.values() for r in rows]
     ta, tb = _totals(ra), _totals(pooled)
@@ -584,7 +599,7 @@ def _overall_groups(ra, fa, others, field_others):
     return [
         {"title": "BATTING", "color": BAT_COLOR, "rows": batting},
         {"title": "BOWLING", "color": BOWL_COLOR, "rows": bowling},
-        {"title": "FIELDING & FANTASY", "color": FIELD_COLOR, "rows": fielding},
+        _third_group(fielding, fielding_enabled),
     ], (total_a, total_b)
 
 
@@ -672,6 +687,10 @@ class PlayerH2H(commands.Cog):
             result.append((m[0], *m[2:8], a_team, *m[8:14], b_team))
         return result
 
+    def _fielding_enabled(self, guild_id):
+        """The catches ON/OFF setting of the competition whose stats +h2h shows."""
+        return comp_settings.fielding_enabled(self.bot.db, guild_id, "MAIN TOURNAMENT")
+
     def _team_of(self, guild, member):
         """(team name, role colour) of a player's current team, or (None, None)."""
         core = self.bot.get_cog("TeamRegistration")
@@ -700,11 +719,13 @@ class PlayerH2H(commands.Cog):
             color=BLUE,
         )
         a_total = b_total = 0
-        for title, rows in (
+        sections = [
             ("🏏 BATTING", _batting_rows(ra, rb, ta, tb)),
             ("🎯 BOWLING", _bowling_rows(ta, tb)),
-            ("🧤 FIELDING", _fielding_rows(fa, fb)),
-        ):
+        ]
+        if self._fielding_enabled(guild.id):
+            sections.append(("🧤 FIELDING", _fielding_rows(fa, fb)))
+        for title, rows in sections:
             text, a_leads, b_leads = _table(a.display_name, b.display_name, rows)
             a_total += a_leads
             b_total += b_leads
@@ -773,7 +794,7 @@ class PlayerH2H(commands.Cog):
         """Gather everything the two image pages need (nothing is drawn here)."""
         ra, rb = self._match_rows(guild.id, a.id), self._match_rows(guild.id, b.id)
         fa, fb = self._fielding(guild.id, a.id), self._fielding(guild.id, b.id)
-        groups, fantasy = _image_groups(ra, rb, fa, fb)
+        groups, fantasy = _image_groups(ra, rb, fa, fb, self._fielding_enabled(guild.id))
         (a_team, a_color), (b_team, b_color) = self._team_of(guild, a), self._team_of(guild, b)
         a_avatar, b_avatar = await asyncio.gather(fetch_avatar(self.bot, a), fetch_avatar(self.bot, b))
 
@@ -862,7 +883,8 @@ class PlayerH2H(commands.Cog):
         others = self._all_player_rows(guild.id, member.id)
         if not others:
             return None
-        groups, totals = _overall_groups(ra, fa, others, self._all_fielding(guild.id, member.id))
+        groups, totals = _overall_groups(ra, fa, others, self._all_fielding(guild.id, member.id),
+                                         self._fielding_enabled(guild.id))
         team, color = self._team_of(guild, member)
         avatar = await fetch_avatar(self.bot, member)
         overall = contrasting_overall_color(await overall_color_for(self.bot, ctx), color)

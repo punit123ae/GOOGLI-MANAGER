@@ -47,7 +47,7 @@ def _competition_rank(page, box, label, color, *, size=112, offset=53):
     if label is None:
         return
     x1, y1, x2, _ = box
-    ti._text(page.d, (x2 - 26, y1 + 26), f"COMP. {label}", 14, MUTED, "rt")
+    ti._text(page.d, (x2 - 26, y1 + 26), f"COMP. {label}", 16, MUTED, "rt")
     if label != "NQ":
         sample = page.image.getpixel((x2 - 50, y1 + offset + 16))
         ink = ti._mix(sample, color, 0.15)
@@ -135,12 +135,12 @@ def _identity(page, name, team, avatar, track, stats):
     ti._paste(page.image, ring, (775, 87))
     ti._profile_text(d, (837, 149), rating if matches else "—", 98, 53, 31, WHITE if matches else MUTED, "mm")
     ti._text(d, (920, 137), "OVERALL RATING", 16, WHITE, "lt")
-    ti._text(d, (920, 163), "OUT OF 100", 14, MUTED, "lt")
+    ti._text(d, (920, 163), "OUT OF 100", 16, MUTED, "lt")
 
     for i, (label, value, color) in enumerate([("BATTING IMPACT", stats["bat_impact"], CORAL),
                                                ("BOWLING IMPACT", stats["bowl_impact"], VIOLET)]):
         y = 104 + i * 57
-        ti._text(d, (1134, y), label, 15, MUTED, "lt")
+        ti._text(d, (1134, y), label, 17, MUTED, "lt")
         ti._text(d, (1525, y - 4), round(value) if matches else "—", 25, WHITE if matches else MUTED, "rt", "head")
         d.rounded_rectangle((1134, y + 29, 1525, y + 35), radius=3, fill=track)
         length = max(6, int(391 * min(100, value) / 100)) if value > 0 else 0
@@ -163,10 +163,10 @@ def _category_card(page, box, category, ranks, stats, track):
         _competition_rank(page, (x1, y1, boundary, y2), rank, color, size=134, offset=206)
         ti._profile_text(d, (left - 2, y1 + 75), value, 245, 96, 42)
         ti._text(d, (left, y1 + 162), label, 17, color, "lt")
-        ti._text(d, (left, y1 + 189), context, 14, MUTED, "lt")
+        ti._text(d, (left, y1 + 189), context, 16, MUTED, "lt")
         d.line((boundary, y1 + 63, boundary, y2 - 37), fill=rule)
         for i, group in enumerate((metrics[:4], metrics[4:])):
-            ti._profile_metrics(d, boundary + 28, y1 + 92 + i * 111, x2 - boundary - 48, group, size=36)
+            ti._profile_metrics(d, boundary + 28, y1 + 92 + i * 111, x2 - boundary - 48, group, size=36, label_size=16)
         return
 
     _competition_rank(page, box, rank, color)
@@ -177,7 +177,7 @@ def _category_card(page, box, category, ranks, stats, track):
     d.line((left, y1 + 178, x2 - 27, y1 + 178), fill=rule)
     width = x2 - x1 - 48
     if title == "FIELDING":
-        ti._profile_metrics(d, left, y1 + 207, width, metrics, size=34)
+        ti._profile_metrics(d, left, y1 + 207, width, metrics, size=34, label_size=16)
         if stats["catch_rate"] is not None:
             y = y2 - 63
             right = x2 - 27
@@ -187,7 +187,7 @@ def _category_card(page, box, category, ranks, stats, track):
                 d.rounded_rectangle((left, y, left + max(4, fill), y + 8), radius=4, fill=MINT)
         return
     for i, group in enumerate((metrics[:4], metrics[4:])):
-        ti._profile_metrics(d, left, y1 + 198 + 78 * i, width, group, size=33 if i == 0 else 29)
+        ti._profile_metrics(d, left, y1 + 198 + 78 * i, width, group, size=33 if i == 0 else 29, label_size=16)
 
 
 def _recent_chart(page, chart, track):
@@ -199,12 +199,14 @@ def _recent_chart(page, chart, track):
         return
     for x, label, color in [(767, "RUNS", CORAL), (843, "WICKETS", VIOLET)]:
         d.ellipse((x, 652, x + 8, 660), fill=color)
-        ti._text(d, (x + 14, 656), label, 14, MUTED, "lm")
+        ti._text(d, (x + 14, 656), label, 16, MUTED, "lm")
     recent5 = chart[:5]
-    avg = sum(int(m.get("runs", 0)) for m in recent5) / len(recent5)
+    # Per innings batted: a match where the player only bowled is not a scoreless innings.
+    innings = [int(m.get("runs", 0)) for m in recent5 if int(m.get("balls_faced", 0)) > 0 or int(m.get("runs", 0)) > 0]
+    form = f"{sum(innings) / len(innings):.0f} RUNS PER INNINGS" if innings else "NO INNINGS BATTED"
     wickets = sum(int(m.get("wickets", 0)) for m in recent5)
-    ti._text(d, (left, 678), f"LAST {len(recent5)}: {avg:.0f} RUNS PER INNINGS  •  {wickets} WICKETS", 14, STEEL, "lt")
-    ti._text(d, (right, 678), f"LAST {len(chart)} INNINGS", 14, MUTED, "rt")
+    ti._text(d, (left, 677), f"LAST {len(recent5)}: {form}  •  {wickets} WICKETS", 16, STEEL, "lt")
+    ti._text(d, (right, 678), f"LAST {len(chart)} MATCHES", 16, MUTED, "rt")
     base_y, max_bar = 811, 92
     run_max = max(50, max(int(m.get("runs", 0)) for m in chart))
     wk_max = max(5, max(int(m.get("wickets", 0)) for m in chart))
@@ -217,15 +219,15 @@ def _recent_chart(page, chart, track):
         if int(m.get("balls_faced", 0)) > 0:
             h = max(4, round(max_bar * runs / run_max))
             d.rounded_rectangle((cx - 24, base_y - h, cx - 5, base_y), radius=4, fill=_tier(runs))
-            ti._text(d, (cx - 15, base_y - h - 4), runs, 15, WHITE, "mb")
+            ti._text(d, (cx - 15, base_y - h - 4), runs, 17, WHITE, "mb")
         if int(m.get("balls_bowled", 0)) > 0:
             h = max(4, round(max_bar * wickets / wk_max))
             d.rounded_rectangle((cx + 5, base_y - h, cx + 24, base_y), radius=4, fill=VIOLET if wickets else track)
-            ti._text(d, (cx + 15, base_y - h - 4), wickets, 15, VIOLET if wickets else MUTED, "mb")
+            ti._text(d, (cx + 15, base_y - h - 4), wickets, 17, VIOLET if wickets else MUTED, "mb")
         opp = str(m.get("opponent") or "").strip()
         words = opp.replace("-", " ").split()
         tag = ("".join(w[0] for w in words[:3]) if len(words) > 1 else opp[:3]).upper() or f"#{i + 1}"
-        ti._text(d, (cx, base_y + 11), tag, 13, MUTED, "mt")
+        ti._text(d, (cx, base_y + 11), tag, 15, MUTED, "mt")
 
 
 def _fantasy_card(page, box, stats, ranks, track):
@@ -260,7 +262,7 @@ def _fantasy_card(page, box, stats, ranks, track):
         x = left + i * slot
         ti._profile_text(d, (x, y1 + 154), ti._num(value, 1), slot - 16, 31, 17)
         share = f"{(100 * part / total) if total else 0:.0f}%"
-        ti._profile_text(d, (x, y1 + 189), f"{label}  ·  {share}", slot - 12, 14, 12, color, kind="bold")
+        ti._profile_text(d, (x, y1 + 189), f"{label}  ·  {share}", slot - 12, 16, 12, color, kind="bold")
 
 
 def render(member, rows, *, avatar=None, team_logo=None, team_color=None, team_name=None, guild_name=None,
@@ -282,9 +284,11 @@ def render(member, rows, *, avatar=None, team_logo=None, team_color=None, team_n
     surfaces = [((48, 70, 1552, 226), None), ((48, 622, 957, 852), None), (fantasy_box, GOLD)]
     surfaces.extend((box, category[-1]) for box, category in zip(boxes, cats))
     for box, accent in surfaces:
-        panel(image, box, ti._mix(theme["accent"], accent, .42) if accent else theme["accent"],
+        panel(image, box, ti._mix(theme["accent"], accent, .62) if accent else theme["accent"],
               radius=19, featured=accent is None)
     page.d = ImageDraw.Draw(image)
+    for (x1, y1, _, _), category in zip(boxes, cats):      # a short category tab on each card's top edge
+        page.d.rounded_rectangle((x1 + 27, y1, x1 + 99, y1 + 5), radius=2, fill=category[-1])
     art.header(page.image, "PLAYER PROFILE", competition_label, theme["accent"])
     name = str(getattr(member, "name", "PLAYER"))
     _identity(page, name, str(team_name or "NO TEAM CONNECTED").upper(), avatar, track, stats)
@@ -294,8 +298,8 @@ def render(member, rows, *, avatar=None, team_logo=None, team_color=None, team_n
     _fantasy_card(page, fantasy_box, stats, ranks, track)
 
     ti._profile_text(page.d, (60, 875), f"{(guild_name or 'GOOGLI MANAGER').upper()}  •  PLAYER PROFILE",
-                     930, 13, 12, DIM, kind="bold")
-    ti._text(page.d, (1540, 875), "GENERATED FROM RECORDED LEAGUE STATS", 13, DIM, "rt")
+                     930, 15, 12, STEEL, kind="bold")
+    ti._text(page.d, (1540, 875), "GENERATED FROM RECORDED LEAGUE STATS", 15, STEEL, "rt")
     out = io.BytesIO()
     page.image.save(out, format="PNG", optimize=False, compress_level=1)
     out.seek(0)

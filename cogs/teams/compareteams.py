@@ -32,6 +32,7 @@ from cogs.statistics.h2h import (
 from cogs.rendering.versus_image import (
     BAT_COLOR, BOWL_COLOR, FIELD_COLOR, RECORD_COLOR, render_compare_page, render_compare_pages, stat_row,
 )
+from cogs.tournaments import comp_settings
 
 USAGE = (
     "Usage: `+compareteams Team A | Team B`  (or `Team A vs Team B`)\n"
@@ -553,8 +554,26 @@ class CompareTeams(commands.Cog):
         wins = int(standing["won"])
         return played, wins, (wins / played * 100 if played else None), int(standing["points"])
 
-    def _groups(self, a, b, avg_b=False):
-        """The four comparison cards. avg_b: side B is a per-team average, so its counts show a decimal."""
+    def _fielding_enabled(self, guild_id):
+        """The catches ON/OFF setting of the competition whose stats the comparison shows."""
+        return comp_settings.fielding_enabled(self.bot.db, guild_id, "MAIN TOURNAMENT")
+
+    @staticmethod
+    def _played_shown(side, decided):
+        """Matches played as the points table counts them (ties and no results included)."""
+        if side.get("played_shown") is not None:
+            return side["played_shown"]
+        standing = side.get("standing")
+        if not standing:
+            return decided
+        return decided + int(standing.get("tied", 0)) + int(standing.get("no_results", 0))
+
+    def _groups(self, a, b, avg_b=False, fielding_enabled=True):
+        """The comparison cards. avg_b: side B is a per-team average, so its counts show a decimal.
+
+        With catches off there is no fielding card, fantasy points leave out catches and drops
+        and move to the record card.
+        """
         ta, tb = a["totals"], b["totals"]
 
         def pick(side, value, condition=True):
@@ -594,11 +613,19 @@ class CompareTeams(commands.Cog):
         pa, wa, ra, pta = self._record(a)
         pb, wb, rb, ptb = self._record(b)
         record = [
-            count("Played", pa, pb, None),
+            count("Played", self._played_shown(a, pa), self._played_shown(b, pb), None),
             count("Wins", wa, wb),
             stat_row("Win rate", ra, rb, "pct", "high"),
             count("Points", pta, ptb),
         ]
+        if not fielding_enabled:
+            fa, fb = (side["fantasy"] - (side["catches"] * 5 - side["drops"] * 10) for side in (a, b))
+            record.append(count("Fantasy pts", fa, fb))
+            return [
+                {"title": "BATTING", "color": BAT_COLOR, "rows": batting},
+                {"title": "BOWLING", "color": BOWL_COLOR, "rows": bowling},
+                {"title": "RECORD & FANTASY", "color": RECORD_COLOR, "rows": record},
+            ]
         return [
             {"title": "BATTING", "color": BAT_COLOR, "rows": batting},
             {"title": "BOWLING", "color": BOWL_COLOR, "rows": bowling},
@@ -626,13 +653,15 @@ class CompareTeams(commands.Cog):
             "sub": sub, "number": player[key],
         }
 
-    def _leaders(self, guild, a, b):
+    def _leaders(self, guild, a, b, fielding_enabled=True):
         leaders = []
-        for label, color, key in (
+        categories = [
             ("TOP RUN SCORER", BAT_COLOR, "runs"),
             ("TOP WICKET TAKER", BOWL_COLOR, "wickets"),
-            ("TOP FIELDER", FIELD_COLOR, "catches"),
-        ):
+        ]
+        if fielding_enabled:
+            categories.append(("TOP FIELDER", FIELD_COLOR, "catches"))
+        for label, color, key in categories:
             leaders.append({
                 "label": label, "color": color,
                 "a": self._leader(guild, a, key, key), "b": self._leader(guild, b, key, key),
@@ -717,7 +746,7 @@ class CompareTeams(commands.Cog):
         def mean(key):
             return sum(x[key] for x in numbers) / n
 
-        record = None
+        record = played_shown = None
         standings = [x["standing"] for x in numbers if x["standing"]]
         if standings:
             played = sum(int(s["won"]) + int(s["lost"]) for s in standings)
@@ -725,11 +754,12 @@ class CompareTeams(commands.Cog):
             m = len(standings)
             record = (played / m, wins / m, wins / played * 100 if played else None,
                       sum(int(s["points"]) for s in standings) / m)
+            played_shown = (played + sum(int(s.get("tied", 0)) + int(s.get("no_results", 0)) for s in standings)) / m
         return {
             "name": "All teams", "logo": None, "color": None, "standing": None,
             "roster": f"AVERAGE OF {n} TEAMS", "has_rows": True, "totals": totals,
             "highest": mean("highest"), "catches": mean("catches"), "drops": mean("drops"),
-            "fantasy": mean("fantasy"), "record": record,
+            "fantasy": mean("fantasy"), "record": record, "played_shown": played_shown, "average": True,
         }
 
     async def _run_overall(self, ctx, query=None):
@@ -765,8 +795,8 @@ class CompareTeams(commands.Cog):
             b["color"] = contrasting_overall_color(await overall_color_for(self.bot, ctx), a["color"])
             data = {
                 "a": {k: a[k] for k in ("name", "logo", "color", "standing", "roster")},
-                "b": {k: b[k] for k in ("name", "logo", "color", "standing", "roster")},
-                "groups": self._groups(a, b, avg_b=True),
+                "b": {k: b[k] for k in ("name", "logo", "color", "standing", "roster", "average")},
+                "groups": self._groups(a, b, avg_b=True, fielding_enabled=self._fielding_enabled(ctx.guild.id)),
                 "leaders": [], "meetings": [], "guild": display_brand(ctx.guild), "caption": "Vs all teams",
             }
             png = (await render_png(render_compare_pages, data, True))[0]
@@ -833,11 +863,12 @@ class CompareTeams(commands.Cog):
             a, b = await self._side(ctx, first), await self._side(ctx, second)
             meetings = self._meetings(ctx.guild.id, a["name"], b["name"])
             prediction = predict(a, b)
+            fielding_on = self._fielding_enabled(ctx.guild.id)
             data = {
                 "a": {k: a[k] for k in ("name", "logo", "color", "standing", "roster")},
                 "b": {k: b[k] for k in ("name", "logo", "color", "standing", "roster")},
-                "groups": self._groups(a, b),
-                "leaders": self._leaders(ctx.guild, a, b),
+                "groups": self._groups(a, b, fielding_enabled=fielding_on),
+                "leaders": self._leaders(ctx.guild, a, b, fielding_on),
                 "meetings": meetings[:4],
                 "win_prob": prediction,
                 "guild": display_brand(ctx.guild),

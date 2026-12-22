@@ -9,8 +9,8 @@ from cogs.rendering.teaminfo_image import (
     DIM, LOSS, MUTED, W, WHITE, WIN, _clip, _fit, _open, _paste, _pill, _round_image, _tag, _text, font,
 )
 from cogs.rendering.versus_image import (
-    BAT_COLOR, BOWL_COLOR, EDGE, FIELD_COLOR, INK, RECORD_COLOR, TRACK, _draw_row, _footer,
-    _title, _verdict, fmt_value, pick_sides, stat_row,
+    BAT_COLOR, BOWL_COLOR, EDGE, FIELD_COLOR, INK, RECORD_COLOR, TRACK, _ComparisonCanvas, _draw_row, _footer,
+    _hero_name, _title, _verdict, fmt_value, pick_sides, stat_row,
 )
 from cogs.rendering.xi_image import BOX, _badge, _rating_color
 
@@ -52,7 +52,11 @@ def _role_text(p):
 def render_compare_players(data):
     A, B = data["a"], data["b"]
     pa, pb = A["p"], B["p"]
-    c = _canvas(A.get("color"), B.get("color"))
+    # The split role-colour canvas of +h2h. pick_sides also covers a player without a team colour.
+    c = _ComparisonCanvas(*pick_sides(A.get("color"), B.get("color")))
+    fielding = data.get("fielding_enabled", True)
+    fantasy_a, fantasy_b = (p["fantasy"] if fielding else p["fantasy"] - (p["catches"] * 5 - p["drops"] * 10)
+                            for p in (pa, pb))
     rows = {
         "BATTING": (BAT_COLOR, [
             stat_row("Runs", pa["runs"], pb["runs"]),
@@ -68,14 +72,20 @@ def render_compare_players(data):
             stat_row("Bowling SR", _f(pa["bowl_sr"]), _f(pb["bowl_sr"]), "num1", better="low"),
             stat_row("Wkts / match (L5)", _f(pa["r_wpm"]), _f(pb["r_wpm"]), "num2"),
         ]),
-        "FIELDING & FORM": (FIELD_COLOR, [
+    }
+    if fielding:
+        rows["FIELDING & FORM"] = (FIELD_COLOR, [
             stat_row("Catches", pa["catches"], pb["catches"]),
             stat_row("Catch rate", _f(pa["catch_eff"], 0), _f(pb["catch_eff"], 0), "pct"),
             stat_row("Drops", pa["drops"], pb["drops"], better="low"),
-            stat_row("Fantasy pts", pa["fantasy"], pb["fantasy"]),
+            stat_row("Fantasy pts", fantasy_a, fantasy_b),
             stat_row("Form rating", pa["form"], pb["form"], "int"),
-        ]),
-    }
+        ])
+    else:
+        rows["FANTASY & FORM"] = (RECORD_COLOR, [
+            stat_row("Fantasy pts", fantasy_a, fantasy_b),
+            stat_row("Form rating", pa["form"], pb["form"], "int"),
+        ])
     gap, left, right = 20, 50, 1550
     tw = (right - left - gap * 2) // 3
     boxes = [(left + i * (tw + gap), 392, left + i * (tw + gap) + tw, 800) for i in range(3)]
@@ -90,19 +100,21 @@ def render_compare_players(data):
         _avatar(c, who, 190, (ax, 40), accent)
         tx = ax + 190 + 26 if left_side else ax - 26
         anchor = "la" if left_side else "ra"
-        _name(d, who["name"], tx, 62, 400, 52, anchor)
+        _hero_name(d, tx, 62, who["name"].upper(), 390, 52, anchor)
         _team_pill(d, tx if left_side else tx, 136, who.get("team"), accent, "la" if left_side else "ra")
         _text(d, (tx, 190), f"{_role_text(who['p'])}  •  {who['p']['style'].upper()}", 15, MUTED, anchor)
         _text(d, (tx, 214), f"{who['p']['matches']} MATCHES", 15, DIM, anchor)
     _title(d, (W // 2, 120), "VS", 44, MUTED, "mm", "head")
     big_a, big_b = pa["value"], pb["value"]
-    _title(d, (W // 2 - 70, 188), f"{big_a:.0f}", 70, c.a if big_a >= big_b else MUTED, "rm", "head")
-    _title(d, (W // 2 + 70, 188), f"{big_b:.0f}", 70, c.b if big_b > big_a else MUTED, "lm", "head")
+    _title(d, (W // 2 - 70, 188), f"{big_a:.0f}", 70, c.a if round(big_a) >= round(big_b) else MUTED, "rm", "head")
+    _title(d, (W // 2 + 70, 188), f"{big_b:.0f}", 70, c.b if round(big_b) >= round(big_a) else MUTED, "lm", "head")
     _text(d, (W // 2, 244), "OVERALL RATING", 13, DIM, "mm")
 
     # rating strip: five columns, both values, winner lit
     cols = [("BATTING", "bat"), ("BOWLING", "bowl"), ("FIELDING", "field"), ("FORM", "form"), ("FANTASY", "fantasy_rating")]
-    step = (1500 - 40) / 5
+    if not fielding:
+        cols = [col for col in cols if col[1] != "field"]
+    step = (1500 - 40) / len(cols)
     for i, (label, key) in enumerate(cols):
         cx = 70 + step * i + step / 2
         va, vb = pa.get(key), pb.get(key)
@@ -111,7 +123,7 @@ def render_compare_players(data):
             if val is None:
                 _text(d, (cx + dx, 328), "—", 34, DIM, "mm", "head")
             else:
-                win = other is None or val > other
+                win = other is None or round(val) >= round(other)
                 _text(d, (cx + dx, 328), f"{val:.0f}", 38, col if win else MUTED, "mm", "head")
         _text(d, (cx, 328), "|", 24, EDGE, "mm")
 
@@ -121,7 +133,7 @@ def render_compare_players(data):
         d.ellipse((x1 + 24, y1 + 25, x1 + 36, y1 + 37), fill=color)
         _text(d, (x1 + 48, y1 + 20), label, 22, color, "la", "head")
         for i, row in enumerate(rws):
-            _draw_row(d, x1, x2, y1 + 62 + i * 70, row, c.a, c.b, pad=24)
+            _draw_row(d, x1, x2, y1 + 62 + i * (70 if len(rws) > 2 else 120), row, c.a, c.b, pad=24, quiet=True)
             v = _verdict(row)
             wins_a += v > 0
             wins_b += v < 0
@@ -135,7 +147,7 @@ def render_compare_players(data):
     _pill(d, W // 2 - pw // 2, 812, text, 20, fill=(c.a if wins_a > wins_b else c.b) if wins_a != wins_b else None,
           fg=INK if wins_a != wins_b else WHITE, outline=None if wins_a != wins_b else EDGE, pad=22, h=44)
     _footer(c, f"GOOGLI MANAGER  •  PLAYER COMPARISON  •  {A['name']} vs {B['name']}"[:90], data.get("guild"))
-    return report_png(c.image, "PLAYER COMPARISON", data.get("guild"), c.a)
+    return report_png(c.image, "PLAYER COMPARISON", data.get("guild"), c.a, secondary=c.b)
 
 
 # =========================================================================== +form
@@ -417,7 +429,7 @@ def render_strengths(data):
 
 def render_whatif(data):
     A, B = data["a"], data["b"]
-    c = _canvas(A.get("color"), B.get("color"))
+    c = ReportCanvas(*pick_sides(A.get("color"), B.get("color")))   # a missing colour gets its own fallback
     c.card((50, 30, 1550, 290), 26)
     c.card((50, 310, 790, 700), 24)
     c.card((810, 310, 1550, 700), 24)

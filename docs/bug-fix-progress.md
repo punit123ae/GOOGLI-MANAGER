@@ -38,3 +38,23 @@
 - Team Comparison retains the active roster benchmark when a player has too few recorded chances to rank. Server Overview counts players with recorded catch outcomes and gives equal results the same rank.
 - Both test designs show unavailable catch rates as a dash. The first design no longer reports a zero drop cost when nothing was tracked, and the preview buttons highlight the selected design.
 - Inspected all three live reports at 1600 × 900 and 414 px wide. Regression coverage includes competition selection, access, catches changes, sparse data, missing avatars and tied ranks.
+
+## Phase 4: player profile, team profile and comparison graphics
+
+- Kept the approved team profile overview, team stats and tournament history layouts, the header, role-colour backgrounds and portrait frames.
+- Design 6: larger small labels for phones, stronger category tints with a top tab. The recent-form average now divides by innings batted, not matches, and the window is labelled in matches.
+- Comparisons: long player and team names wrap onto two lines; losing bars are dimmed and information-only rows have an empty track. `+compareplayers` uses the split role-colour canvas, and a player without a team colour gets a distinct fallback (`+whatif` too).
+- Fixed: tied and no-result form entries were drawn as losses; the right-hand team's form read newest to oldest; long names cut the second count from the `+h2h` match summary; page-header names were cut before they were shrunk; `+compareteams` "Played" omitted ties and no results; equal ratings in `+compareplayers` favoured one side.
+- `+h2h`, `+h2h all`, `+compareplayers`, `+compareteams` and `+ctall` now follow the main tournament's catches setting: no fielding section, and fantasy points leave out catches and drops.
+- Squad cards label the high score `HS` so the column no longer shrinks its caption.
+
+### Open decisions
+
+- Win probability (`cogs/teams/compareteams.py`, `predict`, shared with predictions and match previews) and the player overall rating (`cogs/teams/xi_engine.py`) still weigh recorded fielding when catches are off.
+- `+compareplayers` treats batting strike rate as information only (`cogs/rendering/insights_image.py`); `+h2h` and `+compareteams` count a higher value as a win.
+- Team comparison win rate is won / (won + lost); the team profile also counts ties in the denominator.
+
+### Verification
+
+- 447 tests passed on Python 3.13 and 3.12. Startup loaded 50 extensions and 328 commands; the registry is identical to the previous release.
+- Inspected production renderer output from synthetic data at full size and 414 px wide, including long names, missing colours, and catches off.
