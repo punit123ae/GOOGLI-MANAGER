@@ -37,6 +37,7 @@ async def main():
                        'randomplayeroftheday', 'setmvp')
             assert all(bot.get_command(name) is None for name in removed), 'Retired command still registered'
             assert all(bot.get_command(name) is not None for name in ('as', 'stats', 'lb', 'lbh', 'testlb', 'scanbatcatches', 'syncteamroles', 'setteamrole')), 'Required command missing'
+            assert bot.get_command('premiumlb') is bot.get_command('lbh'), 'Premium leaderboard alias missing'
             assert bot.get_command('fdstats') is bot.get_command('fieldingstats') is not None, 'Fielding alias missing'
             assert bot.get_cog('BallTrack') is not None, 'Ball tracking cog missing'
             assert bot.get_cog('Predictions') is not None, 'Predictions cog missing'

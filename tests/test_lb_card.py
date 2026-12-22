@@ -6,7 +6,8 @@ from unittest.mock import patch
 from PIL import Image, ImageDraw
 
 from cogs.lb import LAST_GATE_METRICS, METRICS, PAGE_SIZE
-from cogs.lb_card import _form, _split_value, _trend, render_card
+from cogs.lb_card import _form, _personal_accent, _podium, _split_value, _trend, render_card
+from cogs.premium_image import FANTASY
 from cogs.lb_compact import render_card as render_compact
 
 
@@ -76,6 +77,42 @@ class LeaderboardCardTests(unittest.TestCase):
         with patch.object(draw, "text", wraps=draw.text) as text:
             _trend(draw, 0, 6, ["100/4", "123/10"], (255, 196, 64), wide=True)
         self.assertEqual([call.args[1] for call in text.call_args_list], ["100/4", "123/10"])
+
+    def test_fantasy_podium_separates_form_name_and_large_decimal_total(self):
+        draw_text = ImageDraw.ImageDraw.text
+        observed = {}
+
+        def capture(draw, xy, value, *args, **kwargs):
+            if value in ("beast_highonlife", "East Bay Players", "123/10", "98765.43", "FANTASY POINTS"):
+                observed[value] = draw.textbbox(xy, value, font=kwargs["font"], anchor=kwargs["anchor"])
+            return draw_text(draw, xy, value, *args, **kwargs)
+
+        for rank, box in ((1, (0, 0, 672, 313)), (2, (0, 0, 543, 285))):
+            with self.subTest(rank=rank):
+                observed.clear()
+                item = entry(rank, name="beast_highonlife", team="East Bay Players",
+                             value="98765.43", recent="LAST 5 R/W  123/10 · 95/4 · 48/3 · 72/1 · 0/0")
+                with patch.object(ImageDraw.ImageDraw, "text", capture):
+                    _podium(Image.new("RGB", box[2:]), box, item, FANTASY, "FANTASY POINTS", None)
+                score = observed["98765.43"]
+                self.assertLess(observed["123/10"][2], score[0])
+                self.assertLess(observed["East Bay Players"][3], score[1])
+                self.assertLessEqual(score[3], observed["FANTASY POINTS"][1])
+                for left, top, right, bottom in observed.values():
+                    self.assertTrue(0 <= left < right <= box[2] and 0 <= top < bottom <= box[3])
+
+    def test_requester_badges_and_off_page_footer(self):
+        team = entry(12, is_team=True, team=None, support=[])
+        viewer = {"rank": 12, "value": "12", "team_color": (38, 124, 229)}
+        with patch("cogs.premium_image.caption") as caption, patch("cogs.premium_image.put") as put:
+            render_card("Cup", "Team Fielding", "Most Catches as a Team", [team], 2, 2, 12, you=viewer)
+            self.assertIn("YOUR TEAM", [c.args[2] for c in caption.call_args_list])
+            self.assertFalse(any(str(c.args[2]).startswith("YOUR RANK") for c in put.call_args_list))
+            put.reset_mock()
+            render_card("Cup", "Team Fielding", "Most Catches as a Team", [], 1, 2, 12, you=viewer)
+            self.assertTrue(any("YOUR RANK  #12" in str(c.args[2]) for c in put.call_args_list))
+        self.assertNotEqual(_personal_accent(viewer, FANTASY), FANTASY)
+        self.assertEqual(_personal_accent({"team_color": (98, 98, 98)}, FANTASY), FANTASY)
 
 
 if __name__ == "__main__":

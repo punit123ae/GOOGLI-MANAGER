@@ -1,176 +1,223 @@
-"""Googli Manager fielding reports for the overview, player and team pages."""
+"""Fielding reports for the three named +fdstats views."""
 
 from PIL import ImageDraw
 
 from . import premium_image as art
-from . import teaminfo_image as ti
 
 W, H = 1600, 900
-MINT = art.FIELD
-EDGE = art.mix(art.INK, MINT, .42)
-
-
-def _metric(draw, x, y, label, value, size=55, color=art.WHITE, width=256):
-    art.caption(draw, (x, y), label, 19, art.MUTED, width=width)
-    art.put(draw, (x, y + 29), value, size, color, "lt", "heavy", width=width, minimum=28)
+MINT, DROP = art.FIELD, (255, 144, 139)
+EDGE = art.mix(art.INK, MINT, .47)
+TRACK = (32, 47, 54)
+ASSIST = (130, 166, 194)
 
 
 def _rate(caught, dropped, pct):
     return f"{pct:.2f}%" if caught + dropped else "—"
 
 
-def _gauge(image, center, caught, dropped, pct, *, diameter=153):
-    cx, cy = center
-    track = art.mix(art.INK, MINT, .22)
-    ring = ti._donut(diameter, pct / 100, MINT, track, 7)
-    ti._paste(image, ring, (cx - diameter // 2, cy - diameter // 2))
-    d = ImageDraw.Draw(image)
-    art.put(d, (cx, cy - 10), _rate(caught, dropped, pct), 35, art.WHITE, "mm", "heavy", width=diameter - 16)
-    art.caption(d, (cx, cy + 21), "CATCH RATE", 14, art.MUTED, "mm")
-
-
 def _panel(image, box, *, featured=False):
-    art.place_surface(image, box, art.surface(box, EDGE if not featured else art.mix(EDGE, MINT, .24),
-                                              featured=featured))
+    edge = art.mix(EDGE, MINT, .27) if featured else EDGE
+    art.place_surface(image, box, art.surface(box, edge, featured=featured))
 
 
-def _leader_rows(image, rows, *, y, height, show_efficiency):
-    d = ImageDraw.Draw(image)
-    for i, row in enumerate(rows):
-        yy = y + i * height
-        active = row.get("me") and show_efficiency
-        if i:
-            d.line((65, yy, 1535, yy), fill=art.mix(art.INK, MINT, .15))
-        if active:
-            d.line((65, yy + 10, 65, yy + height - 10), fill=MINT, width=2)
-        cy = yy + height // 2
-        art.put(d, (83, cy), f"{row['rank']:02}", 30, MINT if active else art.MUTED, "lm", "heavy")
-        art.avatar(image, (157, cy), min(46, height - 13), row["name"], EDGE, row.get("avatar"))
-        art.put(d, (202, cy), row["name"], 32, art.WHITE, "lm", "heavy", width=899)
-        art.put(d, (1350 if show_efficiency else 1520, cy), row["caught"], 36, MINT, "rm", "heavy", width=154)
-        if show_efficiency:
-            art.put(d, (1520, cy), _rate(row["caught"], row["dropped"], row["efficiency"]),
-                    28, art.WHITE, "rm", width=160)
+def _measure(draw, x, y, label, value, width, *, size=47, color=art.WHITE):
+    art.caption(draw, (x, y), label, 17, art.MUTED, width=width)
+    art.put(draw, (x, y + 28), value, size, color, "lt", "heavy", width=width, minimum=23)
 
 
-def _identity(image, data, *, cy=168):
-    name = data["name"]
-    art.avatar(image, (142, cy), 127, name, EDGE, data.get("avatar"), data.get("logo"))
-    d = ImageDraw.Draw(image)
-    art.put(d, (237, cy - 20 if data.get("team") else cy), name, 53, art.WHITE, "lm", "heavy", width=573, minimum=28)
-    if data.get("team"):
-        art.caption(d, (238, cy + 31), data["team"], 24, art.MUTED, "lm", width=565)
-
-
-def _overview(image, data):
-    _panel(image, (48, 154, 1504, 268), featured=True)
-    d = ImageDraw.Draw(image)
-    art.put(d, (48, 79), "Fielding overview", 53, art.WHITE, "lt", "heavy")
-    art.caption(d, (1552, 110), data["guild"], 23, art.MUTED, "rm", width=560)
-    _metric(d, 85, 208, "CATCHES CAUGHT", data["caught"], 116, MINT, width=370)
-    _metric(d, 504, 246, "CATCHES DROPPED", data["dropped"], 64)
-    _metric(d, 837, 246, "PLAYERS TRACKED", data["tracked"], 64)
-    _gauge(image, (1372, 287), data["caught"], data["dropped"], data["efficiency"], diameter=184)
-
-    art.put(d, (48, 469), "Top fielders", 37, art.WHITE, "lt", "heavy")
-    if data["leaders"]:
-        art.caption(d, (1520, 515), "CAUGHT", 17, MINT, "rt")
-        _panel(image, (48, 545, 1504, len(data["leaders"]) * 88))
-        _leader_rows(image, data["leaders"], y=545, height=88, show_efficiency=False)
-    else:
-        art.caption(d, (49, 528), "No catches recorded in this competition.", 25)
+def _bar(draw, x, y, w, h, parts, scale):
+    """Stack recorded counts on a shared scale; an empty count stays an empty track."""
+    draw.rounded_rectangle((x, y, x + w, y + h), radius=h // 2, fill=TRACK)
+    if not scale:
+        return
+    used = 0
+    for value, color in parts:
+        start = x + round(w * used / scale)
+        used += value
+        end = x + round(w * used / scale)
+        if end > start:
+            draw.rectangle((start, y, end - 1, y + h), fill=color)
 
 
 def _player(image, data):
-    _panel(image, (48, 81, 1504, 216), featured=True)
-    _identity(image, data, cy=188)
+    name, team = data["name"], data.get("team")
+    art.avatar(image, (104, 148), 96, name, MINT, data.get("avatar"), data.get("logo"))
     d = ImageDraw.Draw(image)
-    _metric(d, 847, 128, "CAUGHT", data["caught"], 75, MINT, width=173)
-    _metric(d, 1041, 128, "DROPPED", data["dropped"], 75, width=173)
-    _gauge(image, (1383, 188), data["caught"], data["dropped"], data["efficiency"], diameter=154)
+    art.put(d, (177, 106 if team else 129), name, 60, art.WHITE, "lt", "heavy", width=1335, minimum=27)
+    if team:
+        art.caption(d, (180, 177), team, 23, art.MUTED, width=1300)
 
-    art.put(d, (48, 337), "Recent matches", 40, art.WHITE, "lt", "heavy")
-    tracked, cost = data["drop_cost"]
-    if tracked:
-        art.put(d, (1552, 348), f"{cost} runs cost from {tracked} tracked {'drop' if tracked == 1 else 'drops'}",
-                23, art.MUTED, "rt", width=554)
+    caught, dropped = data["caught"], data["dropped"]
+    chances = caught + dropped
     recent = data["recent"]
+    tracked, cost = data["drop_cost"]
+    _panel(image, (48, 232, 456, 614 if recent or tracked else 470), featured=True)
+    rate = _rate(caught, dropped, data["efficiency"])
+    art.caption(d, (80, 268), "CATCH EFFICIENCY", 21, art.mix(MINT, art.WHITE, .27))
+    art.put(d, (74, 317), rate, 103, art.WHITE, "lt", "heavy", width=387, minimum=56)
+    _bar(d, 80, 430, 391, 13, ((caught, MINT), (dropped, DROP)), chances)
+    for x, label, value, color in ((80, "CAUGHT", caught, MINT), (215, "DROPPED", dropped, DROP),
+                                   (350, "CHANCES", chances, art.WHITE)):
+        _measure(d, x, 495, label, value, 117, size=45, color=color)
+    if recent or tracked:
+        d.line((80, 621, 471, 621), fill=art.mix(art.INK, MINT, .25))
+    if recent:
+        taken, drops, eff = data["recent_totals"]
+        width = 183 if tracked else 383
+        _measure(d, 80, 651, "RECENT CATCH RATE", _rate(taken, drops, eff), width,
+                 size=44 if tracked else 57, color=MINT)
+        art.caption(d, (80, 746), f"Last {len(recent)} recorded {'match' if len(recent) == 1 else 'matches'}",
+                    20, art.MUTED, width=width)
+    if tracked:
+        x, width = (279, 192) if recent else (80, 383)
+        _measure(d, x, 651, "RUNS COST BY DROPS", cost, width, size=44 if recent else 57, color=DROP)
+        art.caption(d, (x, 746), f"{tracked} tracked {'drop' if tracked == 1 else 'drops'}",
+                    20, art.MUTED, width=width)
+    elif not recent and not chances:
+        art.caption(d, (80, 626), "No catch attempts recorded.", 23, art.MUTED, width=383)
+
+    _panel(image, (529, 232, 1023, 614 if recent else 230))
+    art.put(d, (562, 264), "Recent matches", 39, art.WHITE, "lt", "heavy")
     if not recent:
-        art.caption(d, (49, 405), "No match records yet.", 25)
+        art.caption(d, (562, 337), "No match records yet.", 24)
         return
 
-    for x, label in ((75, "MATCH"), (975, "CAUGHT"), (1230, "DROPPED"), (1517, "CHANCES")):
-        art.caption(d, (x, 399), label, 17, MINT if label == "CAUGHT" else art.MUTED,
-                    "lt" if label == "MATCH" else "rt")
-    top, height = 430, 66
-    _panel(image, (48, top, 1504, len(recent) * height))
-    d = ImageDraw.Draw(image)
+    top, step = 354, 75
+    for x, label, color, anchor in ((562, "OPPONENT OR DATE", art.MUTED, "lt"),
+                                     (958, "ATTEMPTS", art.MUTED, "lt"), (1265, "CAUGHT", MINT, "rt"),
+                                     (1385, "DROPPED", DROP, "rt"), (1517, "CHANCES", art.MUTED, "rt")):
+        art.caption(d, (x, 326), label, 17, color, anchor)
+    scale = max(match["chances"] for match in recent)
     for i, match in enumerate(recent):
-        y = top + i * height
-        if i:
-            d.line((65, y, 1535, y), fill=art.mix(art.INK, MINT, .15))
+        y = top + step * i
+        d.line((561, y, 1519, y), fill=art.mix(art.INK, MINT, .19))
         opponent = match.get("opponent")
-        art.put(d, (74, y + 33), f"vs {opponent}" if opponent else match["date"],
-                30, art.WHITE, "lm", "heavy", width=640)
+        date = match["date"]
+        art.put(d, (562, y + (25 if opponent else 37)), opponent or date, 27, art.WHITE, "lm", "heavy",
+                width=372, minimum=18)
         if opponent:
-            art.caption(d, (797, y + 33), match["date"], 18, art.MUTED, "rm")
-        for x, value, color in ((975, match["caught"], MINT), (1230, match["dropped"], art.WHITE),
-                                (1517, match["chances"], art.WHITE)):
-            art.put(d, (x, y + 33), value, 32, color, "rm", "heavy", width=163)
-    taken, dropped, eff = data["recent_totals"]
-    art.put(d, (51, top + len(recent) * height + 30),
-            f"LAST {len(recent)}   ·   {taken} caught   ·   {dropped} dropped   ·   {_rate(taken, dropped, eff)} catch rate",
-            23, art.MUTED, width=1450)
+            art.caption(d, (562, y + 48), date, 17, art.MUTED, "lm", width=372)
+        taken, drops, chances = match["caught"], match["dropped"], match["chances"]
+        parts = ((taken, MINT), (drops, DROP), (chances - taken - drops, ASSIST))
+        _bar(d, 958, y + 32, 198, 10, parts, scale)
+        for x, value, color in ((1265, taken, MINT), (1385, drops, DROP), (1517, chances, art.WHITE)):
+            art.put(d, (x, y + 38), value, 31, color, "rm", "heavy", width=103)
+    taken, drops, _ = data["recent_totals"]
+    y = top + step * len(recent)
+    d.line((561, y, 1519, y), fill=art.mix(art.INK, MINT, .30))
+    art.put(d, (562, y + 23), f"LAST {len(recent)}", 21, art.WHITE, "lt", "heavy")
+    art.put(d, (726, y + 23), f"{taken} caught  ·  {drops} dropped", 20, art.MUTED, width=773)
+
+
+def _compare(draw, x, y, heading, yours, team, *, pct):
+    maximum = 100 if pct else max(yours, team)
+    art.caption(draw, (x, y), heading, 17, art.mix(MINT, art.WHITE, .23))
+    for offset, (label, value, color) in enumerate((("Player", yours, MINT), ("Team", team, ASSIST))):
+        yy = y + 36 + offset * 43
+        art.put(draw, (x, yy), label, 20, art.MUTED, "lm")
+        _bar(draw, x + 82, yy - 4, 260, 9, ((value, color),), maximum)
+        val = f"{value:.2f}%" if pct else f"{value:.2f}".rstrip("0").rstrip(".")
+        art.put(draw, (x + 490, yy), val, 30, art.WHITE, "rm", "heavy", width=132)
 
 
 def _team(image, data):
-    hero = (48, 81, 1504, 212)
-    body = art.surface(hero, EDGE, featured=True)
+    d = ImageDraw.Draw(image)
+    art.put(d, (48, 91), "Team comparison", 56, art.WHITE, "lt", "heavy")
+    if data.get("team"):
+        art.caption(d, (49, 164), data["team"], 25, art.MUTED, width=885)
+    art.avatar(image, (1122, 130), 62, data["name"], MINT, data.get("avatar"), data.get("logo"))
+    art.put(d, (1168, 130), data["name"], 29, art.WHITE, "lm", "heavy", width=380, minimum=20)
+
+    left_w, top = 896, 218
+    _panel(image, (48, top, left_w, 625))
+    _panel(image, (968, top, 584, 625), featured=True)
+    art.put(d, (80, 250), "Ranked fielders", 37, art.WHITE, "lt", "heavy")
+    leaders = data["leaders"]
+    if leaders:
+        for x, label, anchor in ((81, "RANK", "lt"), (212, "PLAYER", "lt"), (724, "CAUGHT", "rt"),
+                                  (915, "CATCH RATE", "rt")):
+            art.caption(d, (x, 320), label, 17, art.MUTED, anchor)
+        for i, row in enumerate(leaders):
+            y = 353 + i * 82
+            if row["me"]:
+                d.rounded_rectangle((75, y + 5, 920, y + 77), radius=10,
+                                    fill=art.mix((20, 30, 39), MINT, .11))
+                d.line((76, y + 18, 76, y + 64), fill=MINT, width=2)
+            else:
+                d.line((78, y, 916, y), fill=art.mix(art.INK, MINT, .21))
+            cy = y + 41
+            art.put(d, (92, cy), f"{row['rank']:02}", 30, MINT if row["me"] else art.MUTED,
+                    "lm", "heavy", width=59)
+            art.avatar(image, (165, cy), 44, row["name"], EDGE, row.get("avatar"))
+            art.put(d, (211, cy), row["name"], 30, art.WHITE, "lm", "heavy", width=456, minimum=19)
+            art.put(d, (724, cy), row["caught"], 37, MINT, "rm", "heavy", width=141)
+            art.put(d, (915, cy), _rate(row["caught"], row["dropped"], row["efficiency"]),
+                    30, art.WHITE, "rm", "heavy", width=177)
+        art.caption(d, (80, 789), f"Ranked by catches, then efficiency and chances. {data['min_chances']}+ chances to qualify.",
+                    18, art.MUTED, width=840)
+    else:
+        reason = "No fielding records qualify for a team rank." if data.get("team") else "No approved team on record."
+        art.caption(d, (81, 321), reason, 23, art.MUTED, width=822)
+
     placement = data.get("placement")
     if placement:
-        art.watermark(body, f"{placement[0]:02}", MINT, size=204, position=(1458, 18))
-    art.place_surface(image, hero, body)
-    _identity(image, data, cy=183)
-    d = ImageDraw.Draw(image)
-    if placement:
         rank, count = placement
-        art.caption(d, (1509, 107), "TEAM PLACEMENT", 18, art.MUTED, "rt")
-        art.put(d, (1509, 141), f"#{rank}", 70, MINT, "rt", "heavy", width=167)
-        art.caption(d, (1509, 225), f"OF {count} RANKED FIELDERS", 18, art.MUTED, "rt")
-    elif not data.get("team"):
-        art.caption(d, (831, 179), "No approved team on record.", 25, art.MUTED, "lm", width=660)
+        art.caption(d, (999, 251), "PLAYER PLACEMENT", 17, art.mix(MINT, art.WHITE, .30))
+        art.put(d, (996, 286), f"#{rank}", 80, MINT, "lt", "heavy", width=244)
+        art.caption(d, (1223, 327), f"OF {count} RANKED", 23, art.MUTED, "lm", width=294)
+    elif data.get("team"):
+        art.put(d, (999, 258), "Unranked", 40, art.WHITE, "lt", "heavy")
+        art.caption(d, (999, 318), f"{data['min_chances']} catch chances are needed to qualify.", 21,
+                    art.MUTED, width=505)
     else:
-        chances = data["caught"] + data["dropped"]
-        subtitle = (f"{chances} chances recorded · {data['min_chances']} needed to rank"
-                    if chances else "No recorded fielding for this player.")
-        art.caption(d, (831, 179), subtitle, 24, art.MUTED, "lm", width=660)
+        art.put(d, (999, 258), "Player totals", 40, art.WHITE, "lt", "heavy")
+    caught, dropped = data["caught"], data["dropped"]
+    third_label, third_value = (("SHARE OF TEAM", f"{data['share']:.2f}%") if placement
+                                else ("CATCH RATE", _rate(caught, dropped, data["efficiency"])))
+    for x, label, value, color in ((999, "CAUGHT", caught, MINT), (1169, "DROPPED", dropped, DROP),
+                                   (1339, third_label, third_value, art.WHITE)):
+        _measure(d, x, 399, label, value, 159, size=39, color=color)
 
-    _panel(image, (48, 313, 1504, 138))
-    step = 239 if placement else 483
-    _metric(d, 74, 340, "CAUGHT", data["caught"], 49, MINT, width=202)
-    _metric(d, 74 + step, 340, "DROPPED", data["dropped"], 49, width=202)
-    _metric(d, 74 + 2 * step, 340, "CATCH RATE",
-            _rate(data["caught"], data["dropped"], data["efficiency"]), 46, width=212)
     if placement:
-        _metric(d, 794, 340, "SHARE OF TEAM CATCHES", f"{data['share']:.2f}%", 46, width=221)
-        _metric(d, 1041, 340, "TEAM AVG / FIELDER", f"{data['average']:.2f}", 46, width=220)
-        _metric(d, 1290, 340, "TEAM CATCH RATE", f"{data['team_efficiency']:.2f}%", 46, width=226)
+        d.line((999, 491, 1519, 491), fill=art.mix(art.INK, MINT, .24))
+        _compare(d, 999, 522, "CATCH EFFICIENCY", data["efficiency"], data["team_efficiency"], pct=True)
+        _compare(d, 999, 671, "CATCHES VS TEAM AVG / FIELDER", caught, data["average"], pct=False)
 
-    if data["leaders"]:
-        art.put(d, (48, 476), "Team fielders", 37, art.WHITE, "lt", "heavy")
-        art.caption(d, (1350, 498), "CAUGHT", 17, MINT, "rt")
-        art.caption(d, (1520, 498), "CATCH RATE", 17, art.MUTED, "rt")
-        _panel(image, (48, 529, 1504, len(data["leaders"]) * 59))
-        _leader_rows(image, data["leaders"], y=529, height=59, show_efficiency=True)
-    if data.get("team"):
-        art.caption(d, (48, 855), f"Ranked by catches, then efficiency · {data['min_chances']}+ chances to rank", 18)
+
+def _overview(image, data):
+    d = ImageDraw.Draw(image)
+    art.put(d, (48, 88), "Server fielding overview", 55, art.WHITE, "lt", "heavy", width=1495)
+    art.caption(d, (49, 159), data["guild"], 24, art.MUTED, width=1495)
+    _panel(image, (48, 214, 1504, 284), featured=True)
+    caught, dropped = data["caught"], data["dropped"]
+    rate = _rate(caught, dropped, data["efficiency"])
+    _measure(d, 83, 255, "CATCH EFFICIENCY", rate, 482, size=93, color=MINT)
+    _bar(d, 84, 399, 444, 15, ((caught, MINT), (dropped, DROP)), caught + dropped)
+    d.line((573, 258, 573, 453), fill=art.mix(art.INK, MINT, .31))
+    for x, label, value, tone in ((642, "CATCHES CAUGHT", caught, MINT), (947, "CATCHES DROPPED", dropped, DROP),
+                                  (1252, "PLAYERS TRACKED", data["tracked"], art.WHITE)):
+        _measure(d, x, 302, label, value, 262, size=72, color=tone)
+
+    art.put(d, (48, 535), "Leading catchers", 40, art.WHITE, "lt", "heavy")
+    leaders = data["leaders"]
+    if not leaders:
+        art.caption(d, (49, 606), "No catches recorded in this competition.", 25)
+        return
+    peak = leaders[0]["caught"]
+    for i, row in enumerate(leaders):
+        x = 48 + i * 509
+        _panel(image, (x, 608, 486, 227))
+        art.caption(d, (x + 25, 631), f"RANK {row['rank']:02}", 17, art.mix(MINT, art.WHITE, .24))
+        art.avatar(image, (x + 57, 719), 63, row["name"], EDGE, row.get("avatar"))
+        art.put(d, (x + 104, 705), row["name"], 29, art.WHITE, "lm", "heavy", width=264, minimum=17)
+        art.caption(d, (x + 105, 734), "CATCHES CAUGHT", 15, art.MUTED)
+        art.put(d, (x + 460, 718), row["caught"], 50, MINT, "rm", "heavy", width=87, minimum=21)
+        _bar(d, x + 25, 794, 436, 9, ((row["caught"], MINT),), peak)
 
 
 def render_report(page, data):
     image = art.backdrop((W, H), MINT).copy()
-    titles = {"overview": "FIELDING STATS", "player": "FIELDING REPORT", "team": "TEAM FIELDING"}
+    titles = {"player": "PLAYER FIELDING", "team": "TEAM COMPARISON", "overview": "SERVER FIELDING"}
     art.header(image, titles[page], data["competition"], MINT)
-    {"overview": _overview, "player": _player, "team": _team}[page](image, data)
-    d = ImageDraw.Draw(image)
-    art.caption(d, (1552, 855), f"PAGE {data['page']} OF {data['pages']}", 18, art.MUTED, "rt")
+    {"player": _player, "team": _team, "overview": _overview}[page](image, data)
     return art.png(image)

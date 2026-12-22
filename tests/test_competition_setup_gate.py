@@ -1,8 +1,11 @@
 """Exercise confirmed setup at the import, permission and leaderboard boundaries."""
+import io
 import sqlite3
 import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock, patch
+
+from PIL import Image
 
 from cogs import comp_settings as settings, competitions as comps
 from cogs import lb, setranking
@@ -163,6 +166,7 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([item["rank"] for item in hd.call_args.args[3]], [11, 12])
 
     async def test_fielding_report_switches_scope_and_respects_changes(self):
+        import discord
         from cogs.fielding import CatchTracker, FieldingCompetitionMenu, FieldingImageView
         tracker = CatchTracker(self.bot)
         self.author.display_name = "The requester"
@@ -174,6 +178,12 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
                            {self.author.id: {"taken": 4, "dropped": 1}})
         view = FieldingImageView(tracker, self.ctx)
         self.addCleanup(view.stop)
+        other = FieldingImageView(tracker, self.ctx, self.member)
+        self.addCleanup(other.stop)
+        self.assertEqual(other.player_button.label, "Player Fielding")
+        self.assertEqual(view.active, "player")
+        self.assertEqual([view.player_button.label, view.team_button.label, view.overview_button.label],
+                         ["My Fielding", "Team Comparison", "Server Overview"])
         self.assertEqual(await view.payload(), (settings.ADMIN_MESSAGE, None))
         menu = next(child for child in view.children if isinstance(child, FieldingCompetitionMenu))
         menu._values = [self.key]
@@ -184,15 +194,70 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
         with patch("cogs.fielding_report.render_report", return_value=b"fielding") as render, \
                 patch("cogs.lb._team_rosters", return_value={}):
             await menu.callback(interaction)
-            _, overview = render.call_args.args
-            self.assertEqual((overview["tracked"], overview["caught"], overview["dropped"]), (1, 4, 1))
-            await view.next_button.callback(interaction)
-            _, player = render.call_args.args
+            key, player = render.call_args.args
+            self.assertEqual(key, "player")
+            self.assertEqual(view.player_button.style, discord.ButtonStyle.primary)
+            self.assertTrue(view.player_button.disabled)
             self.assertEqual([match["caught"] for match in player["recent"]], [4])
             self.assertEqual(player["recent_totals"], (4, 1, 80.0))
+            await view.overview_button.callback(interaction)
+            key, overview = render.call_args.args
+            self.assertEqual(key, "overview")
+            self.assertTrue(view.overview_button.disabled)
+            self.assertFalse(view.player_button.disabled)
+            self.assertEqual((overview["tracked"], overview["caught"], overview["dropped"]), (1, 4, 1))
+            await view.team_button.callback(interaction)
+            self.assertEqual(render.call_args.args[0], "team")
             settings.confirm(self.db, 1, self.key, fielding_enabled=False)
-            await view.next_button.callback(interaction)
+            await view.player_button.callback(interaction)
             self.assertEqual(interaction.message.edit.call_args.kwargs["attachments"], [])
             self.assertEqual(interaction.message.edit.call_args.kwargs["content"],
                              "Catches are disabled for this competition.")
-            self.assertEqual(render.call_count, 2)
+            self.assertEqual(render.call_count, 3)
+
+    async def test_every_metric_reaches_hd_from_real_competition_data(self):
+        from cogs.fielding import CatchTracker
+        tracker = CatchTracker(self.bot)
+        self.author.name = "Requester_with_a_long_username"
+        self.guild.get_member = lambda uid: self.author if uid == self.author.id else None
+        self.guild.get_role = lambda role_id: NS(color=NS(value=1, to_rgb=lambda: (44, 143, 239)))
+        self.db.executescript("""
+            CREATE TABLE batter_catch_events(user_id, guild_id, competition, result);
+            CREATE TABLE team_role_settings(team_id, enabled, role_id);
+            INSERT INTO team_role_settings VALUES(25, 1, 927);
+        """)
+        self.bot.get_cog = lambda name: NS(db=self.db) if name == "TeamRegistration" else None
+        rosters = {25: {"name": "East Bay Cricket Club and Community Academy", "members": [self.author.id]}}
+        cog = lb.LeaderboardCog(self.bot)
+        with patch("cogs.lb._team_rosters", return_value=rosters), \
+                patch.object(cog, "team_logos", new=AsyncMock(return_value={})), \
+                patch("cogs.lb.render_card", wraps=lb.render_card) as render:
+            for scope in (comps.MAIN, comps.GATE):
+                settings.confirm(self.db, 1, scope, ranking="nrr", fielding_enabled=True)
+                for i, runs in enumerate((0, 71, 147)):
+                    mid = (1 if scope == comps.MAIN else 5) + i
+                    Stats.store_import(NS(db=self.db), mid, 1, self.author.id, scope,
+                                       [(self.author.id, runs, 20, 40, 24, 4, False)],
+                                       {self.author.id: {"taken": 3, "dropped": 1}})
+                tracker._set_stats(1, self.author.id, 9, 3)
+                for result in ("taken", "dropped"):
+                    self.db.execute("INSERT INTO batter_catch_events VALUES (?, 1, ?, ?)",
+                                    (self.author.id, scope, result))
+                view = lb.LeaderboardView(cog, self.ctx, competition=scope, premium=True)
+                self.addCleanup(view.stop)
+                for category, metrics in view.metrics.items():
+                    for metric, label in metrics:
+                        with self.subTest(scope=scope, category=category, metric=metric):
+                            view.category, view.metric_key, view.metric_label = category, metric, label
+                            _, card = await view.make_payload()
+                            self.assertIsNotNone(card)
+                            with Image.open(io.BytesIO(card.fp.read())) as image:
+                                self.assertEqual(image.size, (1920, 1080))
+                            card.close()
+                            drawn = render.call_args.args[3]
+                            self.assertEqual(len(drawn), 1)
+                            self.assertEqual(drawn[0]["rank"], 1)
+                            self.assertEqual(render.call_args.kwargs["you"]["team_color"], (44, 143, 239))
+                            if category == "Team Fielding":
+                                self.assertTrue(drawn[0]["is_team"])
+                                self.assertEqual(drawn[0]["name"], rosters[25]["name"])

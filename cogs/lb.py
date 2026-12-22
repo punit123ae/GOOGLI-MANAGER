@@ -842,6 +842,8 @@ class LeaderboardView(discord.ui.View):
         competition = competition_title(self)
         server = display_brand(guild)
         if self.premium:
+            if you and first < you["rank"] <= first + len(entries):
+                you["team_color"] = self.cog.registered_team_color(guild, team_by_player.get(author_id))
             image = await render_png(render_card, competition, self.category, self.metric_label, entries,
                                      self.page + 1, pages, total, server_name=server, you=you)
             filename = "leaderboard-hd.png"
@@ -933,6 +935,21 @@ class LeaderboardCog(commands.Cog):
                 return tid, None
 
         return dict(await asyncio.gather(*(load(tid, name) for tid, name in names.items())))
+
+    def registered_team_color(self, guild, team_id):
+        if team_id is None:
+            return None
+        teams = self.bot.get_cog("TeamRegistration")
+        if teams is None:
+            return None
+        try:
+            row = teams.db.execute(
+                "SELECT role_id FROM team_role_settings WHERE team_id=? AND enabled=1", (team_id,)
+            ).fetchone()
+        except sqlite3.Error:
+            return None
+        role = guild.get_role(int(row[0])) if row else None
+        return role.color.to_rgb() if role and role.color.value else None
 
     def catch_form(self, guild_id, competition, users):
         if not users:
@@ -1134,7 +1151,7 @@ class LeaderboardCog(commands.Cog):
     async def leaderboard(self, ctx: commands.Context):
         await self._send_leaderboard(ctx)
 
-    @commands.command(name="lbh")
+    @commands.command(name="lbh", aliases=["premiumlb"])
     @commands.guild_only()
     async def leaderboard_hd(self, ctx: commands.Context):
         """Show the landscape competition leaderboard."""

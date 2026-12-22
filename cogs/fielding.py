@@ -212,28 +212,29 @@ class FieldingCompetitionMenu(comps.CompetitionMenu):
         async with view.lock:
             if selected not in comps.catalog(self.db, self.gid):
                 return await interaction.followup.send("This competition is archived.", ephemeral=True)
-            view.competition, view.index = selected, 0
+            view.competition = selected
             self.selected = selected
             self.options = comps.options(self.db, self.gid, selected, self.competition_page)
             await view.refresh(interaction)
 
 
 class FieldingImageView(discord.ui.View):
-    """Scope and permission checks run again before each page attachment."""
+    """Switch between fielding reports within the selected competition."""
 
     def __init__(self, tracker, ctx, member=None):
         super().__init__(timeout=120)
         self.tracker, self.ctx, self.member = tracker, ctx, member or ctx.author
-        self.pages = ("player", "team") if member is not None else ("overview", "player", "team")
         self.competition = comps.default(tracker.bot.db, ctx.guild.id)
         self.lock = asyncio.Lock()
-        self.index, self.message = 0, None
+        self.active, self.message = "player", None
+        if member is not None and member.id != ctx.author.id:
+            self.player_button.label = "Player Fielding"
         self.add_item(FieldingCompetitionMenu(self))
 
     async def interaction_check(self, interaction):
         if interaction.user.id == self.ctx.author.id:
             return True
-        await interaction.response.send_message("Only the person who ran this command can turn the pages.",
+        await interaction.response.send_message("Only the person who ran this command can switch views.",
                                                 ephemeral=True)
         return False
 
@@ -247,9 +248,11 @@ class FieldingImageView(discord.ui.View):
         return None
 
     def _sync(self, active):
-        self.prev_button.disabled = not active or self.index == 0
-        self.next_button.disabled = not active or self.index == len(self.pages) - 1
-        self.counter.label = f"{self.index + 1}/{len(self.pages)}"
+        buttons = {"player": self.player_button, "team": self.team_button, "overview": self.overview_button}
+        for key, button in buttons.items():
+            selected = key == self.active
+            button.style = discord.ButtonStyle.primary if active and selected else discord.ButtonStyle.secondary
+            button.disabled = not active or selected
 
     async def payload(self):
         db, gid = self.tracker.bot.db, self.ctx.guild.id
@@ -260,10 +263,9 @@ class FieldingImageView(discord.ui.View):
             return reason, None
         from .fielding_report import render_report
         from .h2h import render_png
-        page = self.pages[self.index]
+        page = self.active
         data = await self.tracker._fielding_report_data(self.ctx, self.member, self.competition, page)
-        data.update(competition=comps.label(db, gid, self.competition),
-                    page=self.index + 1, pages=len(self.pages))
+        data["competition"] = comps.label(db, gid, self.competition)
         png = await render_png(render_report, page, data)
         current = comp_settings.get(db, gid, self.competition)
         reason = self._inactive_reason(current)
@@ -276,23 +278,23 @@ class FieldingImageView(discord.ui.View):
         content, card = await self.payload()
         await interaction.message.edit(content=content, attachments=[card] if card else [], view=self)
 
-    async def _step(self, interaction, offset):
+    async def _select(self, interaction, key):
         await interaction.response.defer()
         async with self.lock:
-            self.index = max(0, min(len(self.pages) - 1, self.index + offset))
+            self.active = key
             await self.refresh(interaction)
 
-    @discord.ui.button(label="◀", style=discord.ButtonStyle.secondary, row=1)
-    async def prev_button(self, interaction, button):
-        await self._step(interaction, -1)
+    @discord.ui.button(label="My Fielding", style=discord.ButtonStyle.primary, row=1)
+    async def player_button(self, interaction, button):
+        await self._select(interaction, "player")
 
-    @discord.ui.button(label="1/1", style=discord.ButtonStyle.primary, disabled=True, row=1)
-    async def counter(self, interaction, button):
-        await interaction.response.defer()
+    @discord.ui.button(label="Team Comparison", style=discord.ButtonStyle.secondary, row=1)
+    async def team_button(self, interaction, button):
+        await self._select(interaction, "team")
 
-    @discord.ui.button(label="▶", style=discord.ButtonStyle.secondary, row=1)
-    async def next_button(self, interaction, button):
-        await self._step(interaction, 1)
+    @discord.ui.button(label="Server Overview", style=discord.ButtonStyle.secondary, row=1)
+    async def overview_button(self, interaction, button):
+        await self._select(interaction, "overview")
 
     async def on_timeout(self):
         if self.message is not None:
@@ -969,11 +971,7 @@ class CatchTracker(commands.Cog):
     @commands.command(name="fieldingstats", aliases=["fdstats"])
     @commands.guild_only()
     async def fielding_stats(self, ctx, member: discord.Member = None):
-        """Paged fielding stats.
-
-        +fieldingstats          -> server overview, your stats, your team comparison
-        +fieldingstats <user>   -> their stats, their team comparison
-        """
+        """Show your fielding performance or another player's, with team and server views."""
         view = FieldingImageView(self, ctx, member)
         async with ctx.typing():
             content, card = await view.payload()
