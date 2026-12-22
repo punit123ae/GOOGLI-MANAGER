@@ -83,7 +83,7 @@ class LeaderboardCardTests(unittest.TestCase):
         observed = {}
 
         def capture(draw, xy, value, *args, **kwargs):
-            if value in ("beast_highonlife", "East Bay Players", "123/10", "98765.43", "FANTASY POINTS"):
+            if value in ("beast_highonlife", "East Bay Players", "123", "10", "98765.43", "FANTASY POINTS"):
                 observed[value] = draw.textbbox(xy, value, font=kwargs["font"], anchor=kwargs["anchor"])
             return draw_text(draw, xy, value, *args, **kwargs)
 
@@ -93,9 +93,10 @@ class LeaderboardCardTests(unittest.TestCase):
                 item = entry(rank, name="beast_highonlife", team="East Bay Players",
                              value="98765.43", recent="LAST 5 R/W  123/10 · 95/4 · 48/3 · 72/1 · 0/0")
                 with patch.object(ImageDraw.ImageDraw, "text", capture):
-                    _podium(Image.new("RGB", box[2:]), box, item, FANTASY, "FANTASY POINTS", None)
+                    _podium(Image.new("RGB", box[2:]), box, item, FANTASY, "FANTASY POINTS", None, fantasy=True)
                 score = observed["98765.43"]
-                self.assertLess(observed["123/10"][2], score[0])
+                self.assertLess(observed["123"][2], score[0])
+                self.assertLess(observed["123"][3], observed["10"][1])
                 self.assertLess(observed["East Bay Players"][3], score[1])
                 self.assertLessEqual(score[3], observed["FANTASY POINTS"][1])
                 for left, top, right, bottom in observed.values():

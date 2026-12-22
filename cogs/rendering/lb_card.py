@@ -55,6 +55,21 @@ def _trend(draw, x, y, values, accent, *, wide, cell=None):
                 draw.line((pos, y + 25, pos + bar, y + 25), fill=art.mix(art.INK, color, .68), width=2)
 
 
+def _fantasy_form(draw, x, y, values, accent, width, *, labels=True):
+    """Give runs and wickets their own aligned lines instead of repeated slash pairs."""
+    inset = 61 if labels else 0
+    step = (width - inset) / 5
+    for row, unit in enumerate(("RUNS", "WKTS")):
+        yy = y + row * 22
+        if labels:
+            art.caption(draw, (x, yy + 1), unit, 13, art.DIM)
+        for i, value in enumerate(values):
+            number = value.split("/", 1)[row]
+            tone = art.mix(accent, art.WHITE, .22) if i == len(values) - 1 else art.MUTED
+            art.put(draw, (x + inset + step * (i + .5), yy), number, 17, tone, "mt",
+                    width=step - 4, minimum=14)
+
+
 def _movement(draw, x, y, delta):
     if delta:
         arrow, color = ("↑", art.GREEN) if delta > 0 else ("↓", art.RED)
@@ -122,7 +137,19 @@ def _tag(draw, pos, text, color):
     art.caption(draw, (x + width / 2, y + 11), text, 14, art.mix(color, art.WHITE, .35), "mm")
 
 
-def _podium(image, box, entry, accent, metric, you):
+def _personal_rim(image, box, color, radius):
+    x, y, w, h = box
+    size = (w, h)
+    outer = art.rounded(size, radius)
+    inner = art.rounded(size, radius - 2, 2)
+    edge = ImageChops.subtract(outer, inner)
+    # The reflected colour is strongest by the rank and fades along the far edge.
+    wash = Image.linear_gradient("L").rotate(270).resize(size)
+    wash = wash.point(lambda v: round(85 + .52 * v))
+    image.paste(color, (x, y), ImageChops.multiply(edge, wash))
+
+
+def _podium(image, box, entry, accent, metric, you, *, fantasy=False):
     _, _, w, h = box
     rank = entry["rank"]
     first = rank == 1
@@ -137,7 +164,6 @@ def _podium(image, box, entry, accent, metric, you):
     _movement(draw, left + 85, 26, entry.get("delta"))
     if personal:
         _tag(draw, (left + 135, 15), "YOUR TEAM" if entry.get("is_team") else "YOU", identity_tone)
-        draw.rounded_rectangle((left, 5, left + 111, 7), radius=1, fill=identity_tone)
 
     diameter = 104 if first else 88
     art.avatar(layer, (left + diameter // 2, 54 + diameter // 2), diameter, entry["name"], identity_tone or edge,
@@ -155,8 +181,12 @@ def _podium(image, box, entry, accent, metric, you):
     form_width = w - 2 * left - stat_width - 20
     # Recent form and the main value have disjoint columns for all metrics and lengths.
     if recent:
-        art.caption(draw, (left, h - 127), form_title.upper(), 16, art.MUTED, width=form_width)
-        _trend(draw, left, h - 103, recent, accent, wide=True, cell=min(57, form_width // 5))
+        if fantasy:
+            art.caption(draw, (left, h - 125), f"LAST {len(recent)} MATCHES", 15, art.MUTED, width=form_width)
+            _fantasy_form(draw, left, h - 103, recent, accent, form_width)
+        else:
+            art.caption(draw, (left, h - 127), form_title.upper(), 16, art.MUTED, width=form_width)
+            _trend(draw, left, h - 103, recent, accent, wide=True, cell=min(57, form_width // 5))
     art.put(draw, (w - left, h - 91), value, 109 if first else 93,
             art.mix(accent, art.WHITE, .15) if first else accent, "rb", "heavy",
             width=stat_width, minimum=24)
@@ -173,6 +203,8 @@ def _podium(image, box, entry, accent, metric, you):
             art.put(draw, (x, h - 48), number, 28, art.WHITE, "lt", "heavy", width=step - 12)
             art.caption(draw, (x, h - 21), SUPPORT_LABELS.get(label, label), 13, art.MUTED, width=step - 12)
     art.place_surface(image, box, layer)
+    if identity_tone:
+        _personal_rim(image, box, identity_tone, 22)
 
 
 def _row_surface(image, box, accent, identity_tone):
@@ -188,10 +220,10 @@ def _row_surface(image, box, accent, identity_tone):
     draw = ImageDraw.Draw(image)
     draw.line((x + 24, y, x + w - 24, y), fill=art.mix(top, identity_tone or accent, .22 if identity_tone else .11))
     if identity_tone:
-        draw.rounded_rectangle((x + 2, y + 13, x + 5, y + h - 13), radius=2, fill=identity_tone)
+        _personal_rim(image, box, identity_tone, 10)
 
 
-def _standings(image, entries, accent, metric, y, you):
+def _standings(image, entries, accent, metric, y, you, *, fantasy=False):
     d = ImageDraw.Draw(image)
     schemas = {tuple(label for label, _ in entry.get("support", ())) for entry in entries
                if entry.get("support")}
@@ -208,7 +240,8 @@ def _standings(image, entries, accent, metric, y, you):
     if schemas and not schema:
         art.caption(d, (SUPPORT_X[0], y), "SUPPORTING STATS")
     if form_titles:
-        art.caption(d, (FORM_X, y), heading, width=270)
+        art.caption(d, (FORM_X - (25 if fantasy else 0), y),
+                    "RECENT  ·  RUNS / WKTS" if fantasy else heading, width=270)
     art.caption(d, (RIGHT - 26, y), metric, 18, art.mix(accent, art.WHITE, .22), "rt", width=237)
 
     top = y + 29
@@ -239,7 +272,10 @@ def _standings(image, entries, accent, metric, y, you):
                 art.caption(d, (sx, cy + 16), label, 15, art.MUTED, "lm", width=141)
         _, recent = _form(entry.get("recent"))
         if recent:
-            _trend(d, FORM_X, cy - 13, recent, accent, wide=True, cell=44)
+            if fantasy:
+                _fantasy_form(d, FORM_X - 25, cy - 21, recent, accent, 244, labels=False)
+            else:
+                _trend(d, FORM_X, cy - 13, recent, accent, wide=True, cell=44)
         value, detail = _split_value(entry["value"])
         art.put(d, (RIGHT - 26, cy - 9 if detail else cy), value, 45, accent, "rm", "heavy",
                 width=236, minimum=22)
@@ -260,23 +296,24 @@ def render_card(competition, category, stat_label, entries, page_number, pages, 
         art.caption(d, (RIGHT, 117), ("MINIMUM " + qualifier.rstrip(")")).upper(), 19, art.MUTED, "rt",
                     width=300)
     metric = title.upper()
+    fantasy = category == "Fantasy Points"
 
     current = entries[:10]
     if page_number == 1 and current:
         # Keep championship rank central only when a full podium exists.
         if len(current) >= 3:
             for i, box in ((1, (58, 183, 543, 285)), (0, (624, 155, 672, 313)), (2, (1319, 183, 543, 285))):
-                _podium(image, box, current[i], accent, metric, you)
+                _podium(image, box, current[i], accent, metric, you, fantasy=fantasy)
         else:
             width = 672
             gap = 22
             start = (W - (len(current) * width + (len(current) - 1) * gap)) // 2
             for i, entry in enumerate(current):
-                _podium(image, (start + i * (width + gap), 155, width, 313), entry, accent, metric, you)
+                _podium(image, (start + i * (width + gap), 155, width, 313), entry, accent, metric, you, fantasy=fantasy)
         if len(current) > 3:
-            _standings(image, current[3:], accent, metric, 493, you)
+            _standings(image, current[3:], accent, metric, 493, you, fantasy=fantasy)
     elif current:
-        _standings(image, current, accent, metric, 165, you)
+        _standings(image, current, accent, metric, 165, you, fantasy=fantasy)
     else:
         box = (X, 169, RIGHT - X, 270)
         art.place_surface(image, box, art.surface(box, art.mix(art.INK, accent, .50)))
