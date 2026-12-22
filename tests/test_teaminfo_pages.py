@@ -326,10 +326,12 @@ class ScopingTest(unittest.TestCase):
             store = planner.TournamentStore(Path(tmp) / "planner.db")
             admin = tournament_admin.TournamentAdmin(self.cog.bot, store)
             self.cog.bot.get_cog = {"TournamentAdmin": admin}.get
-            store.create(1, plan("Old Cup", "rpwr"))
+            old = plan("Old Cup", "rpwr")
+            old["stats_competitions"] = {"old cup": past_key}
+            store.create(1, old)
             sid, rev, _ = store.current(1)
             store.create(1, plan("Current Cup", "nrr"), expected=(sid, rev))
-            admin.flow.put(1, "competition:old cup", past_key)
+            admin.flow.put(1, "competition:old cup", "Season 4")   # Later guild-wide remap must not retarget history.
             admin.flow.put(1, "competition:current cup", "Season 4")
             standing, settings = self.cog._team_profile_scope(guild, self.team)
             self.assertEqual(settings, current_settings)
@@ -397,12 +399,63 @@ class StandingHistoryTest(unittest.TestCase):
         self.assertEqual(self.cog.team_history(2, "Alpha"), [])
 
     def test_history_keeps_the_archived_stage_competition(self):
+        from contextlib import closing
+        from cogs.matches import match_scores as ms
         from cogs.tournaments import comp_settings, competitions
         key = competitions.create(self.db, 1, "Stage 1")
+        with closing(self.groups.connect_group_db()) as conn, conn:
+            conn.execute("DELETE FROM legacy_stage_competitions WHERE guild_id=1")
         comp_settings.confirm(self.db, 1, key, ranking="rpwr", fielding_enabled=False, win_points=3)
+        score = ms.parse_form("Alpha", "Gamma", "150/6 20.0", "120/10 18.2", "20", "B", "A")
+        ms.record(self.db, 1, key, ms.legacy_scope("stage 1"), "fixture", score, 7)
         competitions.archive(self.db, 1, key)
         entry = self.cog.team_history(1, "Alpha")[0]
         self.assertEqual((entry["competition"], entry["method"], entry["points"]), (key, "rpwr", 6))
+        self.assertEqual(self.cog._stage_link(1, "stage 1"), (key, "stage 1"))
+
+    def test_default_change_and_ambiguous_legacy_scope(self):
+        from contextlib import closing
+        from cogs.matches import match_scores as ms
+        from cogs.tournaments import competitions
+        other = competitions.create(self.db, 1, "New default")
+        with self.db:
+            self.db.execute("INSERT INTO competition_defaults VALUES (1,?)", (other,))
+        self.assertEqual(self.cog._stage_competition(1, "stage 1::a"), competitions.MAIN)
+        with closing(self.groups.connect_group_db()) as conn, conn:
+            conn.execute("DELETE FROM legacy_stage_competitions WHERE guild_id=1")
+        self.assertIsNone(self.cog._stage_competition(1, "stage 1::a"))
+        score = ms.parse_form("Alpha", "Gamma", "150/6 20.0", "120/10 18.2", "20", "B", "A")
+        for index, key in enumerate((competitions.MAIN, other)):
+            ms.record(self.db, 1, key, ms.legacy_scope("stage 1"), str(index), score, 7)
+        self.assertIsNone(self.cog._stage_competition(1, "stage 1::a"))
+        with self.assertRaisesRegex(ValueError, "conflict"):
+            self.cog.link_stage_competition(1, "stage 1", other)
+
+    def test_renamed_stage_keeps_score_scope_even_if_old_name_is_reused(self):
+        from contextlib import closing
+        from cogs.tournaments.stage_rename import rename_stage
+
+        with closing(self.groups.connect_group_db()) as conn:
+            rename_stage(conn, 1, "stage 1", "Stage 1", "renamed", "Renamed", self.root / "p.db",
+                         self.root / "absent-reserves.db")
+            self.groups.register_stage(conn, 1, "Stage 1", competition="MAIN TOURNAMENT")
+            conn.commit()
+        self.assertEqual(self.cog._stage_link(1, "renamed"), ("MAIN TOURNAMENT", "stage 1"))
+        self.assertNotEqual(self.cog._stage_link(1, "stage 1")[1], "stage 1")
+
+    def test_score_picker_treats_the_legacy_stage_key_as_a_literal(self):
+        from contextlib import closing
+        from cogs.standings.recordscore import legacy_matches
+
+        with closing(self.groups.connect_group_db()) as conn, conn:
+            for stage, team in (("Round_A", "Beta"), ("RoundXA", "Gamma")):
+                key = self.groups.register_stage(conn, 1, stage, competition="MAIN TOURNAMENT")
+                conn.execute("INSERT INTO generated_fixtures "
+                             "(guild_id,group_key,round_no,day_no,team_one,team_two,generated_at) "
+                             "VALUES (1,?,1,1,'Alpha',?,'now')", (key + "::a", team))
+        self.pts.set_active_stage(1, "round_a")
+        bot = SimpleNamespace(db=self.db, get_cog=lambda _: self.cog)
+        self.assertEqual([match["b"] for match in legacy_matches(bot, 1)], ["Beta"])
 
 
 class PlannerHistoryTest(unittest.TestCase):

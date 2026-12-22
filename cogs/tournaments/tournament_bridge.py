@@ -167,6 +167,9 @@ def team_history(bot, guild_id, team_name):
             entry = {"stage": stage["name"], "competition_label": stage["competition"], "season": plan["name"],
                      "won": won, "lost": lost, "tied": sum(m["result"] == "T" for m in matches),
                      "no_results": sum(m["result"] == "NR" for m in matches), "status": status, "matches": matches}
+            if hasattr(cog, "stats_key_for"):
+                entry["competition_key"] = cog.stats_key_for(guild_id, stage["competition"], plan=plan,
+                                                           historical=not is_active, archived=True)
             if league:
                 group = next(i for i, pool in enumerate(stage["pools"], 1) if team in pool)
                 rows = planner.standings(stage, group)
@@ -294,7 +297,7 @@ async def stats_target(bot,guild,source,rows):
     if not matched:
         raise planner.PlanError("Could not uniquely match these statistics to a released fixture and both approved rosters. No statistics imported.")
     stage,fixture=matched
-    key=cog.publisher.stats_competition(guild,stage)
+    key=cog.publisher.stats_competition(guild,stage,plan=plan)
     return cog,sid,fixture,key,rosters
 
 

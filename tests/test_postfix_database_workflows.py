@@ -6,7 +6,7 @@ from pathlib import Path
 from contextlib import closing, chdir
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
-from cogs.tournaments import groups
+from cogs.tournaments import competitions, groups
 from cogs.teams import reserves, reservenumbering
 from cogs.matches import matchnumbers
 from cogs.storage.reserve_storage import open_reserve_db, reserve_db_path, legacy_reserve_path, import_legacy
@@ -20,6 +20,9 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         self.root=Path(tmp.name)
         self.group_db=self.root/"groups_schedule.db"
         self.points_db=self.root/"points_table.db"
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        self.bot = NS(db=db, get_cog=lambda name: None)
     async def test_old_reserve_schema_and_live_command_isolation(self):
         with closing(sqlite3.connect(legacy_reserve_path(self.root))) as db, db:
             db.execute("CREATE TABLE reservations(id INTEGER PRIMARY KEY,reserving_team,opposing_team,created_by_id,created_at)")
@@ -49,14 +52,18 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         with chdir(self.root),patch.object(groups,"GROUP_DB",str(self.group_db)),patch.object(points,"GROUP_DB",str(self.group_db)),patch.object(points,"POINTS_DB",self.points_db),patch.object(groups,"owner_only",new=AsyncMock(return_value=True)),patch.object(groups,"reserve_db_path",side_effect=lambda gid:reserve_db_path(gid,self.root)):
             status=NS(edit=AsyncMock())
             ctx=NS(guild=NS(id=10),send=AsyncMock(return_value=status))
-            for name in ("Season 1 | Group Stage","Season 2 | Group Stage"):
-                await groups.Groups.createnewstage.callback(NS(bot=NS(get_cog=lambda name:None)),ctx,stage_name=name)
+            commands = NS(bot=self.bot)
+            await groups.Groups.createnewstage.callback(commands, ctx, stage_name="Season 1 | Group Stage")
+            second_key = competitions.create(self.bot.db, 10, "Season 2 competition")
+            with self.bot.db:
+                self.bot.db.execute("INSERT INTO competition_defaults VALUES (10, ?)", (second_key,))
+            await groups.Groups.createnewstage.callback(commands, ctx, stage_name="Season 2 | Group Stage")
             with closing(groups.connect_group_db()) as db,db:
                 for season in (1,2):
                     prefix=f"season {season} / group stage"
                     db.execute("INSERT INTO group_styles VALUES(?,?,?,?)",(10,prefix+"::a","A",0))
                     db.executemany("INSERT INTO team_groups VALUES(?,?,?,?,?,?)",[(10,prefix+"::"+team,team,prefix+"::a",5,"2026-01-01") for team in ("alpha","beta")])
-            cog=points.PointsTable(NS())
+            cog=points.PointsTable(self.bot)
             for season in (1,2):
                 prefix=f"season {season} / group stage"
                 points.set_active_stage(10,prefix)
@@ -67,7 +74,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cog._record_match(10,5,"1",b,a,True),"corrected")
             with open_reserve_db(10,self.root) as db:
                 db.execute("INSERT INTO reservations(reserving_team,opposing_team,stage_name,created_by_id) VALUES('alpha','beta','Season 2 / Group Stage',5)")
-            await groups.Groups.renamestage.callback(NS(bot=NS(get_cog=lambda name:None)),ctx,names="Season 2 / Group Stage | Season 2 / Final Group")
+            await groups.Groups.renamestage.callback(commands,ctx,names="Season 2 / Group Stage | Season 2 / Final Group")
             self.assertIn("Renamed",status.edit.call_args.kwargs["content"])
             with closing(points.connect_points_db()) as db:
                 self.assertEqual([tuple(r) for r in db.execute("SELECT stage_scope,winner_team_key FROM imported_match_results ORDER BY stage_scope")],[("season 1 / group stage","season 1 / group stage::alpha"),("season 2 / final group","season 2 / final group::beta")])
@@ -75,11 +82,13 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
             with open_reserve_db(10,self.root) as db:
                 self.assertEqual(db.execute("SELECT stage_name FROM reservations").fetchone()[0],"Season 2 / Final Group")
             self.assertEqual(points.get_active_stage(10)[0],"season 2 / final group")
+            self.assertEqual(cog._stage_competition(10, "season 1 / group stage"), competitions.MAIN)
+            self.assertEqual(cog._stage_competition(10, "season 2 / final group"), second_key)
     async def test_stage_prefix_is_literal(self):
         with patch.object(groups,"GROUP_DB",str(self.group_db)),patch.object(groups,"owner_only",new=AsyncMock(return_value=True)),patch.object(matchnumbers,"reserve_db_path",side_effect=lambda gid:reserve_db_path(gid,self.root)):
             ctx=NS(guild=NS(id=10),send=AsyncMock())
             for name in ("Stage_1","StageX1"):
-                await groups.Groups.createnewstage.callback(NS(bot=NS(get_cog=lambda name:None)),ctx,stage_name=name)
+                await groups.Groups.createnewstage.callback(NS(bot=self.bot),ctx,stage_name=name)
             with closing(groups.connect_group_db()) as db,db:
                 for key in ("stage_1","stagex1"):
                     db.execute("INSERT INTO generated_fixtures(guild_id,group_key,round_no,day_no,team_one,team_two,generated_at) VALUES(10,?,1,1,'A','B','2026-01-01')",(key+"::a",))

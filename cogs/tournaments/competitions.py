@@ -23,7 +23,7 @@ def ensure(db):
 def catalog(db, gid, *, archived=False):
     ensure(db)
     data = {MAIN: ("Main Tournament", False)}
-    for table in ("stats_imports", "batter_catch_events", "batter_catch_channel_competition"):
+    for table in ("stats_imports", "recorded_scores", "batter_catch_events", "batter_catch_channel_competition"):
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
             cols = {r[1] for r in db.execute("PRAGMA table_info("+table+")")}
             if {"guild_id","competition"} <= cols:
@@ -190,6 +190,18 @@ class Competitions(commands.Cog):
                 key=resolve(db,gid,argument,archived=True) if argument.strip() else None
                 restore(db,gid,key)
                 msg="Competition restored."
+            elif action == "linkstage":
+                from cogs.standings.points_table import find_stage
+                stage_name, sep, label_name = argument.partition("|")
+                if not sep or not stage_name.strip() or not label_name.strip():
+                    raise ValueError("Use +competition linkstage <legacy stage> | <competition>.")
+                stage = find_stage(gid, stage_name)
+                key = resolve(db, gid, label_name.strip())
+                points = self.bot.get_cog("PointsTable")
+                if stage is None or key is None or points is None:
+                    raise ValueError("Legacy stage or active competition not found.")
+                points.link_stage_competition(gid, stage[0], key)
+                msg = f"Linked **{stage[1]}** to **{label(db, gid, key)}**."
             elif action in ("info","default"):
                 key=resolve(db,gid,argument,archived=action=="info") if argument.strip() else None
                 if key is None:
@@ -202,7 +214,7 @@ class Competitions(commands.Cog):
                     count=db.execute("SELECT COUNT(*) FROM stats_imports WHERE guild_id=? AND competition=?",(gid,key)).fetchone()[0]
                     msg=f"**{label(db,gid,key)}** — {count} imported matches. ID: {key}"
             else:
-                raise ValueError("Use list, create, rename, archive, restore, info or default.")
+                raise ValueError("Use list, create, rename, archive, restore, info, default or linkstage.")
         except ValueError as exc:
             msg=str(exc)
         await ctx.send(msg,allowed_mentions=discord.AllowedMentions.none())

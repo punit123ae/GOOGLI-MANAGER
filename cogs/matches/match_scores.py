@@ -314,8 +314,8 @@ def records(db, guild_id, competition, scope_prefix=""):
     """[(scope, match_key, ScoreRecord, source)] of one competition of one server."""
     ensure(db)
     rows = db.execute(f"SELECT scope,match_key,{_COLUMNS} FROM recorded_scores "
-                      "WHERE guild_id=? AND competition=? AND scope LIKE ? ORDER BY id",
-                      (int(guild_id), competition, scope_prefix + "%")).fetchall()
+                      "WHERE guild_id=? AND competition=? AND substr(scope,1,?)=? ORDER BY id",
+                      (int(guild_id), competition, len(scope_prefix), scope_prefix)).fetchall()
     return [(r[0], r[1], *_from_row(r[2:])) for r in rows]
 
 

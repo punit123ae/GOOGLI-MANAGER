@@ -435,7 +435,7 @@ class TournamentAdmin(commands.Cog):
                 spec.update(groups=groups,legs=legs,top=top)
                 same=next((x["ranking"] for x in specs if x["competition"].casefold()==competition.casefold() and "ranking" in x),None)
                 db = getattr(self.bot, "db", None)
-                key = self.stats_key_for(gid, competition) if db is not None else None
+                key = self._setup_stats_key(gid, competition, previous) if db is not None else None
                 if key:
                     saved = comp_settings.get(db, gid, key)
                     if saved.configured:
@@ -500,17 +500,21 @@ class TournamentAdmin(commands.Cog):
         if not set(teams)<=set(fresh_roster):
             raise planner.PlanError("Approved teams changed during setup. Start Setup again with the current registered teams.")
         await s.check_staff()
-        self.store.create(gid,preview,expected=expected)
+        active = self.store.current(gid)
+        if (active[:2] if active else None) != expected:
+            raise planner.PlanError("The active tournament changed. Open setup again.")
         # Bind the same statistics competition used by +as, +lb and +compsettings
         # by its stable catalog key. Create new named competitions only after
         # explicit tournament confirmation; never rename or erase old records.
         db=getattr(self.bot,"db",None)
+        linked = {}
+        notices = []
+        previous_links = self._stats_links(gid, previous[2]) if previous and db is not None else None
         if db is not None:
-            linked={}
             names={st["competition"].casefold():st["competition"] for st in preview["stages"]}
             for name in names.values():
                 try:
-                    key=self.stats_key_for(gid,name)
+                    key=self._setup_stats_key(gid,name,previous)
                     if key is None:
                         archived=comps.resolve(db,gid,name,archived=True)
                         if archived:
@@ -518,38 +522,74 @@ class TournamentAdmin(commands.Cog):
                         key=comps.create(db,gid,name)
                     if key in linked.values():
                         raise planner.PlanError("Another tournament competition uses this stats key; choose a distinct mapping.")
-                    self.flow.put(gid,"competition:"+name.casefold(),key)
                     linked[name]=key
                     method=next((planner.stage_method(st) for st in preview["stages"] if st["competition"].casefold()==name.casefold() and st["kind"]=="league"),None)
                     saved=comp_settings.get(db,gid,key)
                     if saved.configured:
-                        self.apply_ranking(gid, key, saved.ranking)
+                        planner.set_table_ranking(preview, name, saved.ranking)
                     elif method:
                         # A wizard ranking choice can seed the editor; it cannot confirm catches setup.
                         comp_settings.update(db, gid, key, getattr(s, "user_id", None), ranking=method)
                     if (saved.win_points,saved.loss_points)!=(comp_settings.DEFAULT_WIN,comp_settings.DEFAULT_LOSS):
                         # This competition already has its own points scheme: new stages use it.
-                        self.apply_points(gid,key,saved.win_points,saved.loss_points)
+                        planner.set_points(preview, name, saved.win_points, saved.loss_points)
                 except (sqlite3.Error,ValueError,ranking.RankingError,planner.PlanError) as exc:
-                    await s.send(f"Competition **{name}** needs review in +auto → Channels before importing statistics: "+str(exc))
-            if linked:
-                await s.send("**Linked statistics competitions:** "+", ".join(f"{n} → {comps.label(db,gid,k)}" for n,k in linked.items()))
-                if any(not comp_settings.get(db, gid, key).configured for key in linked.values()):
-                    await s.send("Run +compsettings to confirm ranking and catches for each new competition before importing statistics.")
+                    notices.append(f"Competition **{name}** needs review in +auto → Channels before importing statistics: {exc}")
+            preview["stats_competitions"] = {label: linked.get(name) for label, name in names.items()}
+        self.store.create(gid, preview, expected=expected, previous_links=previous_links)
+        for notice in notices:
+            await s.send(notice)
+        if linked:
+            await s.send("**Linked statistics competitions:** "+", ".join(f"{n} → {comps.label(db,gid,k)}" for n,k in linked.items()))
+            if any(not comp_settings.get(db, gid, key).configured for key in linked.values()):
+                await s.send("Run +compsettings to confirm ranking and catches for each new competition before importing statistics.")
         self.wake.set()
         await s.send("Tournament created! Open `+auto` or use the existing tournament commands.")
 
-    def stats_key_for(self,guild_id,competition, *, archived=False):
+    def _stats_links(self, guild_id, plan):
+        if "stats_competitions" in plan:
+            return dict(plan["stats_competitions"])
+        return {name.casefold(): self.stats_key_for(guild_id, name, plan=plan, archived=True)
+                for name in dict.fromkeys(stage["competition"] for stage in plan["stages"])}
+
+    def _setup_stats_key(self, guild_id, competition, previous):
+        name = competition.casefold()
+        if previous and any(stage["competition"].casefold() == name for stage in previous[2]["stages"]):
+            return self.stats_key_for(guild_id, competition, plan=previous[2])
+        db = self.bot.db
+        return comps.resolve(db, guild_id, competition) or (comps.MAIN if name == "main league" else None)
+
+    def stats_key_for(self,guild_id,competition, *, plan=None, historical=False, archived=False):
         """The stats competition a tournament competition is mapped to, or None."""
         db=getattr(self.bot,"db",None)
         if db is None:
             return None
-        chosen=self.flow.get(guild_id,"competition:"+competition.casefold())
-        if chosen is None:
-            chosen=comps.resolve(db,guild_id,competition,archived=archived)
-            if chosen is None and competition.casefold()=="main league":
-                chosen=comps.MAIN
+        if plan is None:
+            active = self.store.current(guild_id)
+            plan = active[2] if active else {}
+        name = competition.casefold()
+        if "stats_competitions" in plan:
+            chosen = plan["stats_competitions"].get(name)
+        else:
+            recorded = self._recorded_stats_keys(db, guild_id, plan, name)
+            if recorded or historical:
+                chosen = next(iter(recorded)) if len(recorded) == 1 else None
+            else:
+                chosen = self.flow.get(guild_id, "competition:" + name)
+                if chosen is None:
+                    chosen = comps.resolve(db, guild_id, competition, archived=archived)
+                    if chosen is None and name == "main league":
+                        chosen = comps.MAIN
         return chosen if chosen in comps.catalog(db,guild_id,archived=archived) else None
+
+    @staticmethod
+    def _recorded_stats_keys(db, guild_id, plan, name):
+        sources = {fixture["stats"]["source"] for stage in plan.get("stages", []) if stage["competition"].casefold() == name
+                   for fixture in stage["fixtures"] if fixture.get("stats")}
+        if not sources or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stats_imports'").fetchone():
+            return set()
+        return {row[0] or comps.MAIN for source in sources for row in db.execute(
+            "SELECT competition FROM stats_imports WHERE guild_id=? AND source_message_id=?", (guild_id, source))}
 
     def apply_points(self,guild_id,key,win,loss,*,competition=None,season=None):
         """Push a competition's win/loss points into its tournament league stages that have not
@@ -566,7 +606,7 @@ class TournamentAdmin(commands.Cog):
             changed=[]
             for name in dict.fromkeys(st["competition"] for st in plan["stages"]):
                 matches = (name.casefold() == competition.casefold() if competition is not None
-                           else key is not None and self.stats_key_for(guild_id,name)==key)
+                           else key is not None and self.stats_key_for(guild_id,name,plan=plan)==key)
                 if matches:
                     changed+=planner.set_points(plan,name,win,loss)
             if not changed:
@@ -597,7 +637,7 @@ class TournamentAdmin(commands.Cog):
             changed=[]
             for name in dict.fromkeys(st["competition"] for st in plan["stages"]):
                 matches = (name.casefold() == competition.casefold() if competition is not None
-                           else key is not None and self.stats_key_for(guild_id,name)==key)
+                           else key is not None and self.stats_key_for(guild_id,name,plan=plan)==key)
                 if matches:
                     changed+=planner.set_table_ranking(plan,name,method)
             if not changed:
@@ -688,7 +728,7 @@ class TournamentAdmin(commands.Cog):
 
     async def map_competition(self,s):
         from cogs.tournaments import competitions as comps
-        _,_,plan=self.require_active(s.guild.id)
+        season,_,plan=self.require_active(s.guild.id)
         names=list(dict.fromkeys(st["competition"] for st in plan["stages"]))
         values=comps.catalog(self.bot.db,s.guild.id)
         keys=list(values)
@@ -697,17 +737,25 @@ class TournamentAdmin(commands.Cog):
         idx=await s.integer("Choose tournament competition:\n"+"\n".join(f"{i}. {n}" for i,n in enumerate(names,1)),1,len(names))
         target=await s.integer("Choose existing stats competition:\n"+"\n".join(f"{i}. {values[k]}" for i,k in enumerate(keys,1)),1,len(keys))
         await s.confirm(f"Map {names[idx-1]} to {values[keys[target-1]]}?")
-        _,_,current=self.require_active(s.guild.id)
+        sid,revision,current=self.require_active(s.guild.id)
         name=names[idx-1].casefold()
-        if not any(st["competition"].casefold()==name for st in current["stages"]):
+        if sid != season or not any(st["competition"].casefold()==name for st in current["stages"]):
             raise planner.PlanError("Tournament changed. Open Channels again.")
         if keys[target-1] not in comps.catalog(self.bot.db,s.guild.id):
             raise planner.PlanError("Statistics competition was archived. Open Channels again.")
         for other in {st["competition"] for st in current["stages"] if st["competition"].casefold()!=name}:
-            if self.stats_key_for(s.guild.id,other)==keys[target-1]:
+            if self.stats_key_for(s.guild.id,other,plan=current)==keys[target-1]:
                 raise planner.PlanError(f"{other} already uses that stats competition. Choose a distinct one.")
-        self.flow.put(s.guild.id,"competition:"+name,keys[target-1])
         key = keys[target - 1]
+        links = self._stats_links(s.guild.id, current)
+        if links.get(name) != key and any(
+            f.get("stats") or self.flow.raw_binding(s.guild.id, sid, f["id"])
+            for st in current["stages"] if st["competition"].casefold() == name for f in st["fixtures"]
+        ):
+            raise planner.PlanError("This competition already has linked raw statistics. Keep its original mapping.")
+        links[name] = key
+        current["stats_competitions"] = links
+        self.store.save(s.guild.id, sid, revision, current)
         settings = comp_settings.get(self.bot.db, s.guild.id, key)
         if settings.configured:
             self.apply_ranking(s.guild.id, key, settings.ranking)

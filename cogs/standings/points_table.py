@@ -4,13 +4,14 @@ import asyncio
 import io
 import re
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import discord
 from discord.ext import commands
 from PIL import Image, ImageDraw, ImageFont
 
-from cogs.tournaments.groups import GROUP_DB, norm
+from cogs.tournaments.groups import GROUP_DB, ensure_stage_links, norm
 from cogs.standings import ranking
 from cogs.tournaments import competitions as comps
 from cogs.tournaments import comp_settings
@@ -625,7 +626,7 @@ class PointsTable(commands.Cog):
         target = " ".join(str(team_name).split()).casefold()
         matches = []
         for scope, _key, rec, _src in match_scores.records(
-                self.bot.db, guild_id, competition, match_scores.legacy_scope(stage_key)):
+                self.bot.db, guild_id, competition, match_scores.legacy_scope(self._stage_link(guild_id, stage_key)[1])):
             names = [" ".join(rec.team_a.split()).casefold(), " ".join(rec.team_b.split()).casefold()]
             if target not in names:
                 continue
@@ -642,12 +643,53 @@ class PointsTable(commands.Cog):
             })
         return matches[-limit:]
 
+    def _stage_link(self, guild_id, stage_key):
+        """Return the stored competition and original scorecard scope."""
+        if not Path(GROUP_DB).is_file():
+            return None, stage_key
+        with closing(sqlite3.connect(GROUP_DB)) as conn:
+            ensure_stage_links(conn)
+            row = conn.execute("SELECT competition, score_stage_key FROM legacy_stage_competitions "
+                               "WHERE guild_id=? AND stage_key=?", (guild_id, stage_key)).fetchone()
+        return row if row else (None, stage_key)
+
+    def _stage_score_keys(self, guild_id, score_stage_key):
+        db = self.bot.db
+        match_scores.ensure(db)
+        scope = match_scores.legacy_scope(score_stage_key)
+        return {row[0] for row in db.execute(
+            "SELECT competition FROM recorded_scores WHERE guild_id=? AND scope=? "
+            "UNION SELECT competition FROM recorded_score_log WHERE guild_id=? AND scope=?",
+            (guild_id, scope, guild_id, scope))}
+
+    def link_stage_competition(self, guild_id, stage_key, competition):
+        linked, score_stage_key = self._stage_link(guild_id, stage_key)
+        if linked is not None and linked != competition:
+            raise ValueError("This stage already has a different competition.")
+        evidence = self._stage_score_keys(guild_id, score_stage_key)
+        if evidence and evidence != {competition}:
+            raise ValueError("Recorded scorecards conflict with that competition. No mapping was saved.")
+        with closing(sqlite3.connect(GROUP_DB)) as conn, conn:
+            ensure_stage_links(conn)
+            result = conn.execute("""INSERT INTO legacy_stage_competitions VALUES (?, ?, ?, ?)
+                ON CONFLICT(guild_id,stage_key) DO UPDATE SET competition=excluded.competition
+                WHERE legacy_stage_competitions.competition IS NULL
+                   OR legacy_stage_competitions.competition=excluded.competition""",
+                                  (guild_id, stage_key, competition, score_stage_key))
+            if not result.rowcount:
+                raise ValueError("The stage mapping changed. No mapping was overwritten.")
+
     def _stage_competition(self, guild_id, group_key, *, archived=False):
-        """Statistics competition a legacy stage belongs to: a competition named like the stage,
-        otherwise the server's default competition."""
+        """Recover an unlinked stage only from unique scope evidence."""
         stage_key = str(group_key).split("::", 1)[0]
-        name = next((n for k, n in _stage_list(guild_id) if k == stage_key), stage_key)
-        return comps.resolve(self.bot.db, guild_id, name, archived=archived) or comps.default(self.bot.db, guild_id)
+        competition, score_stage_key = self._stage_link(guild_id, stage_key)
+        if competition is None:
+            keys = self._stage_score_keys(guild_id, score_stage_key)
+            if len(keys) == 1:
+                competition = next(iter(keys))
+                if competition in comps.catalog(self.bot.db, guild_id, archived=True):
+                    self.link_stage_competition(guild_id, stage_key, competition)
+        return competition if competition in comps.catalog(self.bot.db, guild_id, archived=archived) else None
 
     def _active_settings(self, guild_id):
         """Settings of the competition the current +points stage uses (defaults when none)."""
@@ -677,7 +719,7 @@ class PointsTable(commands.Cog):
         return {"competition": competition,
                 "settings": comp_settings.get(self.bot.db, guild_id, competition),
                 "extras": match_scores.legacy_extra_results(self.bot.db, guild_id, competition,
-                                                            str(group_key).split("::", 1)[0])}
+                    self._stage_link(guild_id, str(group_key).split("::", 1)[0])[1])}
 
     def _group_data(self, guild_id, group_key, method=None, context=None):
         # bot.db is bound to the event-loop thread: worker threads must pass ``method`` and ``context``.

@@ -181,6 +181,17 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
         cog.scan_recent_catches.assert_not_awaited()
         self.assertEqual(self.db.execute("SELECT competition FROM stats_imports").fetchone()[0], self.key)
 
+    def test_legacy_automation_resolves_the_bound_stage_before_import(self):
+        from cogs.automation.automation import BotServices, StepError
+        points = NS(_stage_competition=Mock(return_value=self.key))
+        service = NS(bot=NS(get_cog=lambda name: points if name == "PointsTable" else None))
+        match = {"guild_id": 1, "stage_key": "group stage", "competition": comps.MAIN}
+        self.assertEqual(BotServices.stats_competition(service, match), self.key)
+        points._stage_competition.assert_called_once_with(1, "group stage")
+        points._stage_competition.return_value = None
+        with self.assertRaisesRegex(StepError, "linkstage"):
+            BotServices.stats_competition(service, match)
+
     async def test_leaderboard_can_leave_unconfigured_default_and_reflows_after_save(self):
         settings.confirm(self.db, 1, self.key, ranking="nrr", fielding_enabled=True)
         for uid in range(1, 13):

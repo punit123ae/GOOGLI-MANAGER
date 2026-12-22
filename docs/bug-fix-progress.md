@@ -8,12 +8,14 @@
 - Team profiles check the live settings and invalidate rendered data when the standing, competition label or import revision changes. History reads each mapped competition's settings, including archived competitions with retained settings.
 - Regression coverage exercises a real settings save, separate databases, per-guild settings, cache refresh, both catches modes, audit reporting, and a released fixture imported and retried through `+as`.
 
-## Deferred to Phase 6
+## Phase 2 competition identity
 
-- `cogs/tournaments/tournament_bridge.py` reads saved season plans, while `cogs/tournaments/tournament_admin.py` resolves competition labels using guild-level mappings. If an admin reuses a label and remaps it in a later season, a historical stage may be filtered against the new mapping. Verification against real remapped seasons and any migration design are deferred.
-- Legacy points stages without a matching competition label still follow the guild's default. The legacy stage records inspected here do not provide a durable competition key to recover an earlier default after it changes.
+- Planner plans store their statistics competition keys. Changing a Channels mapping updates only the selected season and is blocked once that competition has linked raw statistics. Replacing a live pre-upgrade plan snapshots its live links in the same planner transaction.
+- New legacy stages keep the active competition chosen at creation. Existing stages recover a link only from consistent, stage-scoped score evidence. Stage renames retain the original scorecard scope. Legacy automated imports use the stage link, and their reports use the recorded import key. Admins can explicitly link a known legacy stage using `+competition linkstage <stage> | <competition>`.
+- Older completed planner seasons without stored links recover their competition from recorded raw-stat source IDs when those imports agree. If evidence is missing or conflicts, the competition association is unavailable. Historical data stays in storage, and the team profile keeps the statistics setup gate.
 
 ## Verification
 
 - All 163 focused tests passed locally, covering competition setup, imports, reports, team profiles, ranking and tournament integration. Run `python tests/smoke_startup.py --registry <path>` after changes to these command paths.
 - The offline registry matched the previous release with 50 extensions and 328 prefix commands.
+- Phase 2 competition identity passed 151 focused tests covering season rollover, remapping, archived score evidence, unknown and conflicting legacy stages, rename safety and automated import scoping.

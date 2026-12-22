@@ -97,7 +97,7 @@ class Pipeline:
             return done("statistics already imported")
         if not source:
             return wait("waiting for the raw statistics message of this match")
-        competition = match["competition"]
+        competition = self.svc.stats_competition(match)
         if not await self.svc.competition_exists(match["guild_id"], competition):
             raise StepError(f"competition {competition} is not available in this server")
         if not approved(job):

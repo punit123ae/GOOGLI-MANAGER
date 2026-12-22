@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 from datetime import datetime, timezone
+from uuid import uuid4
 
 import discord
 from discord.ext import commands
@@ -15,7 +16,7 @@ from discord.ext import commands
 from cogs.matches.matchnumbers import regular_offset
 from cogs.storage.reserve_storage import reserve_db_path
 from cogs.tournaments.stage_rename import rename_stage
-from cogs.tournaments import tournament_bridge as bridge
+from cogs.tournaments import competitions as comps, tournament_bridge as bridge
 from cogs.tournaments import tournament_planner as planner
 
 VS_EMOJI = "<:VS128:1559620966709993472>"
@@ -142,12 +143,25 @@ def ensure_stage(conn, guild_id, stage_name):
     ).fetchone()
 
 
-def register_stage(conn, guild_id, stage_name):
+def ensure_stage_links(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS legacy_stage_competitions (
+        guild_id INTEGER NOT NULL, stage_key TEXT NOT NULL, competition TEXT,
+        score_stage_key TEXT NOT NULL, PRIMARY KEY (guild_id, stage_key))""")
+
+
+def register_stage(conn, guild_id, stage_name, *, competition=None):
     key = stage_key(stage_name)
-    conn.execute(
+    inserted = conn.execute(
         "INSERT OR IGNORE INTO tournament_stages (guild_id, stage_key, stage_name, created_at) VALUES (?, ?, ?, ?)",
         (guild_id, key, stage_name.strip(), datetime.now(timezone.utc).isoformat()),
     )
+    if inserted.rowcount and competition is not None:
+        ensure_stage_links(conn)
+        reused = conn.execute("SELECT 1 FROM legacy_stage_competitions WHERE guild_id=? AND score_stage_key=?",
+                              (guild_id, key)).fetchone()
+        score_key = f"stage:{uuid4().hex}" if reused else key
+        conn.execute("INSERT INTO legacy_stage_competitions VALUES (?, ?, ?, ?)",
+                     (guild_id, key, competition, score_key))
     return key
 
 
@@ -324,7 +338,8 @@ class Groups(commands.Cog):
             if ensure_stage(conn, ctx.guild.id, stage_name):
                 await ctx.send(f"Stage **{stage_name}** already exists.")
                 return
-            register_stage(conn, ctx.guild.id, stage_name)
+            competition = comps.resolve(self.bot.db, ctx.guild.id, stage_name) or comps.default(self.bot.db, ctx.guild.id)
+            register_stage(conn, ctx.guild.id, stage_name, competition=competition)
             conn.commit()
         finally:
             conn.close()

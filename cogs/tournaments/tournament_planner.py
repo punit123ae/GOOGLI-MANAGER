@@ -615,13 +615,20 @@ class TournamentStore:
             ).fetchall()
         return [(json.loads(body), bool(active)) for body, active in rows]
 
-    def create(self, guild, plan, expected=None):
+    def create(self, guild, plan, expected=None, *, previous_links=None):
         refresh(plan)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT s.id,s.revision FROM active a JOIN seasons s ON s.id=a.season_id WHERE a.guild_id=?", (guild,)).fetchone()
             if row != expected:
                 raise PlanError("The active tournament changed. Open setup again.")
+            if row and previous_links is not None:
+                body = db.execute("SELECT body FROM seasons WHERE id=? AND guild_id=?", (row[0], guild)).fetchone()[0]
+                previous = json.loads(body)
+                if "stats_competitions" not in previous:
+                    previous["stats_competitions"] = previous_links
+                    db.execute("UPDATE seasons SET body=?, revision=revision+1 WHERE id=? AND guild_id=?",
+                               (json.dumps(previous, ensure_ascii=False), row[0], guild))
             counter = db.execute("SELECT last FROM planner_season_counter WHERE id=1").fetchone()
             highest = db.execute("SELECT COALESCE(MAX(id),0) FROM seasons").fetchone()[0]
             season_id = max(counter[0] if counter else 0, highest) + 1

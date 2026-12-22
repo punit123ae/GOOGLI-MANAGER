@@ -69,20 +69,22 @@ def legacy_matches(bot, gid):
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute("SELECT group_key,team_one,team_two,day_no FROM generated_fixtures WHERE guild_id=? "
-                            "AND group_key LIKE ? ORDER BY day_no,id", (gid, stage[0] + "::%")).fetchall()
+                            "AND instr(group_key,?)=1 ORDER BY day_no,id", (gid, stage[0] + "::")).fetchall()
     finally:
         conn.close()
     competition = points._stage_competition(gid, stage[0] + "::")
+    score_stage = points._stage_link(gid, stage[0])[1]
     for number, row in enumerate(rows, start=1):
         pair = (row["group_key"], *sorted((ranking._key(row["team_one"]), ranking._key(row["team_two"]))))
         seen[pair] = seen.get(pair, 0) + 1
-        key = ms.legacy_match_key(row["group_key"], row["team_one"], row["team_two"], seen[pair])
-        recorded = ms.get(bot.db, gid, competition, ms.legacy_scope(stage[0]), key) is not None
+        score_group = score_stage + "::" + row["group_key"].split("::", 1)[-1]
+        key = ms.legacy_match_key(score_group, row["team_one"], row["team_two"], seen[pair])
+        recorded = competition is not None and ms.get(bot.db, gid, competition, ms.legacy_scope(score_stage), key) is not None
         out.append({"kind": "legacy", "id": key, "a": row["team_one"], "b": row["team_two"], "stage": stage[1],
                     "label": f"Day {row['day_no']} · {row['team_one']} vs {row['team_two']}",
                     "detail": f"{stage[1]}" + (" | scored" if recorded else ""),
                     "competition_key": competition, "competition": stage[1], "recorded": recorded,
-                    "scope": ms.legacy_scope(stage[0])})
+                    "scope": ms.legacy_scope(score_stage)})
     return out
 
 
@@ -129,6 +131,8 @@ def apply_planner(admin, gid, sid, revision, fixture_id, rec, user_id=None):
 
 def apply_legacy(db, gid, match, rec, user_id, *, correct, source=None):
     """Record/correct a legacy-stage scorecard. Returns ('new'|'unchanged'|'corrected', notes)."""
+    if match["competition_key"] is None:
+        raise ms.ScoreError("This legacy stage has no verified competition. Use +competition linkstage first.")
     status = ms.record(db, gid, match["competition_key"], match["scope"], match["id"], rec, user_id,
                        correct=correct, source=source)
     notes = []
@@ -294,6 +298,10 @@ class ScorePanel(discord.ui.View):
 
     async def choose(self, interaction):
         match = self.matches[int(self.menu.values[0])]
+        if match["kind"] == "legacy" and match["competition_key"] is None:
+            return await interaction.response.send_message(
+                "This legacy stage has no verified competition. Ask an admin to use +competition linkstage.",
+                ephemeral=True)
         await interaction.response.send_modal(ScoreForm(self, match, self.existing(match)))
 
     async def review(self, interaction, match, rec):

@@ -33,6 +33,12 @@ def rename_stage(conn, guild_id, old_key, old_name, new_key, new_name, points_pa
         for table, column in (('group_styles','group_key'), ('team_groups','team_name_key'),
                               ('team_groups','group_key'), ('generated_fixtures','group_key')):
             rewrite(table, column)
+        from cogs.tournaments.groups import ensure_stage_links
+        ensure_stage_links(conn)
+        conn.execute("INSERT OR IGNORE INTO legacy_stage_competitions VALUES (?, ?, NULL, ?)",
+                     (guild_id, old_key, old_key))
+        conn.execute("UPDATE legacy_stage_competitions SET stage_key=? WHERE guild_id=? AND stage_key=?",
+                     (new_key, guild_id, old_key))
         conn.execute('UPDATE tournament_stages SET stage_key=?, stage_name=? WHERE guild_id=? AND stage_key=?', (new_key,new_name,guild_id,old_key))
         conn.execute('UPDATE stage_formats SET stage_key=? WHERE guild_id=? AND stage_key=?', (new_key,guild_id,old_key))
         if 'pts' in attached:

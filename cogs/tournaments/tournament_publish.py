@@ -271,28 +271,19 @@ class Publisher:
         self.store.save_post(guild.id,season,key,channel.id,msg.id)
         return msg
 
-    def stats_competition(self,guild,stage):
-        chosen=self.store.get(guild.id,"competition:"+stage["competition"].casefold())
-        catalog=comps.catalog(self.bot.db,guild.id)
+    def stats_competition(self,guild,stage, *, plan=None):
+        if plan is None:
+            active=self.cog.store.current(guild.id)
+            plan=active[2] if active else {}
+        chosen=self.cog.stats_key_for(guild.id,stage["competition"],plan=plan)
         if chosen is None:
-            chosen=comps.resolve(self.bot.db,guild.id,stage["competition"])
-            if chosen is None and stage["competition"].casefold()=="main league":
-                chosen=comps.MAIN
-        if chosen not in catalog:
             raise planner.PlanError(f"Map {stage['competition']} to an active stats competition in +auto → Channels.")
         # Distinct tournament competitions must not silently mix player totals,
         # even when two display labels resolve to the same legacy catalog alias.
-        active=self.cog.store.current(guild.id)
-        if active:
-            name=stage["competition"].casefold()
-            for other in {s["competition"] for s in active[2]["stages"] if s["competition"].casefold()!=name}:
-                other_key=self.store.get(guild.id,"competition:"+other.casefold())
-                if other_key is None:
-                    other_key=comps.resolve(self.bot.db,guild.id,other)
-                    if other_key is None and other.casefold()=="main league":
-                        other_key=comps.MAIN
-                if other_key==chosen:
-                    raise planner.PlanError(f"{stage['competition']} and {other} share a stats competition. Map them to distinct competitions in +auto → Channels.")
+        name=stage["competition"].casefold()
+        for other in {s["competition"] for s in plan.get("stages", []) if s["competition"].casefold()!=name}:
+            if self.cog.stats_key_for(guild.id,other,plan=plan)==chosen:
+                raise planner.PlanError(f"{stage['competition']} and {other} share a stats competition. Map them to distinct competitions in +auto → Channels.")
         return chosen
 
     def schedule_jobs(self,guild,season,stage,rnd,manual=False):
@@ -525,6 +516,8 @@ class Publisher:
         current=self.cog.store.current(guild.id)
         if not current or current[0]!=season or not flow.identify_fixture(current[2],[(f["id"],channel.id)],channel.id,[row[0] for row in rows],rosters):
             raise planner.PlanError("Raw stats no longer match the two teams' approved rosters.")
+        if self.stats_competition(guild, stage, plan=current[2]) != key:
+            raise planner.PlanError("The tournament competition mapping changed. Retry the import.")
         report=self.channel(guild,"stats")
         prior=cog.db.execute("SELECT guild_id,competition,imported_by FROM stats_imports WHERE source_message_id=?",(message.id,)).fetchone()
         if prior and (prior[0]!=guild.id or prior[1]!=key):

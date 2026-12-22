@@ -172,7 +172,7 @@ class CommandBridgeTests(unittest.IsolatedAsyncioTestCase):
             await self.cog.setup_flow(FakeSession(answers,guild=2))
         key=comps.resolve(self.db,2,"Winter Cup")
         self.assertIsNotNone(key)
-        self.assertEqual(self.cog.flow.get(2,"competition:winter cup"),key)
+        self.assertEqual(self.store.current(2)[2]["stats_competitions"], {"winter cup": key})
         self.assertIsNone(comps.resolve(self.db,1,"Winter Cup"))
         self.assertEqual(self.store.current(1)[0],self.sid)
 
@@ -184,6 +184,31 @@ class CommandBridgeTests(unittest.IsolatedAsyncioTestCase):
             self.cog.publisher.stats_competition(self.ctx.guild,self.plan["stages"][0])
         self.cog.flow.put(1,"competition:side",other)
         self.assertEqual(self.cog.publisher.stats_competition(self.ctx.guild,self.plan["stages"][0]),comps.MAIN)
+
+    async def test_historical_mapping_cannot_use_newer_season_link(self):
+        old_key = comps.create(self.db, 1, "Old tournament stats")
+        new_key = comps.create(self.db, 1, "New tournament stats")
+        self.cog.flow.put(1, "competition:main", old_key)
+        self.cog.flow.put(1, "competition:side", new_key)
+        links = self.cog._stats_links(1, self.plan)
+        replacement = make()
+        replacement["stats_competitions"] = {"main": new_key, "side": None}
+        self.store.create(1, replacement, expected=(self.sid, self.rev), previous_links=links)
+        self.cog.flow.put(1, "competition:main", new_key)
+        self.assertEqual(self.cog.stats_key_for(1, "Main"), new_key)
+        self.assertIsNone(self.cog.stats_key_for(1, "Side"))
+        entries = bridge.team_history(self.bot, 1, "A")
+        old_main = [entry for entry in entries if entry["competition_label"] == "Main"][-1]
+        self.assertEqual(old_main["competition_key"], old_key)
+        unmapped = make()
+        p.refresh(unmapped)
+        self.assertIsNone(self.cog.stats_key_for(1, "Main", plan=unmapped, historical=True))
+        self.db.executescript("""CREATE TABLE stats_imports(source_message_id INTEGER PRIMARY KEY,guild_id,competition);""")
+        unmapped["stages"][0]["fixtures"][0]["stats"] = {"source": 7}
+        self.db.execute("INSERT INTO stats_imports VALUES (7,2,?)", (new_key,))
+        self.assertIsNone(self.cog.stats_key_for(1, "Main", plan=unmapped, historical=True))
+        self.db.execute("UPDATE stats_imports SET guild_id=1, competition=? WHERE source_message_id=7", (old_key,))
+        self.assertEqual(self.cog.stats_key_for(1, "Main", plan=unmapped, historical=True), old_key)
 
     async def test_manual_stats_link_released_fixture_once(self):
         from cogs.tournaments import comp_settings

@@ -7,6 +7,9 @@ from cogs.automation import automation_steps as st
 
 
 class FakeServices:
+    def stats_competition(self, match):
+        return match["competition"]
+
     """Records calls; every behaviour a test needs can be switched on a field."""
 
     def __init__(self):

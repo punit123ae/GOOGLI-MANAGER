@@ -1143,7 +1143,7 @@ class TeamCommandsB:
                 selected = bridge.selected_stage(current, guild.id, league_only=False)
                 if selected not in assigned:
                     selected = next((stage for stage in assigned if stage["qualified"] is None), assigned[-1])
-                key = admin.stats_key_for(guild.id, selected["competition"])
+                key = admin.stats_key_for(guild.id, selected["competition"], plan=plan)
                 if key is None:
                     raise comp_settings.NotConfigured(comp_settings.ADMIN_MESSAGE)
                 settings = comp_settings.require(db, guild.id, key)
@@ -1166,7 +1166,11 @@ class TeamCommandsB:
                 return standing, settings
         points = self.bot.get_cog("PointsTable")
         standing = points.team_standing(guild.id, team["name"]) if hasattr(points, "team_standing") else None
-        competition = (standing or {}).get("competition") or comps.default(db, guild.id)
+        competition = standing["competition"] if standing is not None else comps.default(db, guild.id)
+        if competition is None:
+            raise comp_settings.SettingsError(
+                "This legacy stage has no verified competition. Ask an admin to use +competition linkstage."
+            )
         return standing, comp_settings.require(db, guild.id, competition)
 
     def _team_profile_cache_key(self, guild_id, team_id, ordered_ids, settings):
@@ -1205,10 +1209,9 @@ class TeamCommandsB:
         points_cog = self.bot.get_cog("PointsTable")
         legacy_history = points_cog.team_history(guild.id, team["name"]) if hasattr(points_cog, "team_history") else []
         from cogs.tournaments import tournament_bridge
-        admin = self.bot.get_cog("TournamentAdmin")
         history = []
         for entry in tournament_bridge.team_history(self.bot, guild.id, team["name"]):
-            key = admin.stats_key_for(guild.id, entry["competition_label"], archived=True)
+            key = entry.get("competition_key")
             if key is not None and comp_settings.get(db, guild.id, key).configured:
                 history.append(entry)
         for entry in legacy_history:
@@ -1471,6 +1474,8 @@ class TeamCommandsB:
             )
         except comp_settings.NotConfigured:
             await loading.edit(content=comp_settings.setup_message(self.bot, guild, ctx.author))
+        except comp_settings.SettingsError as exc:
+            await loading.edit(content=str(exc))
         except Exception as exc:
             print(f"[testteaminfo] image generation failed: {type(exc).__name__}: {exc}")
             try:
@@ -1577,7 +1582,7 @@ class TeamCommandsB:
                 admin, _, _, plan = current
                 configured = set()
                 for name in dict.fromkeys(stage["competition"] for stage in plan["stages"]):
-                    key = admin.stats_key_for(ctx.guild.id, name)
+                    key = admin.stats_key_for(ctx.guild.id, name, plan=plan)
                     if key is not None and comp_settings.get(self.bot.db, ctx.guild.id, key).configured:
                         configured.add(name)
                 stages = [stage for stage in plan["stages"] if stage["competition"] in configured]
@@ -1606,6 +1611,8 @@ class TeamCommandsB:
             )
         except comp_settings.NotConfigured:
             await loading.edit(content=comp_settings.setup_message(self.bot, ctx.guild, ctx.author), embed=roster_embed)
+        except comp_settings.SettingsError as exc:
+            await loading.edit(content=str(exc), embed=roster_embed)
         except Exception as exc:
             print(f"[teaminfo] image generation failed: {type(exc).__name__}: {exc}")
             try:

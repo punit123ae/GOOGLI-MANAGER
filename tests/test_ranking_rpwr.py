@@ -539,6 +539,7 @@ class LegacyPointsTest(unittest.IsolatedAsyncioTestCase):
         chdir_ctx.__enter__()
         self.addCleanup(chdir_ctx.__exit__, None, None, None)
         with closing(self.groups.connect_group_db()) as g:
+            self.groups.register_stage(g, 1, "Stage 1", competition="MAIN TOURNAMENT")
             g.execute("INSERT INTO group_styles VALUES(1,'stage 1::a','Group A',1)")
             for name, wins in (("Alpha", 2), ("Beta", 2), ("Gamma", 0)):
                 g.execute("INSERT INTO team_groups VALUES(1,?,?,?,0,'now')", (f"stage 1::{name.lower()}", name, "stage 1::a"))

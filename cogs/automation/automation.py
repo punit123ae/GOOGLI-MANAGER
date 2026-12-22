@@ -153,6 +153,16 @@ class BotServices:
     async def competition_label(self, guild_id, competition):
         return comps.label(self.bot.db, int(guild_id), competition)
 
+    def stats_competition(self, match):
+        points = self.bot.get_cog("PointsTable")
+        stage = match["stage_key"]
+        if stage and points is not None:
+            key = points._stage_competition(match["guild_id"], stage)
+            if key is None:
+                raise StepError("This legacy stage has no active verified competition. Use +competition linkstage.")
+            return key
+        return match["competition"]
+
     def rosters(self, guild_id, team_keys):
         """{normalized team name: set(user ids)} from the approved team registrations."""
         out = {}
@@ -279,7 +289,10 @@ class BotServices:
         stats = await self._top_lines(match)
         if stats:
             embed.add_field(name="Top performers", value=stats, inline=False)
-        embed.set_footer(text=f"{comps.label(self.bot.db, guild.id, match['competition'])} · automated report")
+        imported = self.bot.db.execute("SELECT competition FROM stats_imports WHERE guild_id=? AND source_message_id=?",
+                                       (guild.id, match["stats_source_id"])).fetchone()
+        label = comps.label(self.bot.db, guild.id, imported[0] or comps.MAIN) if imported else None
+        embed.set_footer(text=f"{label} · automated report" if label else "Automated report")
         await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
         return f"posted in {channel.mention}"
 
