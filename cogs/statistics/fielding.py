@@ -125,17 +125,19 @@ class _FdDesignView(discord.ui.View):
 
     async def _show(self, interaction, index):
         self.index = index
+        self.first.style = discord.ButtonStyle.primary if index == 0 else discord.ButtonStyle.secondary
+        self.second.style = discord.ButtonStyle.primary if index == 1 else discord.ButtonStyle.secondary
         await interaction.response.edit_message(
             content=f"Design **{index + 1} / {len(self.pngs)}**",
             attachments=[discord.File(io.BytesIO(self.pngs[index]), filename="fielding.png")],
             view=self,
         )
 
-    @discord.ui.button(label="Design 1", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="Design 1", style=discord.ButtonStyle.primary)
     async def first(self, interaction, button):
         await self._show(interaction, 0)
 
-    @discord.ui.button(label="Design 2", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="Design 2", style=discord.ButtonStyle.secondary)
     async def second(self, interaction, button):
         await self._show(interaction, 1)
 
@@ -715,50 +717,21 @@ class CatchTracker(commands.Cog):
             (float(r[0]), int(r[1]), int(r[2]), int(r[3]), int(r[4])) for r in rows
         ]
 
-    def _opponent_name(self, match_id, user_id, rosters, team_of):
-        """Name of the team the player faced in this match, or None if unknown.
-
-        The opponent is the other team with the most players in that match. Teams saved
-        when the match was imported (match_teams) are used first; matches imported
-        before that existed fall back to the current team rosters.
-        """
+    def _opponent_name(self, match_id, user_id):
+        """Use the two sides recorded at import time when the player's side is known."""
         try:
             saved = self.bot.db.execute(
                 "SELECT user_id, team_name FROM match_teams WHERE source_message_id = ?",
                 (int(match_id),),
             ).fetchall()
-        except Exception:
-            saved = []
-        if saved:
-            names = {int(r[0]): str(r[1]) for r in saved}
-            mine = names.get(int(user_id))
-            if mine is not None:
-                tally = {}
-                for name in names.values():
-                    if name != mine:
-                        tally[name] = tally.get(name, 0) + 1
-                if tally:
-                    return max(tally, key=lambda n: (tally[n], n))
-
-        my_team = team_of.get(user_id)
-        if my_team is None:
+        except sqlite3.Error:
             return None
-        try:
-            rows = self.bot.db.execute(
-                "SELECT user_id FROM player_match_stats WHERE source_message_id = ?",
-                (int(match_id),),
-            ).fetchall()
-        except Exception:
-            return None
-        counts = {}
-        for (uid,) in rows:
-            team_id = team_of.get(int(uid))
-            if team_id is not None and team_id != my_team:
-                counts[team_id] = counts.get(team_id, 0) + 1
-        if not counts:
-            return None
-        opponent = max(counts, key=lambda t: (counts[t], -t))
-        return rosters[opponent]["name"]
+        names = {int(uid): " ".join(name.split()) for uid, name in saved if name and name.strip()}
+        sides = {name.casefold(): name for name in names.values()}
+        mine = names.get(int(user_id), "").casefold()
+        if mine in sides and len(sides) == 2:
+            return next(name for key, name in sides.items() if key != mine)
+        return None
 
     def _drop_cost(self, guild_id, user_id):
         """(drops, runs cost) for this fielder from committed drops, or (0, 0).
@@ -987,55 +960,65 @@ class CatchTracker(commands.Cog):
         lb = self.bot.get_cog("LeaderboardCog")
         totals = fielding_totals(self.bot.db, guild.id, competition)
         caught, dropped = totals.get(member.id, (0, 0))
+        rosters = _team_rosters(guild.id)
+        teams = {}
+        for tid, roster in rosters.items():
+            for uid in roster["members"]:
+                teams.setdefault(uid, (tid, roster))
 
         async def entry(uid, c, d, rank):
             player = guild.get_member(uid)
+            team_id, roster = teams.get(uid, (None, {}))
             return {"rank": rank, "name": player.display_name if player else f"Player {str(uid)[-4:]}",
                     "avatar": await lb.avatar_bytes(player) if lb else None,
+                    "team": roster.get("name"),
+                    "team_color": lb.registered_team_color(guild, team_id)
+                    if lb and team_id is not None and page == "overview" else None,
                     "caught": c, "dropped": d, "efficiency": _efficiency(c, d), "me": uid == member.id}
 
         if page == "overview":
             total_caught = sum(c for c, _ in totals.values())
             total_dropped = sum(d for _, d in totals.values())
-            top = sorted(((uid, c, d) for uid, (c, d) in totals.items() if c > 0),
-                         key=lambda row: (-row[1], row[0]))[:3]
-            return {"guild": guild.name, "tracked": len(totals), "caught": total_caught,
+            top = _rank_fielders(totals, min_chances=1)
+            leaders = [row for row in top[:3] if row[1] > 0]
+            return {"guild": guild.name, "tracked": len(top), "caught": total_caught,
                     "dropped": total_dropped, "efficiency": _efficiency(total_caught, total_dropped),
-                    "leaders": await asyncio.gather(*(entry(*row, i) for i, row in enumerate(top, 1)))}
+                    "leaders": await asyncio.gather(*(entry(*row, _fielder_title(top, row[0])[1])
+                                                      for row in leaders))}
 
-        rosters = _team_rosters(guild.id)
-        team_id, team = next(((tid, roster) for tid, roster in rosters.items()
-                              if member.id in roster["members"]), (None, {}))
+        team_id, team = teams.get(member.id, (None, {}))
         team_name = team.get("name")
         data = {"name": member.display_name, "avatar": await lb.avatar_bytes(member) if lb else None,
-                "team": team_name, "team_color": lb.registered_team_color(guild, team_id) if lb else None,
+                "team": team_name,
+                "team_color": lb.registered_team_color(guild, team_id) if lb and team_id is not None else None,
                 "caught": caught, "dropped": dropped,
                 "efficiency": _efficiency(caught, dropped), "min_chances": MIN_LABEL_CHANCES}
+        team_stats = {uid: totals.get(uid, (0, 0)) for uid in team.get("members", ())}
+        ranked = _rank_fielders(team_stats)
+        placement = _fielder_title(ranked, member.id)
+        data["placement"] = placement[1:] if placement else None
 
         if page == "player":
-            team_of = {uid: tid for tid, roster in rosters.items() for uid in roster["members"]}
             recent = []
-            for ts, chances, taken, drops, match_id in self._recent_matches(guild.id, member.id,
-                                                                           competition=competition):
+            for ts, opportunities, taken, drops, match_id in self._recent_matches(
+                    guild.id, member.id, competition=competition):
+                known_opportunities = opportunities > 0 and opportunities >= taken + drops
                 recent.append({"date": time.strftime("%d %b %Y", time.gmtime(ts)),
-                               "opponent": self._opponent_name(match_id, member.id, rosters, team_of),
-                               "caught": taken, "dropped": drops, "chances": max(chances, taken + drops)})
+                               "opponent": self._opponent_name(match_id, member.id),
+                               "caught": taken, "dropped": drops,
+                               "opportunities": opportunities if known_opportunities else None})
             taken = sum(match["caught"] for match in recent)
             drops = sum(match["dropped"] for match in recent)
             data.update(recent=recent, recent_totals=(taken, drops, _efficiency(taken, drops)),
                         drop_cost=self._drop_cost(guild.id, member.id) if competition == comps.MAIN else (0, 0))
             return data
 
-        team_stats = {uid: totals.get(uid, (0, 0)) for uid in team.get("members", ())}
-        ranked = _rank_fielders(team_stats)
-        placement = _fielder_title(ranked, member.id)
-        if placement:
+        active = sum(c + d > 0 for c, d in team_stats.values())
+        if active:
             team_caught = sum(c for c, _ in team_stats.values())
             team_dropped = sum(d for _, d in team_stats.values())
-            active = sum(c + d > 0 for c, d in team_stats.values())
-            _, rank, count = placement
-            data.update(placement=(rank, count),
-                        share=caught / team_caught * 100 if team_caught else 0.0,
+            data.update(share=caught / team_caught * 100 if team_caught and caught + dropped else None,
+                        team_caught=team_caught, team_dropped=team_dropped,
                         average=team_caught / active,
                         team_efficiency=_efficiency(team_caught, team_dropped))
         data["leaders"] = await asyncio.gather(*(entry(*row, _fielder_title(ranked, row[0])[1])

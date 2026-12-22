@@ -31,3 +31,10 @@
 - Restored the premium leaderboard's approved category lighting and the split role-colour canvas for head-to-head and match comparisons. The Googli Manager header follows the active palette while retaining the approved lockup.
 - Refined the podium and standings presentation. Fixed a reproduced overlap between three-digit podium scores and long team names. The Fantasy board retains all supporting values and recent run and wicket figures.
 - Inspected Runs, Fantasy Points and H2H at full size and 414 px wide. All 35 focused tests passed. Startup loaded 50 extensions and 328 commands, and the registry matched Phase 2.
+
+## Fielding reports
+
+- My Fielding shows catch efficiency and the latest imported results. Individual matches show recorded opportunities when available. Opponents come from match snapshots with two identifiable sides, and dates are labelled as import dates.
+- Team Comparison retains the active roster benchmark when a player has too few recorded chances to rank. Server Overview counts players with recorded catch outcomes and gives equal results the same rank.
+- Both test designs show unavailable catch rates as a dash. The first design no longer reports a zero drop cost when nothing was tracked, and the preview buttons highlight the selected design.
+- Inspected all three live reports at 1600 × 900 and 414 px wide. Regression coverage includes competition selection, access, catches changes, sparse data, missing avatars and tied ranks.

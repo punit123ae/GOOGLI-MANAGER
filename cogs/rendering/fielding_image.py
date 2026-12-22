@@ -191,7 +191,7 @@ def render_fielding_image_v2(data):
     eff = data["eff"]
     gauge_color = WIN if eff >= 50 or not data["chances"] else LOSS
     _paste(page.image, _gauge(440, eff/100, gauge_color, (30, 44, 72), 36), (105, 190))
-    _text(d, (325, 380), f"{eff:.0f}%", 104, WHITE, "mm", "head")
+    _text(d, (325, 380), f"{eff:.0f}%" if data["chances"] else "—", 104, WHITE, "mm", "head")
     _text(d, (325, 450), "CATCH SUCCESS RATE", 17, MUTED, "mm")
     d.line((100, 492, 550, 492), fill=(40, 58, 94), width=2)
     for i, (value, label, tone) in enumerate((
@@ -236,11 +236,11 @@ def render_fielding_image_v2(data):
         _text(d, (1152, y+33), r["label"], 18, WHITE, "lm")
         px = 1262
         for _ in range(min(r["taken"], 6)):
-            d.ellipse((px, y+21, px+24, y+45), fill=WIN)
-            px += 28
+            d.ellipse((px, y+22, px+22, y+44), fill=WIN)
+            px += 25
         for _ in range(min(r["dropped"], 4)):
-            d.ellipse((px, y+21, px+24, y+45), fill=LOSS)
-            px += 28
+            d.ellipse((px, y+22, px+22, y+44), fill=LOSS)
+            px += 25
         if not r["taken"] and not r["dropped"]:
             _text(d, (1262, y+33), "no chances", 15, DIM, "lm")
 
@@ -310,7 +310,7 @@ def render_fielding_image_v3(data):
         _text(d, (364, 262), f"Needs {data['min_chances']}+ chances to be ranked", 20, MUTED)
 
     _paste(page.image, _donut(196, eff/100, tone, (30, 44, 72), 16), (1018, 60))
-    _text(d, (1116, 150), f"{eff:.0f}%", 44, WHITE, "mm", "head")
+    _text(d, (1116, 150), f"{eff:.0f}%" if data["chances"] else "—", 44, WHITE, "mm", "head")
     _text(d, (1116, 188), "SUCCESS", 14, MUTED, "mm")
     net = data["caught"]*5 - data["dropped"]*10
     for i, (label, value, tint) in enumerate((
@@ -393,7 +393,7 @@ def render_fielding_image_v3(data):
     for i, (label, value, sub, tint) in enumerate((
         ("BEST MATCH", f"{best['taken']} catches" if best else "—", best["label"] if best else "", WIN),
         ("CLEAN MATCHES", f"{clean} of {len(recent)}" if recent else "—", "no drops", accent2),
-        ("RUNS COST BY DROPS", str(data["drop_runs"][1]) if data.get("drop_runs") else "0", "from tracked drops", LOSS),
+        ("RUNS COST BY DROPS", str(data["drop_runs"][1]) if data.get("drop_runs") else "—", "from tracked drops", LOSS),
     )):
         y = 676 + i*56
         _text(d, (1096, y), label, 13, MUTED)
