@@ -23,6 +23,7 @@ from functools import lru_cache
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
+from cogs.rendering.report_frame import ReportCanvas, report_png
 from cogs.rendering.teaminfo_image import (
     CORAL, DEFAULT_ACCENT, DIM, GOLD, H, LOSS, MINT, MUTED, VIOLET, W, WHITE, WIN,
     _backdrop_color, _clip, _fit, _open, _paste, _pill, _round_image, _tag, _text,
@@ -361,6 +362,9 @@ def _scoreboard(c, a_total, b_total, a_name, b_name, caption):
 
 def _footer(c, left_text, guild):
     d = c.d
+    if isinstance(c, ReportCanvas):
+        left_text = left_text.removeprefix("GOOGLI MANAGER  •  ")
+        guild = None  # the brand rail supplies the server label
     _text(d, (60, 872), left_text.upper(), 13, DIM)
     if guild:
         _text(d, (1540, 872), str(guild).upper(), 13, DIM, "ra")
@@ -376,9 +380,9 @@ def _player_block(c, who, accent, left):
     _paste(c.image, ring, (ax, 52))
     tx = ax + ring.size[0] + 28 if left else ax - 28
     anchor = "la" if left else "ra"
-    room = 330
-    name = who["name"].upper()
-    size = _fit(d, name, room, 56, 24, "head")
+    room = 374
+    name = who["name"]
+    size = _fit(d, name, room, 51, 18, "head")
     _title(d, (tx, 74), _clip(d, name, room, size, "head"), size, WHITE, anchor, "head")
     team = _clip(d, (who.get("team") or "FREE AGENT").upper(), 300, 18)
     pw = int(d.textlength(team, font=font(18))) + 36
@@ -390,7 +394,7 @@ def _player_block(c, who, accent, left):
 
 
 def _h2h_stats_page(data, col_a, col_b):
-    c = _Canvas(col_a, col_b)
+    c = ReportCanvas(col_a, col_b)
     groups = data["groups"]
     boxes = [(50, 302, 530, 852), (560, 302, 1040, 852), (1070, 302, 1550, 852)]
     for box in boxes:
@@ -415,7 +419,7 @@ def _fmt_date(ts):
 
 
 def _h2h_matches_page(data, col_a, col_b):
-    c = _Canvas(col_a, col_b)
+    c = ReportCanvas(col_a, col_b)
     a, b = data["a"], data["b"]
     shown = list(data.get("matches") or [])[:7]
     extra = int(data.get("match_total", len(shown))) - len(shown)
@@ -480,13 +484,15 @@ def _h2h_matches_page(data, col_a, col_b):
 def render_h2h_page(data, index):
     """Draw ONE page (0 = stats, 1 = matches) - lets the bot draw page 2 only if somebody opens it."""
     col_a, col_b = pick_sides(data["a"].get("color"), data["b"].get("color"))
-    return _png((_h2h_stats_page, _h2h_matches_page)[index](data, col_a, col_b))
+    return report_png((_h2h_stats_page, _h2h_matches_page)[index](data, col_a, col_b),
+                      "PLAYER HEAD TO HEAD", data.get("guild"), col_a)
 
 
 def render_compare_page(data, index):
     """Draw ONE page (0 = comparison, 1 = top performers)."""
     col_a, col_b = pick_sides(data["a"].get("color"), data["b"].get("color"))
-    return _png((_compare_main_page, _compare_people_page)[index](data, col_a, col_b))
+    return report_png((_compare_main_page, _compare_people_page)[index](data, col_a, col_b),
+                      "TEAM COMPARISON", data.get("guild"), col_b)
 
 
 def render_h2h_pages(data, only_first=False):
@@ -494,10 +500,7 @@ def render_h2h_pages(data, only_first=False):
 
     Optional data["caption"] replaces the "Head to head" chip; only_first draws just page 1.
     """
-    col_a, col_b = pick_sides(data["a"].get("color"), data["b"].get("color"))
-    if only_first:
-        return [_png(_h2h_stats_page(data, col_a, col_b))]
-    return [_png(_h2h_stats_page(data, col_a, col_b)), _png(_h2h_matches_page(data, col_a, col_b))]
+    return [render_h2h_page(data, index) for index in range(1 if only_first else 2)]
 
 
 # =========================================================================== +compareteams
@@ -572,7 +575,7 @@ def _win_strip(c, prob, a_name, b_name):
 
 
 def _compare_main_page(data, col_a, col_b):
-    c = _Canvas(col_a, col_b)
+    c = ReportCanvas(col_a, col_b)
     groups = data["groups"]
     prob = data.get("win_prob")
     if prob:      # room for the win probability bar: the four cards start lower and are a little tighter
@@ -621,7 +624,7 @@ def _leader_side(c, box, who, accent, left, label_color):
 
 
 def _compare_people_page(data, col_a, col_b):
-    c = _Canvas(col_a, col_b)
+    c = ReportCanvas(col_a, col_b)
     a, b = data["a"], data["b"]
     leaders = data.get("leaders") or []
     c.card((50, 22, 1550, 106), 24)
@@ -694,7 +697,4 @@ def render_compare_pages(data, only_first=False):
 
     Optional data["caption"] replaces the "Team comparison" chip; only_first draws just page 1.
     """
-    col_a, col_b = pick_sides(data["a"].get("color"), data["b"].get("color"))
-    if only_first:
-        return [_png(_compare_main_page(data, col_a, col_b))]
-    return [_png(_compare_main_page(data, col_a, col_b)), _png(_compare_people_page(data, col_a, col_b))]
+    return [render_compare_page(data, index) for index in range(1 if only_first else 2)]

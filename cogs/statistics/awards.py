@@ -20,6 +20,7 @@ import math
 from statistics import mean, median, pstdev
 
 import discord
+from cogs.rendering.report_frame import ReportCanvas, report_png
 from cogs.shared.brand import display_brand
 from discord.ext import commands
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
@@ -29,7 +30,7 @@ from cogs.statistics.h2h import ImagePager, fetch_avatar, on_cooldown, render_pn
 from cogs.rendering.teaminfo_image import (
     DEFAULT_ACCENT, DIM, MUTED, WHITE, _clip, _fit, _mix, _open, _paste, _pill, _round_image, _text, font,
 )
-from cogs.rendering.versus_image import SIDE_B_FALLBACK, _Canvas, _footer, _png, _title
+from cogs.rendering.versus_image import SIDE_B_FALLBACK, _footer, _title
 
 # (award key, title, subtitle, colour, icon) - four per page
 PAGES = [
@@ -277,7 +278,7 @@ def _tile(c, box, tile):
 
 
 def _page(data, index):
-    c = _Canvas(DEFAULT_ACCENT, SIDE_B_FALLBACK)          # blue on the left, orange on the right
+    c = ReportCanvas(DEFAULT_ACCENT, SIDE_B_FALLBACK)          # blue on the left, orange on the right
     tiles = data["pages"][index]
     c.card((50, 22, 1550, 106), 24, 170)
     for box in BOXES[:len(tiles)]:
@@ -298,7 +299,7 @@ def _page(data, index):
 
 def render_awards_page(data, index):
     """Draw ONE page (0 or 1) as PNG bytes."""
-    return _png(_page(data, index))
+    return report_png(_page(data, index), "SEASON AWARDS", data.get("guild"), DEFAULT_ACCENT)
 
 
 # =========================================================================== command

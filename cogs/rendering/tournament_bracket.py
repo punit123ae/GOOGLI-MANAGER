@@ -16,6 +16,8 @@ from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw, ImageFont
 
+from cogs.rendering import premium_image as art
+from cogs.rendering.report_frame import framed
 from cogs.tournaments import tournament_planner as planner
 from cogs.shared.paths import ASSETS_DIR
 
@@ -91,7 +93,7 @@ class Canvas:
     def __init__(self, width, height, supersample):
         self.ss = supersample
         self.width, self.height = width, height
-        self.image = Image.new("RGB", (width * self.ss, height * self.ss), BG)
+        self.image = art.gradient((width * self.ss, height * self.ss), [(15, 23, 36), BG, (8, 13, 23)])
         self.draw = ImageDraw.Draw(self.image, "RGBA")
 
     def s(self, value):
@@ -625,17 +627,16 @@ def render_bracket(plan, brand=None, now=None):
     cv = Canvas(total_w, total_h, supersample)
 
     # Header.
-    cv.rect((0, 0, total_w, HEADER_H - 20), radius=0, fill=(9, 38, 58))
-    cv.rect((0, HEADER_H - 24, total_w, HEADER_H - 20), radius=0, fill=CYAN)
+    cv.rect((MARGIN, 10, total_w - MARGIN, HEADER_H - 24), radius=16, fill=(20, 31, 46))
+    cv.line(((MARGIN + 24, HEADER_H - 24), (total_w - MARGIN - 24, HEADER_H - 24)), (53, 97, 115), width=1)
     brand_name = str(brand or "Googli Manager").upper()
-    cv.text((MARGIN, 24), brand_name, 15, CYAN, max_width=total_w - MARGIN * 2)
-    cv.text((MARGIN, 44), plan["name"], 40, WHITE, max_width=total_w - MARGIN * 2 - 360, min_size=22)
+    cv.text((MARGIN + 24, 39), plan["name"], 40, WHITE, max_width=total_w - MARGIN * 2 - 360, min_size=22)
     fixtures_total = sum(planner.fixture_count(s) for s in stages)
     recorded = sum(f["winner"] is not None for s in stages for f in s["fixtures"])
-    cv.text((MARGIN, 96), f"{len(plan['teams'])} teams  ·  {len(stages)} stage{'s' if len(stages) != 1 else ''}"
+    cv.text((MARGIN + 24, 96), f"{len(plan['teams'])} teams  ·  {len(stages)} stage{'s' if len(stages) != 1 else ''}"
                           f"  ·  {recorded}/{fixtures_total} matches played", 17, MUTED, max_width=total_w - MARGIN * 2)
-    cv.text((total_w - MARGIN, 52), "TOURNAMENT BRACKET", 17, WHITE, anchor="ra")
-    cv.text((total_w - MARGIN, 78), "LIVE PROGRESSION", 13, CYAN, anchor="ra")
+    cv.text((total_w - MARGIN - 24, 52), "TOURNAMENT BRACKET", 17, WHITE, anchor="ra")
+    cv.text((total_w - MARGIN - 24, 78), "LIVE PROGRESSION", 13, CYAN, anchor="ra")
 
     # Edges below panels. First give every arrow its own lane in each gutter it uses.
     lanes = {}
@@ -713,6 +714,8 @@ def render_bracket(plan, brand=None, now=None):
     cv.text((total_w - MARGIN, fy), f"Updated {stamp}  ·  {brand_name}", 13, DIM, anchor="rm")
 
     output = BytesIO()
-    cv.finish().save(output, format="PNG", optimize=False, compress_level=4)
+    image = framed(cv.finish(), "TOURNAMENT BRACKET", brand, CYAN)
+    image.thumbnail((MAX_SIDE, MAX_SIDE), Image.Resampling.LANCZOS)
+    image.save(output, format="PNG", compress_level=4)
     output.seek(0)
     return output

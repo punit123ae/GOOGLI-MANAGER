@@ -3,11 +3,12 @@
 All 1600x900, pure Pillow, built from the same pieces as +cxi / +wp. Data dicts come from
 cogs/statistics/insights.py; players are the rated profiles of cogs/teams/xi_engine.py.
 """
+from cogs.rendering.report_frame import ReportCanvas, report_png
 from cogs.rendering.teaminfo_image import (
     DIM, LOSS, MUTED, W, WHITE, WIN, _clip, _fit, _open, _paste, _pill, _round_image, _tag, _text, font,
 )
 from cogs.rendering.versus_image import (
-    BAT_COLOR, BOWL_COLOR, EDGE, FIELD_COLOR, INK, RECORD_COLOR, TRACK, _Canvas, _draw_row, _footer, _png,
+    BAT_COLOR, BOWL_COLOR, EDGE, FIELD_COLOR, INK, RECORD_COLOR, TRACK, _draw_row, _footer,
     _title, _verdict, fmt_value, pick_sides, stat_row,
 )
 from cogs.rendering.xi_image import BOX, _badge, _rating_color
@@ -18,7 +19,7 @@ GOLD = (255, 205, 70)
 
 def _canvas(color_a, color_b=None):
     a, b = pick_sides(color_a, color_b) if color_b is not None else pick_sides(color_a, None)
-    return _Canvas(a, b)
+    return ReportCanvas(a, b)
 
 
 def _avatar(c, who, size, xy, accent):
@@ -134,7 +135,7 @@ def render_compare_players(data):
     _pill(d, W // 2 - pw // 2, 812, text, 20, fill=(c.a if wins_a > wins_b else c.b) if wins_a != wins_b else None,
           fg=INK if wins_a != wins_b else WHITE, outline=None if wins_a != wins_b else EDGE, pad=22, h=44)
     _footer(c, f"GOOGLI MANAGER  •  PLAYER COMPARISON  •  {A['name']} vs {B['name']}"[:90], data.get("guild"))
-    return _png(c.image)
+    return report_png(c.image, "PLAYER COMPARISON", data.get("guild"), c.a)
 
 
 # =========================================================================== +form
@@ -266,7 +267,7 @@ def render_form(data):
             _text(d, (cx + sw + 44 + int(d.textlength(rv, font=font(34, "head"))) + 12, 818),
                   "▲" if better else "▼", 14, col, "la", "bold")
     _footer(c, f"GOOGLI MANAGER  •  PLAYER FORM  •  {who['name']}"[:90], data.get("guild"))
-    return _png(c.image)
+    return report_png(c.image, "PLAYER FORM", data.get("guild"), c.a)
 
 
 # =========================================================================== +awards
@@ -303,7 +304,7 @@ def render_awards(data):
         _title(d, (x1 + 24, y1 + 236), a["value"], 66, WHITE, "la", "head")
         _text(d, (x1 + 24, y1 + 316), a["extra"].upper(), 14, MUTED)
     _footer(c, "GOOGLI MANAGER  •  SEASON AWARDS", data.get("guild"))
-    return _png(c.image)
+    return report_png(c.image, "SEASON AWARDS", data.get("guild"), c.a)
 
 
 # =========================================================================== +similar
@@ -358,7 +359,7 @@ def render_similar(data):
         if other.get("same_team"):
             _pill(d, 1524 - 120, y + 112, "TEAMMATE", 11, fill=c.b, fg=INK, pad=10, h=22)
     _footer(c, f"GOOGLI MANAGER  •  SIMILAR PLAYERS  •  {who['name']}"[:90], data.get("guild"))
-    return _png(c.image)
+    return report_png(c.image, "PLAYER SIMILARITY", data.get("guild"), c.a)
 
 
 # =========================================================================== +strengths
@@ -409,7 +410,7 @@ def render_strengths(data):
         _text(d, (1076, y + 42), k["line"].upper(), 12, MUTED)
         _badge(d, 1500, y + 35, 30, k["p"]["value"], 24)
     _footer(c, f"GOOGLI MANAGER  •  SCOUTING REPORT  •  {t['name']}"[:90], data.get("guild"))
-    return _png(c.image)
+    return report_png(c.image, "TEAM STRENGTHS", data.get("guild"), c.a)
 
 
 # =========================================================================== +whatif
@@ -454,7 +455,7 @@ def render_whatif(data):
     for i, line in enumerate(data["notes"][:3]):
         _text(d, (80, 772 + i * 26), "• " + _clip(d, line, 1380, 17), 17, WHITE)
     _footer(c, "GOOGLI MANAGER  •  WHAT IF  •  XI RATINGS, NOT A GUARANTEE", data.get("guild"))
-    return _png(c.image)
+    return report_png(c.image, "LINEUP SCENARIO", data.get("guild"), c.a)
 
 
 # =========================================================================== +streaks
@@ -509,7 +510,7 @@ def render_streaks(data):
     if not data["players"]:
         _text(d, (1285, 400), "NO ACTIVE RUNS", 20, DIM, "mm")
     _footer(c, "GOOGLI MANAGER  •  STREAKS", data.get("guild"))
-    return _png(c.image)
+    return report_png(c.image, "TEAM & PLAYER STREAKS", data.get("guild"), c.a)
 
 
 # =========================================================================== +scout
@@ -563,14 +564,16 @@ def render_scout_list(data, page_index=0):
         _scout_rating(d, 1495, y + 24, p["value"], 20)
     _text(d, (80, 874), "GOOGLI MANAGER  •  ALL PLAYERS  •  RANKED BY OVERALL RATING", 12, DIM)
     _text(d, (1520, 874), f"{page_index + 1}/{total}", 12, DIM, "ra")
-    return _png(c.image)
+    return report_png(c.image, "PLAYER SCOUTING", data.get("guild"), c.a)
 
 
 def render_scout_player(data):
     """Individual player scouting report using the same glass-card / team-colour system."""
     who, p = data["who"], data["who"]["p"]
     c = _canvas(who.get("color"), None)
-    boxes = [(50, 24, 1550, 240), (50, 258, 790, 560), (810, 258, 1550, 560), (50, 578, 1550, 852)]
+    boxes = [(50, 24, 1550, 240),
+             (50, 258, 536, 558), (556, 258, 1042, 558), (1062, 258, 1550, 558),
+             (50, 578, 1550, 852)]
     c.card(boxes[0], 26)
     for box in boxes[1:]:
         c.card(box, 24)
@@ -589,7 +592,7 @@ def render_scout_player(data):
 
     # Three skill cards.
     skills = (("BATTING", "bat", BAT_COLOR), ("BOWLING", "bowl", BOWL_COLOR), ("FIELDING", "field", FIELD_COLOR))
-    for box, (label, key, col) in zip(boxes[1:3] + [boxes[3]], skills):
+    for box, (label, key, col) in zip(boxes[1:4], skills):
         x1, y1, x2, y2 = box
         _text(d, (x1 + 28, y1 + 22), label, 19, col, "la", "head")
         value = p.get(key)
@@ -612,10 +615,10 @@ def render_scout_player(data):
                     ("CATCH RATE", "—" if p["catch_eff"] is None else f"{p['catch_eff']:.0f}%"),
                     ("FANTASY", f"{p['fantasy']:.0f}")]
         for i, (name, val) in enumerate(rows):
-            yy = y1 + 190 + i * 34
+            yy = y1 + 185 + (i // 2) * 50
             xx = x1 + 28 + (i % 2) * ((x2 - x1 - 56) / 2)
-            _text(d, (xx, yy), name, 10, MUTED)
-            _text(d, (xx, yy + 14), val, 19, WHITE, "la", "head")
+            _text(d, (xx, yy), name, 13, MUTED)
+            _text(d, (xx, yy + 18), val, 24, WHITE, "la", "head")
 
     # Recent form strip and profile details.
     _text(d, (82, 606), "RECENT FORM  •  LAST 5 MATCHES", 17, accent, "la", "head")
@@ -635,4 +638,4 @@ def render_scout_player(data):
     _text(d, (790, 780), f"FANTASY POINTS  •  {p['fantasy']:.0f}", 16, WHITE)
     _text(d, (790, 818), f"PLAYER ID  •  {who['uid']}", 12, DIM)
     _footer(c, f"GOOGLI MANAGER  •  PLAYER SCOUTING  •  {who['name']}"[:90], data.get("guild"))
-    return _png(c.image)
+    return report_png(c.image, "PLAYER SCOUTING", data.get("guild"), c.a)

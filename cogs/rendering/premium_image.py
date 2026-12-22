@@ -102,7 +102,7 @@ def rounded(size, radius, inset=0):
     return mask.resize(size, Image.Resampling.LANCZOS)
 
 
-def surface(box, edge, *, featured=False):
+def surface(box, edge, *, featured=False, radius=22):
     """Satin face with a fine light-facing rim and fading lower edge."""
     _, _, w, h = box
     size = w, h
@@ -111,15 +111,16 @@ def surface(box, edge, *, featured=False):
     spot(body, (int(w * .64), -45), (w, h * 2), mix(top, edge, .32), .40 if featured else .25)
     # The rim tapers into the surface instead of drawing a full-strength outline.
     layer = gradient(size, [mix(edge, WHITE, .20), mix(edge, INK, .65), mix(edge, INK, .84)])
-    layer.paste(body, (0, 0), rounded(size, 21, 1))
+    layer.paste(body, (0, 0), rounded(size, radius - 1, 1))
     d = ImageDraw.Draw(layer)
-    d.line((37, 1, w - 37, 1), fill=mix(top, edge, .45 if featured else .27))
+    if w > 74:
+        d.line((37, 1, w - 37, 1), fill=mix(top, edge, .45 if featured else .27))
     return layer
 
 
-def place_surface(image, box, layer, *, shadow=True):
+def place_surface(image, box, layer, *, shadow=True, radius=22):
     x, y, w, h = box
-    mask = rounded((w, h), 22)
+    mask = rounded((w, h), radius)
     if shadow:
         pad = 38
         shade = Image.new("L", (w + 2 * pad, h + 2 * pad))
@@ -157,7 +158,7 @@ def avatar(image, center, diameter, name, tone, photo=None, club=None, *, team=F
         ti._paste(image, mark, (x + diameter - small + 7, y + diameter - small + 7))
 
 
-def png(image):
+def png(image, *, compress_level=6):
     stream = io.BytesIO()
-    image.save(stream, "PNG")
+    image.save(stream, "PNG", compress_level=compress_level)
     return stream.getvalue()

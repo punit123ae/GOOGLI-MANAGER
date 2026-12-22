@@ -21,6 +21,7 @@ import types
 from itertools import combinations
 
 import discord
+from cogs.rendering.report_frame import ReportCanvas, report_png
 from cogs.shared.brand import display_brand
 from discord.ext import commands
 
@@ -33,7 +34,7 @@ from cogs.rendering.teaminfo_image import (
     DEFAULT_ACCENT, DIM, MUTED, WHITE, _clip, _fit, _mix, _open, _paste, _pill, _round_image, _text, font,
 )
 from cogs.admin.utility import owner_or_whitelisted
-from cogs.rendering.versus_image import SIDE_B_FALLBACK, _Canvas, _footer, _png, _title
+from cogs.rendering.versus_image import SIDE_B_FALLBACK, _footer, _title
 
 GREEN, RED, AMBER, BLUE, VIOLET = (62, 224, 172), (240, 95, 95), (255, 206, 90), (100, 185, 255), (190, 140, 255)
 ORANGE = (255, 150, 70)
@@ -159,7 +160,7 @@ def _tile_title(c, box, color, title, subtitle, icon):
 
 
 def _canvas(color, tiles):
-    c = _Canvas(color or DEFAULT_ACCENT, SIDE_B_FALLBACK)
+    c = ReportCanvas(color or DEFAULT_ACCENT, SIDE_B_FALLBACK)
     c.card((50, 22, 1550, 106), 24, 170)
     for b in tiles:
         c.card(b, 26, 150)
@@ -431,7 +432,7 @@ def render_qualify_page(data, index):
         page = (_page_overview, _page_matches, _page_tiebreak, _page_group)[max(0, min(3, index))]
     else:
         page = _page_group
-    return _png(page(data))
+    return report_png(page(data), "QUALIFICATION", data.get("guild"), DEFAULT_ACCENT)
 
 
 # =========================================================================== command

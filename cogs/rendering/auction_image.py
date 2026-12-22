@@ -2,17 +2,17 @@
 
 Every render_* takes plain dicts (built in cogs/teams/auction.py) and returns PNG bytes.
 """
-import io
-import math
 import threading
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
+from cogs.rendering import premium_image as art
+from cogs.rendering.report_frame import panel, report_png
 from cogs.teams.auctioncore import short
 from cogs.rendering.ballstats_image import _player_color
 from cogs.stocks_image import BLUE, DOWN, GOLD, UP, VIOLET, _INK
 from cogs.rendering.teaminfo_image import DIM, MUTED, WHITE, _clip, _fit, _mix, _pill, _text, font
-from cogs.rendering.versus_image import _footer, _png, _title
+from cogs.rendering.versus_image import _footer, _title
 
 TOP, BOTTOM = 150, 852
 
@@ -22,9 +22,9 @@ EMERALD = (46, 204, 150)
 
 
 THEMES = {
-    1: dict(top=(7, 10, 16), bot=(14, 18, 30), panel=(17, 22, 33), edge=(42, 52, 72), beams=(EMERALD, GOLD), dot=(30, 38, 54), tag=GOLD),
-    2: dict(top=(8, 38, 24), bot=(5, 24, 16), panel=(10, 44, 30), edge=(40, 110, 78), beams=((255, 255, 255), (120, 230, 160)), dot=None, tag=(240, 240, 235)),
-    3: dict(top=(20, 8, 40), bot=(10, 6, 26), panel=(26, 16, 52), edge=(90, 62, 140), beams=((200, 120, 255), GOLD), dot=(60, 40, 100), tag=(255, 196, 70)),
+    1: dict(accent=(83, 145, 210), panel=(17, 22, 33), edge=(42, 52, 72)),
+    2: dict(accent=(89, 194, 132), panel=(15, 40, 32), edge=(37, 80, 67)),
+    3: dict(accent=(169, 121, 232), panel=(28, 20, 43), edge=(72, 56, 95)),
 }
 _current = threading.local()
 
@@ -45,80 +45,33 @@ def _th():
 
 
 class _Stage:
-    """Auction-only look: flat panels with a coloured notch (not the glass cards used elsewhere), drawn per theme."""
+    """Draft cards use quieter surfaces while retaining all three saved theme choices."""
 
     def __init__(self, accent):
-        t = _th()
-        img = Image.new("RGB", (W, H), t["top"])
-        px = ImageDraw.Draw(img)
-        for y in range(H):
-            px.line((0, y, W, y), fill=_mix(t["top"], t["bot"], y / H))
-        number = getattr(_current, "number", 1)
-        if number == 2:  # mown-grass stripes and pitch markings
-            for i, x in enumerate(range(0, W, 100)):
-                if i % 2 == 0:
-                    px.rectangle((x, 0, x + 99, H), fill=_mix(t["top"], (30, 90, 55), 0.35))
-            px.rounded_rectangle((-40, 130, W + 40, H + 40), radius=60, outline=(60, 140, 100), width=3)
-            px.ellipse((W // 2 - 260, 200, W // 2 + 260, 720), outline=(50, 120, 85), width=3)
-        beams = Image.new("RGB", (W, H), (0, 0, 0))
-        bd = ImageDraw.Draw(beams)
-        cols = t["beams"]
-        for x0, w, col in ((-80, 260, accent if number == 1 else cols[0]), (420, 200, cols[0]), (1050, 240, cols[1]), (1500, 200, accent if number == 1 else cols[1])):
-            bd.polygon([(x0 + w // 2, -20), (x0 + w // 2 + 60, -20), (x0 + w + 420, H), (x0 - 300, H)], fill=_mix((0, 0, 0), col, 0.22 if number != 2 else 0.12))
-        img = ImageChops.add(img, beams.filter(ImageFilter.GaussianBlur(60)))
-        dots = ImageDraw.Draw(img)
-        if number == 3:  # hexagon lattice
-            for gx in range(0, W, 90):
-                for gy in range(170, H, 78):
-                    ox = 45 if (gy // 78) % 2 else 0
-                    cx, cy = gx + ox, gy
-                    dots.polygon([(cx + 30 * math.cos(k * 1.0472), cy + 30 * math.sin(k * 1.0472)) for k in range(6)], outline=t["dot"])
-        elif t["dot"]:
-            for gx in range(20, W, 40):
-                for gy in range(170, H, 40):
-                    dots.point((gx, gy), fill=t["dot"])
-        self.image = img
-        self.d = ImageDraw.Draw(img)
-        self.accent = accent
-
-    def panel(self, box, color):
-        t = _th()
-        x1, y1, x2, y2 = box
-        self.d.rounded_rectangle(box, radius=14, fill=t["panel"], outline=t["edge"], width=2)
-        self.d.rounded_rectangle((x1 + 22, y1 - 1, x1 + 110, y1 + 4), radius=3, fill=color)
+        theme = _th()
+        self.accent = art.mix(theme["accent"], accent, .42)
+        self.image = art.backdrop((W, H), self.accent).copy()
+        if getattr(_current, "number", 1) == 2:
+            art.spot(self.image, (1190, 400), (780, 680), (34, 103, 76), .51)
+        self.d = ImageDraw.Draw(self.image)
 
 
-def _page(title, subtitle, badge, boxes, colors, accent_a=EMERALD, accent_b=VIOLET, badge_color=GOLD):
-    c = _Stage(colors[0] if colors else accent_a)
-    d = c.d
-    d.polygon([(50, 30), (66, 30), (50, 118), (34, 118)], fill=_th()["tag"])
+def _page(title, subtitle, badge, boxes, colors, *, badge_color=GOLD):
+    c = _Stage(colors[0])
+    panel(c.image, (50, 22, 1550, 127), c.accent, radius=15, featured=True, shadow=False)
     for box, color in zip(boxes, colors):
-        c.panel(box, color)
-    _title(d, (92, 58), _clip(d, title, 1050, 40, "head"), 40, WHITE, "lm", "head")
-    _text(d, (92, 102), _clip(d, str(subtitle).upper(), 1100, 16, "bold"), 16, MUTED, "lm", "bold")
+        panel(c.image, box, color, radius=19, featured=True)
+    d = c.d
+    art.put(d, (83, 46), title, 39, art.WHITE, "lt", "heavy", width=1080, minimum=23)
+    art.caption(d, (84, 99), subtitle, 17, art.MUTED, width=1060)
     if badge:
-        width = d.textlength(badge, font=font(20, "bold")) + 44
-        d.polygon([(1550 - width, 40), (1550, 40), (1550 - 18, 92), (1550 - width - 18, 92)], fill=_mix(badge_color, _INK, 0.8), outline=badge_color)
-        _text(d, (1550 - width / 2 - 9, 66), badge, 20, badge_color, "mm", "bold")
+        art.put(d, (1521, 69), badge, 25, art.mix(badge_color, art.WHITE, .21), "rm", "heavy", width=290)
     return c, d
 
 
 def _avatar(c, data, cx, cy, r, name, color):
     """Round picture of the player (their Discord avatar) or a coloured initial."""
-    ring = r + 6
-    c.d.ellipse((cx - ring, cy - ring, cx + ring, cy + ring), fill=_mix(color, _INK, 0.55), outline=color, width=4)
-    if data:
-        try:
-            img = Image.open(io.BytesIO(data)).convert("RGB").resize((r * 2, r * 2), Image.LANCZOS)
-            mask = Image.new("L", (r * 2, r * 2), 0)
-            ImageDraw.Draw(mask).ellipse((0, 0, r * 2 - 1, r * 2 - 1), fill=255)
-            c.image.paste(img, (cx - r, cy - r), mask)
-            return
-        except Exception:
-            pass
-    letter = (str(name).strip(". _") or "?")[:1].upper()
-    c.d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=_mix(color, _INK, 0.7))
-    _text(c.d, (cx, cy), letter, int(r * 1.0), color, "mm", "head")
+    art.avatar(c.image, (cx, cy), 2 * r, str(name), color, data)
 
 
 def _bar(d, x1, x2, y, h, share, color):
@@ -129,9 +82,9 @@ def _bar(d, x1, x2, y, h, share, color):
 
 
 def _stat(d, x, y, w, label, value, color, size=40):
-    d.rounded_rectangle((x, y, x + w, y + 104), radius=18, fill=_mix(color, _INK, 0.86), outline=_mix(color, _INK, 0.6), width=2)
-    _text(d, (x + 20, y + 22), label.upper(), 14, MUTED, "lm")
-    _text(d, (x + 20, y + 64), _clip(d, value, w - 40, _fit(d, value, w - 40, size, 20), "head"), _fit(d, value, w - 40, size, 20), color, "lm", "head")
+    d.line((x + 12, y + 8, x + w - 12, y + 8), fill=art.mix((34, 41, 55), color, .28))
+    art.caption(d, (x + 12, y + 23), label.upper(), 15, art.MUTED, width=w - 26)
+    art.put(d, (x + 12, y + 49), value, size, color, "lt", "heavy", width=w - 26, minimum=19)
 
 
 def _glow(c, cx, cy, radius, color, strength=0.55):
@@ -158,23 +111,6 @@ def _stamp(c, text, center, color, size=96, angle=-8):
     c.d = ImageDraw.Draw(c.image)
 
 
-def _confetti(c, seed, color, count=46):
-    import random
-    rnd = random.Random(seed)
-    palette = [color, GOLD, WHITE, _mix(color, WHITE, 0.5)]
-    for _ in range(count):
-        x, y = rnd.randint(820, 1530), rnd.randint(165, 560)
-        if 870 <= x <= 1500 and 330 <= y <= 560:   # keep the team name and price readable
-            continue
-        w, h = rnd.randint(5, 12), rnd.randint(8, 18)
-        col = _mix(_INK, rnd.choice(palette), rnd.uniform(0.45, 0.9))
-        piece = Image.new("RGBA", (h * 2, h * 2), (0, 0, 0, 0))
-        ImageDraw.Draw(piece).rectangle((h - w // 2, h // 2, h + w // 2, h + h // 2), fill=col + (255,))
-        piece = piece.rotate(rnd.randint(0, 180), resample=Image.BICUBIC)
-        c.image.paste(piece, (x, y), piece)
-    c.d = ImageDraw.Draw(c.image)
-
-
 @_themed
 def render_lot(data):
     """The card posted when a player comes up (same layout as always, with extra polish).
@@ -187,29 +123,22 @@ def render_lot(data):
     badge = f"LOT {data['lot']} / {data['total']}"
     c, d = _page(data["auction"], "Now on the block", badge, boxes, [color, GOLD, EMERALD])
     # soft light behind the player and behind the price
-    _glow(c, 250, 330, 230, color, 0.50)
-    _glow(c, 600, 490, 150, GOLD, 0.20)
+    _glow(c, 250, 330, 230, color, 0.23)
     d = c.d
-    _avatar(c, data.get("avatar"), 250, 330, 140, data["name"], color)
+    _avatar(c, data.get("avatar"), 220, 348, 123, data["name"], color)
     name = data["name"]
-    size = _fit(d, name, 470, 70, 26, "head")
-    shown = _clip(d, name, 450, size, "head")
-    _title(d, (440, 290), shown, size, WHITE, "lm", "head")
-    d.rounded_rectangle((440, 324, 440 + int(d.textlength(shown, font=font(size, "head"))), 328), radius=2, fill=_mix(color, WHITE, 0.15))
-    x = 440
+    art.put(d, (377, 294), name, 60, art.WHITE, "lt", "heavy", width=486, minimum=24)
     if data.get("pos"):
-        x += _pill(d, x, 345, str(data["pos"]).upper(), 20, fill=_mix(BLUE, _INK, 0.85), fg=BLUE, outline=_mix(BLUE, _INK, 0.4), pad=18, h=42) + 12
+        art.caption(d, (379, 373), str(data["pos"]).upper(), 20, BLUE, width=476)
     if data.get("prev_team"):
-        _pill(d, x, 345, "PREV " + str(data["prev_team"]).upper(), 18, fill=_mix(GOLD, _INK, 0.88), fg=GOLD, outline=_mix(GOLD, _INK, 0.45), pad=16, h=42)
-    _text(d, (440, 440), "BASE PRICE", 16, MUTED, "lm")
-    _title(d, (440, 490), short(data["base"]), 70, GOLD, "lm", "head")
-    _text(d, (440, 542), f"{data['base']:,} {cur}", 18, DIM, "lm")
+        art.caption(d, (379, 422), "PREVIOUS TEAM", 15, art.DIM)
+        art.put(d, (379, 450), data["prev_team"], 26, art.WHITE, "lt", "heavy", width=476, minimum=17)
     d.line((90, 580, 860, 580), fill=_th()["edge"], width=2)
     d.rounded_rectangle((90, 579, 190, 582), radius=2, fill=EMERALD)
     _text(d, (90, 624), "HOW TO BID", 16, EMERALD, "lm")
     _text(d, (90, 668), _clip(d, data.get("methods") or "Bidding is closed", 760, 26), 26, WHITE, "lm")
-    _text(d, (90, 800), f"Player {data['lot']} of {data['total']}", 17, DIM, "lm")
-    _bar(d, 560, 860, 794, 12, data["lot"] / max(1, data["total"]), GOLD)
+    art.caption(d, (90, 767), "DRAFT PROGRESS", 17, art.DIM)
+    _bar(d, 90, 860, 799, 12, data["lot"] / max(1, data["total"]), GOLD)
 
     # right: the rules of this lot (static on purpose, see the docstring)
     _text(d, (954, 198), "OPENING PRICE", 18, GOLD, "lm")
@@ -231,7 +160,7 @@ def render_lot(data):
     if not nxt:
         _text(d, (956, 680), "Last player in the queue", 20, MUTED, "lm")
     _footer(c, "Googli Manager auction", data.get("guild"))
-    return _png(c.image)
+    return report_png(c.image, "PLAYER DRAFT", data.get("guild"), c.accent)
 
 
 @_themed
@@ -260,8 +189,7 @@ def render_result(data):
         _text(d, (420, 740), f"{data['bids']} bids", 20, DIM, "mm")
 
     if sold:
-        _confetti(c, data["name"], accent)
-        _stamp(c, "RETAINED" if data.get("retained") else "SOLD", (1180, 236), accent, 84, -5)
+        _stamp(c, "RETAINED" if data.get("retained") else "SOLD", (1180, 236), accent, 84, 0)
         d = c.d
         _text(d, (1180, 322), "TO", 20, MUTED, "mm")
         wide = 660
@@ -277,12 +205,12 @@ def render_result(data):
         _stat(d, 1070, 640, 200, "Purse left", short(data["left"]), BLUE, 36)
         _stat(d, 1290, 640, 220, "Squad", f"{data['count']}/{data['max']}", VIOLET, 36)
     else:
-        _stamp(c, "UNSOLD", (1180, 330), DOWN, 100, -5)
+        _stamp(c, "UNSOLD", (1180, 330), DOWN, 100, 0)
         d = c.d
         _text(d, (1180, 450), "No team could or would pay the base price.", 22, MUTED, "mm")
         _text(d, (1180, 500), "Stored as unsold. Staff can bring them back later.", 20, DIM, "mm")
     _footer(c, "Googli Manager auction", data.get("guild"))
-    return _png(c.image)
+    return report_png(c.image, "PLAYER DRAFT", data.get("guild"), c.accent)
 
 
 # ======================================================================================================== squad
@@ -330,7 +258,7 @@ def render_squad(data):
         top = max(players, key=lambda p: p["price"])
         _text(d, (1110, 836), _clip(d, f"Top buy: {top['name']} ({short(top['price'])})", 410, 16), 16, MUTED, "lm")
     _footer(c, "Googli Manager auction", data.get("guild"))
-    return _png(c.image)
+    return report_png(c.image, "PLAYER DRAFT", data.get("guild"), c.accent)
 
 
 # ======================================================================================================== summary
@@ -371,4 +299,4 @@ def render_summary(data):
         _text(d, (1012, 736), _clip(d, f"Biggest jump: {mult['name']} {mult['price'] / mult['base']:.1f}x base", 510, 18), 18, WHITE, "lm")
     _text(d, (1012, 790), f"{data['left']} still to come", 16, MUTED, "lm")
     _footer(c, "Googli Manager auction", data.get("guild"))
-    return _png(c.image)
+    return report_png(c.image, "PLAYER DRAFT", data.get("guild"), c.accent)

@@ -7,19 +7,34 @@ Pure Pillow. Data comes from cogs/teams/xi.py:
           "people": {uid: {"name": str, "avatar": bytes|None}}}
 Players are the dicts built by cogs/teams/xi_engine.py.
 """
-from PIL import Image
+from PIL import ImageDraw
 
+from cogs.rendering import premium_image as art
+from cogs.rendering.report_frame import ReportCanvas, panel, report_png
 from cogs.rendering.teaminfo_image import (
     DIM, MUTED, W, WHITE, _backdrop_color, _fit, _clip, _lighten, _num, _open, _paste, _pill,
     _Page, _round_image, _tag, _text, _visible_accent, accent_from_logo, font,
 )
 from cogs.rendering.versus_image import (
-    BAT_COLOR, BOWL_COLOR, EDGE, FIELD_COLOR, INK, TRACK, _Canvas, _png, _tug, pick_sides,
+    BAT_COLOR, BOWL_COLOR, EDGE, FIELD_COLOR, INK, TRACK, _tug, pick_sides,
 )
 
 ROLE_COLOR = {"Batsman": BAT_COLOR, "Bowler": BOWL_COLOR, "All-Rounder": FIELD_COLOR}
 SHORT = {"Opener": "OPN", "Middle Order": "MID", "All-Rounder": "AR", "Bowler": "BWL", "Batsman": "BAT"}
-BOX = (18, 29, 54)
+BOX = (20, 32, 49)
+
+
+class _LineupPage(_Page):
+    def __init__(self, theme):
+        super().__init__(theme)
+        self.image = art.backdrop((1600, 900), theme["accent"]).copy()
+
+    def seal(self):
+        for box, radius, tint in self.cards:
+            panel(self.image, box, tint or self.theme["accent"], radius=min(radius, 20), shadow=False)
+        self.cards.clear()
+        self.d = ImageDraw.Draw(self.image)
+        return self.d
 
 
 def _theme(side):
@@ -181,7 +196,7 @@ def _balance_card(page, side, box, accent):
 
 
 def _page_xi(side, theme):
-    page = _Page(theme)
+    page = _LineupPage(theme)
     accent = theme["accent"]
     xi = side["xi"]
     slots = []
@@ -245,7 +260,7 @@ def _sub_card(page, side, box, p, accent):
 
 
 def _page_subs(side, theme):
-    page = _Page(theme)
+    page = _LineupPage(theme)
     accent = theme["accent"]
     subs = side["subs"]
     width, gap = 360, 20
@@ -277,7 +292,7 @@ BENCH_COLUMNS = [("MAT", 860, lambda p: str(p["matches"])),
 
 
 def _page_bench(side, theme):
-    page = _Page(theme)
+    page = _LineupPage(theme)
     accent = theme["accent"]
     bench = side["bench"][:9]
     page.card((50, 170, 1550, 852), 26)
@@ -314,7 +329,7 @@ def _slot(p):
 
 
 def _page_order(side, theme):
-    page = _Page(theme)
+    page = _LineupPage(theme)
     accent = theme["accent"]
     left, right = (50, 170, 790, 852), (810, 170, 1550, 852)
     page.card(left, 26)
@@ -405,7 +420,7 @@ def _page_order(side, theme):
 def render_xi_page(side, index):
     theme = side.setdefault("_theme", _theme(side))
     page = (_page_xi, _page_order, _page_subs, _page_bench)[index](side, theme)
-    return _png(page)
+    return report_png(page, "PLAYING XI", side.get("guild"), theme["accent"])
 
 
 # =========================================================================== +cxi
@@ -478,7 +493,7 @@ def _xi_list(c, box, side, color, mirror):
 
 def _page_cxi_main(a, b):
     col_a, col_b = pick_sides(a["color"], b["color"])
-    c = _Canvas(col_a, col_b)
+    c = ReportCanvas(col_a, col_b)
     left, right, mid = (50, 146, 610, 852), (990, 146, 1550, 852), (630, 146, 970, 852)
     c.card((50, 22, 1550, 126), 26)
     for box in (left, right, mid):
@@ -508,7 +523,7 @@ def _best(side, key_fn, roles=None):
 
 def _page_cxi_key(a, b):
     col_a, col_b = pick_sides(a["color"], b["color"])
-    c = _Canvas(col_a, col_b)
+    c = ReportCanvas(col_a, col_b)
     c.card((50, 22, 1550, 118), 26)
     rows = []
     row_h, gap, y0 = 150, 14, 138
@@ -613,7 +628,7 @@ def _rating_table(c, box, side, color, mirror):
 
 def _page_cxi_ratings(a, b):
     col_a, col_b = pick_sides(a["color"], b["color"])
-    c = _Canvas(col_a, col_b)
+    c = ReportCanvas(col_a, col_b)
     left, right = (50, 140, 790, 700), (810, 140, 1550, 700)
     c.card((50, 22, 1550, 120), 26)
     c.card(left, 26)
@@ -641,4 +656,4 @@ def _page_cxi_ratings(a, b):
 
 def render_cxi_page(a, b, index):
     page = (_page_cxi_main, _page_cxi_key, _page_cxi_ratings)[index](a, b)
-    return _png(page)
+    return report_png(page, "XI COMPARISON", a.get("guild"), a.get("color") or BAT_COLOR)

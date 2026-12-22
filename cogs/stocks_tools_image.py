@@ -10,6 +10,7 @@ advice  {"guild", "user": {"name", "avatar"}, "risk": "low" | "balanced" | "high
          "sells": [{"name", "ticker", "avatar", "shares", "pl", "pl_pct", "action": "SELL" | "HOLD", "why"}],
          "has_holdings": bool}
 """
+from cogs.rendering.report_frame import ReportCanvas, report_png
 from .awards import _tile_glass
 from .stocks_image import (BLUE, DOWN, GOLD, UP, VIOLET, _INK, _change_pill, _coin, money, pct, signed, tone)
 from .teaminfo_image import DIM, MUTED, WHITE, _clip, _fit, _mix, _open, _paste, _pill, _round_image, _text, font
@@ -71,18 +72,16 @@ def _lines_chart(c, d, box, a, b):
 def render_compare(data):
     a, b = data["a"], data["b"]
     v = data["verdict"]
-    c = _Canvas(BLUE, VIOLET)
+    c = ReportCanvas(BLUE, VIOLET)
     c.card((50, 22, 1550, 232), 28, 168)
     c.card((50, 248, 950, 852), 26, 150)
     c.card((966, 248, 1550, 852), 26, 150)
     d = c.seal()
-    _tile_glass(c, (50, 22, 1550, 232), BLUE)
     _side_header(c, d, a, 90, BLUE, "l")
     _side_header(c, d, b, 1510, VIOLET, "r")
     d.ellipse((740, 82, 860, 202), fill=_mix(GOLD, _INK, 0.85), outline=GOLD, width=3)
     _text(d, (800, 142), "VS", 40, GOLD, "mm", "head")
     # head to head bars
-    _tile_glass(c, (50, 248, 950, 852), BLUE)
     _text(d, (82, 282), "HEAD TO HEAD", 18, BLUE, "lm", "head")
     rows = data["rows"]
     row_h = min(70, int(520 / max(1, len(rows))))
@@ -106,7 +105,6 @@ def render_compare(data):
                 d.rounded_rectangle((600, y + 24, 600 + max(6, length), y + 42), radius=9, fill=shade)
                 _text(d, (918, y + 33), text, 22, WHITE if won or win is None else MUTED, "rm", "head")
     # price chart + verdict
-    _tile_glass(c, (966, 248, 1550, 852), VIOLET)
     _text(d, (998, 282), "PRICE JOURNEY", 18, VIOLET, "lm", "head")
     _text(d, (1518, 282), "LATEST GAME ON THE RIGHT", 11, DIM, "rm", "bold")
     _lines_chart(c, d, (998, 320, 1522, 560), a, b)
@@ -129,7 +127,7 @@ def render_compare(data):
 
 
 def render_compare_png(data):
-    return _png(render_compare(data))
+    return report_png(render_compare(data), "PLAYER STOCK COMPARISON", data.get("guild"), VIOLET)
 
 
 # =========================================================================== advisor

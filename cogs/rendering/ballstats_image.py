@@ -7,11 +7,11 @@ and returns a PNG (bytes).
 import colorsys
 import zlib
 
-from cogs.statistics.awards import _tile_glass
+from cogs.rendering.report_frame import ReportCanvas, panel, report_png
 from cogs.statistics.ballparse import AFK_LIMIT, afk_status
 from cogs.stocks_image import BLUE, DOWN, GOLD, UP, VIOLET, _INK
 from cogs.rendering.teaminfo_image import DIM, H, MUTED, W, WHITE, _clip, _fit, _mix, _pill, _text, font
-from cogs.rendering.versus_image import _Canvas, _footer, _png, _title
+from cogs.rendering.versus_image import _footer, _title
 
 PANEL_TOP, PANEL_BOTTOM = 150, 852
 SIDE_COLORS = {"ONE": BLUE, "TWO": VIOLET}
@@ -42,14 +42,11 @@ def _initial(d, x, y, name, r=18):
 
 def _page(meta, title, subtitle, boxes, colors):
     """Canvas with a header card and the content cards, sealed. Returns (canvas, draw)."""
-    c = _Canvas(BLUE, VIOLET)
-    c.card((50, 22, 1550, 128), 26, 170)
-    for box in boxes:
-        c.card(box, 26, 150)
-    d = c.seal()
-    _tile_glass(c, (50, 22, 1550, 128), BLUE)
+    c = ReportCanvas(BLUE, VIOLET)
+    panel(c.image, (50, 22, 1550, 128), BLUE, featured=True, shadow=False)
     for box, color in zip(boxes, colors):
-        _tile_glass(c, box, color)
+        panel(c.image, box, color, featured=True)
+    d = c.d
     _title(d, (82, 52), title, 38, WHITE, "lm", "head")
     sub = subtitle
     _text(d, (82, 98), _clip(d, sub, 1100, 17, "bold"), 17, MUTED, "lm", "bold")
@@ -325,7 +322,7 @@ def render_worm(rows, meta):
     boxes = _boxes(1)
     c, d = _page(meta, "WORM", _subtitle(meta, "runs after every ball, red dots are wickets"), boxes, [BLUE])
     x1, y1, x2, y2 = boxes[0]
-    left, right, top, base = x1 + 90, x2 - 60, y1 + 150, y2 - 80
+    left, right, top, base = x1 + 90, x2 - 96, y1 + 150, y2 - 80
     max_balls = max([r["balls"] for r in rows] + [6])
     peak = max([r["total"] for r in rows] + [r.get("target", 0) for r in rows] + [8])
     peak = ((peak + 7) // 8) * 8
@@ -339,6 +336,7 @@ def render_worm(rows, meta):
         d.line((x, base, x, base + 8), fill=DIM, width=2)
         _text(d, (x, base + 24), f"{b // 6}", 13, DIM, "mm", "bold")
     _text(d, ((left + right) // 2, base + 52), "OVERS", 12, MUTED, "mm", "head")
+    endpoints = []
     for k, r in enumerate(rows):
         color = SIDE_COLORS.get(r["innings"], BLUE)
         pts = [(left + (right - left) * b / max_balls, base - (base - top) * t / peak) for b, t in r["points"]]
@@ -352,13 +350,21 @@ def render_worm(rows, meta):
         for b, t in r["wickets"]:
             x, y = left + (right - left) * b / max_balls, base - (base - top) * t / peak
             d.ellipse((x - 9, y - 9, x + 9, y + 9), fill=DOWN, outline=WHITE, width=2)
-        ex, ey = pts[-1]
-        d.ellipse((ex - 7, ey - 7, ex + 7, ey + 7), fill=color, outline=WHITE, width=2)
-        _text(d, (ex + 14, ey), f"{r['total']}", 22, WHITE, "lm", "head")
+        if pts:
+            ex, ey = pts[-1]
+            d.ellipse((ex - 7, ey - 7, ex + 7, ey + 7), fill=color, outline=WHITE, width=2)
+            endpoints.append((ey, ex, r["total"], color))
         lx = left + k * 420
         d.rounded_rectangle((lx, y1 + 52, lx + 34, y1 + 62), radius=5, fill=color)
         wk = len(r["wickets"])
         _text(d, (lx + 46, y1 + 58), _clip(d, f"{_team(meta, r['innings'])}  {r['total']}/{wk}", 340, 20, "head"), 20, WHITE, "lm", "head")
+    last_label_y = top - 36
+    for ey, ex, total, color in sorted(endpoints):
+        label_y = max(ey, last_label_y + 26)
+        if label_y != ey:
+            d.line((ex + 8, ey, ex + 19, label_y), fill=color, width=2)
+        _text(d, (ex + 23, label_y), str(total), 22, WHITE, "lm", "head")
+        last_label_y = label_y
     _footer(c, "GOOGLI MANAGER  •  BALL BY BALL  •  WORM", meta.get("guild"))
     return c.image
 
@@ -555,4 +561,4 @@ def render_png(kind, data, meta, extra=None):
         image = render_winprob(data, meta)
     else:
         image = {"overs": render_overs, "moments": render_moments, "afk": render_afk, "worm": render_worm}[kind](data, meta)
-    return _png(image)
+    return report_png(image, "BALL-BY-BALL ANALYSIS", meta.get("guild"), BLUE)

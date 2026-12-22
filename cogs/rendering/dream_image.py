@@ -10,9 +10,10 @@ data = {"guild", "xi": [player dicts from xi_engine], "subs": [...], "strength":
 """
 from PIL import Image, ImageDraw
 
+from cogs.rendering.report_frame import ReportCanvas, report_png
 from cogs.statistics.awards import _glow_text, _tile_glass
 from cogs.rendering.teaminfo_image import DIM, GOLD, MUTED, VIOLET, WHITE, _clip, _fit, _mix, _open, _paste, _pill, _round_image, _text, font
-from cogs.rendering.versus_image import _Canvas, _footer, _png, _title
+from cogs.rendering.versus_image import _footer, _title
 from cogs.rendering.xi_image import ROLE_COLOR, _badge, _rating_color, _stat_values
 
 _INK = (12, 18, 32)
@@ -72,7 +73,7 @@ def _node(c, x, y, p, data, big=False):
 
 
 def _page_xi(data):
-    c = _Canvas(DREAM_A, DREAM_B)
+    c = ReportCanvas(DREAM_A, DREAM_B)
     _pitch(c)
     c.card((50, 22, 1550, 106), 24, 170)
     c.card((1130, 126, 1550, 858), 26, 160)
@@ -118,7 +119,7 @@ def _page_xi(data):
 
 
 def _page_numbers(data):
-    c = _Canvas(DREAM_A, DREAM_B)
+    c = ReportCanvas(DREAM_A, DREAM_B)
     c.card((50, 22, 1550, 106), 24, 170)
     c.card((50, 126, 1550, 858), 26, 160)
     d = c.seal()
@@ -167,4 +168,5 @@ def _page_numbers(data):
 
 
 def render_dream_page(data, index):
-    return _png((_page_xi, _page_numbers)[max(0, min(1, index))](data))
+    return report_png((_page_xi, _page_numbers)[max(0, min(1, index))](data),
+                      "DREAM XI", data.get("guild"), DREAM_A)

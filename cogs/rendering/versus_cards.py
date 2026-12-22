@@ -4,13 +4,10 @@ The page is split down the middle: the left half glows in the left side's colour
 right half in the right side's colour. Stat rows grow outwards from the centre line.
 """
 import colorsys
-import io
-from functools import lru_cache
 
-from PIL import Image, ImageDraw, ImageFilter
-
+from cogs.rendering.report_frame import ReportCanvas, report_png
 from cogs.rendering.teaminfo_image import (
-    DIM, H, MUTED, W, WHITE, _backdrop_color, _clip, _fit, _lighten, _mix, _open, _paste, _pill,
+    DIM, MUTED, W, WHITE, _clip, _fit, _lighten, _mix, _open, _paste, _pill,
     _round_image, _text, _visible_accent, font,
 )
 
@@ -36,76 +33,9 @@ def pick_colors(left, right):
     return left, right
 
 
-@lru_cache(maxsize=3)
-def _background(left_bg, right_bg):
-    """Dark page, left half tinted left_bg, right half tinted right_bg, soft seam in the middle."""
-    base = Image.new("RGB", (W, H), (5, 9, 20)).convert("RGBA")
-
-    def glow(cx, cy, rx, ry, color, alpha, blur):
-        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        ImageDraw.Draw(layer).ellipse((cx-rx, cy-ry, cx+rx, cy+ry), fill=color + (alpha,))
-        return layer.filter(ImageFilter.GaussianBlur(blur))
-
-    for (cx, cy, rx, ry, a, b) in ((260, 200, 620, 420, 150, 150), (120, 800, 520, 300, 90, 130)):
-        base = Image.alpha_composite(base, glow(cx, cy, rx, ry, left_bg, a, b))
-    for (cx, cy, rx, ry, a, b) in ((1340, 200, 620, 420, 150, 150), (1480, 800, 520, 300, 90, 130)):
-        base = Image.alpha_composite(base, glow(cx, cy, rx, ry, right_bg, a, b))
-
-    # half-page tint so each side reads clearly as "its" colour
-    tint = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    td = ImageDraw.Draw(tint)
-    td.polygon([(0, 0), (CX + 70, 0), (CX - 70, H), (0, H)], fill=left_bg + (34,))
-    td.polygon([(CX + 70, 0), (W, 0), (W, H), (CX - 70, H)], fill=right_bg + (34,))
-    base = Image.alpha_composite(base, tint)
-
-    # diagonal seam
-    seam = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    sd = ImageDraw.Draw(seam)
-    sd.line([(CX + 70, 0), (CX - 70, H)], fill=(255, 255, 255, 70), width=3)
-    base = Image.alpha_composite(base, seam.filter(ImageFilter.GaussianBlur(2)))
-
-    grid = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(grid)
-    for gx in range(0, W, 60):
-        gd.line((gx, 0, gx, H), fill=(255, 255, 255, 5))
-    for gy in range(0, H, 60):
-        gd.line((0, gy, W, gy), fill=(255, 255, 255, 5))
-    base = Image.alpha_composite(base, grid)
-
-    vignette = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    vignette.putalpha(Image.radial_gradient("L").resize((W, H)).point(lambda v: int(max(0, v - 120) * 1.1)))
-    return Image.alpha_composite(base, vignette).convert("RGB")
-
-
-class _Canvas:
-    """Page with queued glass cards; seal() composites them once."""
-
-    def __init__(self, left_bg, right_bg, left, right):
-        self.image = _background(left_bg, right_bg).copy()
-        self.cards = []
-        self.left, self.right = left, right
-
-    def card(self, box, radius=24):
-        self.cards.append((box, radius))
-
-    def seal(self):
-        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        ld = ImageDraw.Draw(layer)
-        for box, radius in self.cards:
-            ld.rounded_rectangle(box, radius=radius, fill=(8, 14, 28, 214), outline=(52, 72, 110), width=1)
-        self.image = Image.alpha_composite(self.image.convert("RGBA"), layer).convert("RGB")
-        self.cards = []
-        return ImageDraw.Draw(self.image)
-
-    def png(self):
-        out = io.BytesIO()
-        self.image.save(out, "PNG", compress_level=1)
-        return out.getvalue()
-
-
 def _setup(left, right):
     left_c, right_c = pick_colors(left.get("color"), right.get("color"))
-    canvas = _Canvas(_backdrop_color(left_c), _backdrop_color(right_c), left, right)
+    canvas = ReportCanvas(left_c, right_c)
     return canvas, _visible_accent(left_c), _visible_accent(right_c)
 
 
@@ -243,7 +173,7 @@ def render_overview(title, left, right, rows, edges, footer="GOOGLI MANAGER"):
         else:
             _text(d, (x + 22, strip_top + 46), _clip(d, detail, slot - 60, 22), _fit(d, detail, slot - 60, 22, 14), tone, kind="head")
     _footer(d, footer)
-    return canvas.png()
+    return report_png(canvas.image, title, accent=la)
 
 
 def render_leaders(title, left, right, leaders, footer="GOOGLI MANAGER"):
@@ -302,7 +232,7 @@ def render_leaders(title, left, right, leaders, footer="GOOGLI MANAGER"):
             w = int(d.textlength(tag, font=font(16))) + 32
             _pill(d, CX - w // 2, top + 152, tag, 16, fill=who, fg=INK, pad=16, h=32)
     _footer(d, footer)
-    return canvas.png()
+    return report_png(canvas.image, title, accent=la)
 
 
 def render_matches(title, left, right, matches, summary, footer="GOOGLI MANAGER"):
@@ -338,7 +268,7 @@ def render_matches(title, left, right, matches, summary, footer="GOOGLI MANAGER"
             d.rounded_rectangle((70, y, 78, y + row_h) if w == 1 else (1522, y, 1530, y + row_h),
                                 radius=4, fill=la if w == 1 else ra)
     _footer(d, footer)
-    return canvas.png()
+    return report_png(canvas.image, title, accent=la)
 
 
 class Renderer:

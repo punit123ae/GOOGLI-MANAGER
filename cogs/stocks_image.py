@@ -11,6 +11,8 @@ portfolio {"guild", "user": {"name", "avatar"}, "rank", "players", "cash", "wort
            "page", "pages", "max", "alloc": [(label, value)], "rows": [{"name", "ticker", "avatar", "shares", "price",
            "value", "pl", "spark"}]}   8 holding tiles a page (2 x 4)
 """
+from cogs.rendering import premium_image as art
+from cogs.rendering.report_frame import ReportCanvas, panel, report_png
 from .awards import _tile_glass
 from PIL import Image, ImageDraw
 from .teaminfo_image import DIM, MUTED, WHITE, _clip, _fit, _mix, _open, _paste, _pill, _round_image, _text, font
@@ -128,58 +130,45 @@ def _pips(d, x, y, filled, total, color, size=9, gap=5):
 # =========================================================================== market (10 wide cards a page, 2 columns)
 
 def render_market(data):
-    c = _Canvas(UP, BLUE)
-    c.card((50, 22, 1550, 100), 26, 168)
-    cw, ch, gx, gy, top = 742, 134, 16, 12, 114
-    boxes = []
-    for i in range(10):
-        x = 50 + (i % 2) * (cw + gx)
-        y = top + (i // 2) * (ch + gy)
-        boxes.append((x, y, x + cw, y + ch))
-        c.card(boxes[-1], 24, 150)
-    d = c.seal()
-    _tile_glass(c, (50, 22, 1550, 100), GOLD)
-    _title(d, (76, 61), "PLAYER STOCK MARKET", 34, WHITE, "lm", "head")
-    _text(d, (690, 61), f"{data['sort']}  •  {data['count']} LISTED", 14, GOLD, "lm", "head")
-    _text(d, (1270, 61), "MARKET MOOD", 12, MUTED, "rm", "bold")
-    _change_pill(d, 1400, 48, data.get("trend", 0.0), h=28, size=15, right=True)
-    _text(d, (1524, 61), f"PAGE {data['page']}/{data['pages']}", 15, WHITE, "rm", "head")
-    rows = data["rows"]
-    for box, row in zip(boxes, rows):
-        x1, y1, x2, y2 = box
-        col = tone(row["change"]) if abs(row["change"]) > 0.05 else GOLD
-        _tile_glass(c, box, col)
-        top3 = row["rank"] <= 3
-        d.ellipse((x1 + 16, y1 + 16, x1 + 52, y1 + 52), fill=_mix(GOLD, _INK, 0.65) if top3 else _mix(MUTED, _INK, 0.78))
-        _text(d, (x1 + 34, y1 + 34), str(row["rank"]), 16, GOLD if top3 else MUTED, "mm", "head")
-        ring = _round_image(_open(row.get("avatar")), 76, ring=col, ring_w=4, initial=(row.get("name") or "?")[:1])
-        _paste(c.image, ring, (x1 + 66, y1 + 67 - ring.size[1] // 2))
-        nx = x1 + 164
-        name = (row.get("name") or "?").upper()
-        size = _fit(d, name, 220, 21, 12, "head")
-        _text(d, (nx, y1 + 38), _clip(d, name, 220, size, "head"), size, WHITE, "lm", "head")
-        _pill(d, nx, y1 + 56, row["ticker"], 10, fill=_mix(BLUE, _INK, 0.75), fg=BLUE, pad=8, h=20)
+    """A compact price board, with a common scale for the market information columns."""
+    c = ReportCanvas(UP, BLUE)
+    d = c.d
+    art.put(d, (50, 20), "Market overview", 56, art.WHITE, "lt", "heavy")
+    art.caption(d, (51, 92), f"{data['sort']}  ·  {data['count']} listed", 21, art.MUTED, width=620)
+    art.caption(d, (1549, 32), "MARKET MOVEMENT", 15, art.MUTED, "rt")
+    _change_pill(d, 1550, 61, data.get("trend", 0.0), h=36, size=21, right=True)
+    columns = ((80, "RANK"), (190, "PLAYER"), (781, "RECENT PRICE"),
+               (1090, "SUPPLY"), (1322, "CHANGE"))
+    for x, label in columns:
+        art.caption(d, (x, 137), label, 17)
+    art.caption(d, (1519, 137), "PRICE", 17, art.MUTED, "rt")
+    for i, row in enumerate(data["rows"][:10]):
+        y = 165 + 67 * i
+        col = tone(row["change"]) if abs(row["change"]) > .05 else GOLD
+        panel(c.image, (50, y, 1550, y + 61), BLUE if i % 2 else col, radius=10, shadow=False)
+        art.put(d, (81, y + 30), f"{row['rank']:02}", 25, art.MUTED, "lm", "heavy", width=55)
+        name = row.get("name") or "Unknown player"
+        art.avatar(c.image, (151, y + 30), 36, name, col, row.get("avatar"))
+        art.put(d, (190, y + 19), name, 27, art.WHITE, "lm", "heavy", width=535, minimum=18)
+        art.caption(d, (191, y + 44), row["ticker"], 16, BLUE, "lm", width=500)
+        _spark(c, (781, y + 14, 999, y + 48), row.get("spark") or [row["price"]], col, 3)
         supply = max(1, data["supply"])
-        frac = max(0.0, min(1.0, row["left"] / supply))
-        d.rounded_rectangle((nx, y1 + 100, nx + 110, y1 + 108), radius=4, fill=_mix(MUTED, _INK, 0.8))
-        if frac > 0:
-            d.rounded_rectangle((nx, y1 + 100, nx + max(8, int(110 * frac)), y1 + 108), radius=4, fill=BLUE if frac > 0.2 else GOLD)
-        _text(d, (nx + 124, y1 + 104), "SOLD OUT" if not row["left"] else f"{row['left']} OF {supply} LEFT", 11,
-              DOWN if not row["left"] else MUTED, "lm", "bold")
-        _spark(c, (x1 + 400, y1 + 34, x1 + 540, y1 + 92), row.get("spark") or [row["price"]], col, 3)
-        label = money(row["price"])
-        tw = d.textlength(label, font=font(30, "head"))
-        _coin(d, int(x2 - 22 - tw - 20), y1 + 44, 10)
-        _text(d, (x2 - 22, y1 + 44), label, 30, WHITE, "rm", "head")
-        _change_pill(d, x2 - 22, y1 + 76, row["change"], h=28, size=14, right=True)
-    if not rows:
-        _text(d, (800, 480), "NOTHING ON THIS PAGE", 26, DIM, "mm", "head")
-    _footer(c, "GOOGLI MANAGER  •  STOCK EXCHANGE  •  +stock <player> OPENS A FULL CARD", data.get("guild"))
+        available = max(0, min(1, row["left"] / supply))
+        art.put(d, (1090, y + 13), f"{row['left']} / {supply}" if row["left"] else "SOLD OUT",
+                18, DOWN if not row["left"] else art.WHITE, width=196)
+        d.rounded_rectangle((1090, y + 42, 1244, y + 46), radius=2, fill=(48, 55, 67))
+        if available:
+            d.rectangle((1090, y + 42, 1090 + round(154 * available), y + 46), fill=BLUE)
+        art.put(d, (1382, y + 30), pct(row["change"]), 22, col, "rm", "heavy", width=133)
+        art.put(d, (1519, y + 30), money(row["price"]), 30, art.WHITE, "rm", "heavy", width=130)
+    if not data["rows"]:
+        art.put(d, (800, 412), "No stocks on this page", 32, art.MUTED, "mm")
+    art.caption(d, (1550, 865), f"PAGE {data['page']} / {data['pages']}", 18, art.MUTED, "rt")
     return c.image
 
 
 def render_market_png(data):
-    return _png(render_market(data))
+    return report_png(render_market(data), "PLAYER STOCK MARKET", data.get("guild"), BLUE)
 
 
 # =========================================================================== one stock
@@ -250,51 +239,47 @@ def _waterfall(c, box, data):
 
 def render_stock(data):
     accent = UP if data["change"] > 0.05 else DOWN if data["change"] < -0.05 else GOLD
-    c = _Canvas(accent, BLUE)
+    c = ReportCanvas(accent, BLUE)
     c.card((50, 22, 1550, 226), 28, 168)
     c.card((50, 242, 880, 852), 26, 150)
     c.card((896, 242, 1550, 852), 26, 150)
     d = c.seal()
-    _tile_glass(c, (50, 22, 1550, 226), accent)
-    ring = _round_image(_open(data.get("avatar")), 150, ring=accent, ring_w=6, initial=data["name"][:1])
-    _paste(c.image, ring, (1475 - ring.size[0], 124 - ring.size[1] // 2))
+    art.avatar(c.image, (133, 123), 108, data["name"], accent, data.get("avatar"))
     name = data["name"].upper()
-    size = _fit(d, name, 330, 36, 18, "head")
-    _text(d, (82, 82), _clip(d, name, 330, size, "head"), size, WHITE, "lm", "head")
-    _pill(d, 82, 112, data["ticker"], 15, fill=_mix(BLUE, _INK, 0.75), fg=BLUE, pad=18, h=30)
-    _text(d, (82, 172), f"#{data['rank']} OF {data['listed']} BY PRICE  \u2022  {data['games']} GAMES", 13, MUTED, "lm", "bold")
+    size = _fit(d, name, 341, 35, 18, "head")
+    _text(d, (213, 76), _clip(d, name, 341, size, "head"), size, WHITE, "lm", "head")
+    _pill(d, 213, 112, data["ticker"], 15, fill=_mix(BLUE, _INK, 0.75), fg=BLUE, pad=18, h=30)
+    _text(d, (213, 172), f"#{data['rank']} OF {data['listed']} BY PRICE  \u2022  {data['games']} GAMES", 13, MUTED, "lm", "bold")
     label = money(data["price"])
-    _coin(d, 480, 100, 18)
-    _text(d, (512, 100), label, 70, WHITE, "lm", "head")
-    _change_pill(d, 512, 150, data["change"], h=34, size=18)
-    _text(d, (668, 167), "SINCE LAST GAME", 12, MUTED, "lm", "bold")
+    art.caption(d, (590, 48), "STOCK PRICE", 15, art.MUTED)
+    art.put(d, (588, 74), label, 69, art.WHITE, "lt", "heavy", width=365, minimum=34)
+    _change_pill(d, 590, 150, data["change"], h=34, size=18)
+    _text(d, (742, 167), "SINCE LAST GAME", 12, MUTED, "lm", "bold")
     # supply ring and the viewer's position
     left, supply = data["left"], max(1, data["supply"])
-    _donut(c, (940, 124), 70, 54, [(supply - left, _mix(MUTED, _INK, 0.55)), (left, BLUE)] if left else
+    _donut(c, (1100, 124), 70, 54, [(supply - left, _mix(MUTED, _INK, 0.55)), (left, BLUE)] if left else
            [(1, DOWN)])
-    _text(d, (940, 116), str(left), 34, WHITE, "mm", "head")
-    _text(d, (940, 146), "FREE", 11, MUTED, "mm", "bold")
-    _text(d, (940, 208), f"OF {data['supply']} SHARES", 11, DIM, "mm", "bold")
+    _text(d, (1100, 116), str(left), 34, WHITE, "mm", "head")
+    _text(d, (1100, 146), "FREE", 11, MUTED, "mm", "bold")
+    _text(d, (1100, 208), f"OF {data['supply']} SHARES", 11, DIM, "mm", "bold")
     hold = data.get("holding")
-    d.rounded_rectangle((1060, 52, 1244, 196), radius=22, fill=_mix(GOLD, _INK, 0.9), outline=_mix(GOLD, _INK, 0.5), width=2)
-    _text(d, (1152, 76), "YOU HOLD", 12, GOLD, "mm", "head")
+    d.rounded_rectangle((1253, 47, 1515, 196), radius=22, fill=_mix(GOLD, _INK, 0.9), outline=_mix(GOLD, _INK, 0.5), width=2)
+    _text(d, (1384, 76), "YOU HOLD", 12, GOLD, "mm", "head")
     if hold:
         pl = hold["value"] - hold["cost"]
-        _text(d, (1152, 116), f"{hold['shares']}", 36, WHITE, "mm", "head")
-        _text(d, (1152, 150), f"OF {data['max']} ALLOWED", 11, MUTED, "mm", "bold")
-        _text(d, (1152, 176), signed(pl), 15, tone(pl), "mm", "head")
+        _text(d, (1384, 116), f"{hold['shares']}", 36, WHITE, "mm", "head")
+        _text(d, (1384, 150), f"OF {data['max']} ALLOWED", 11, MUTED, "mm", "bold")
+        _text(d, (1384, 176), signed(pl), 15, tone(pl), "mm", "head")
     else:
-        _text(d, (1152, 120), "NONE", 28, DIM, "mm", "head")
-        _text(d, (1152, 164), f"LIMIT {data['max']} EACH", 11, MUTED, "mm", "bold")
-    _tile_glass(c, (50, 242, 880, 852), accent)
-    _text(d, (82, 278), "PRICE JOURNEY", 18, accent, "lm", "head")
+        _text(d, (1384, 120), "NONE", 28, DIM, "mm", "head")
+        _text(d, (1384, 164), f"LIMIT {data['max']} EACH", 11, MUTED, "mm", "bold")
+    _text(d, (82, 278), "PRICE HISTORY", 18, accent, "lm", "head")
     _text(d, (848, 278), f"LAST {len(data['history'])} GAMES", 12, DIM, "rm", "bold")
     if data["history"]:
         _history_chart(c, (50, 242, 880, 852), data, accent)
     else:
         _text(d, (465, 560), "NO GAMES YET", 24, DIM, "mm", "head")
-    _tile_glass(c, (896, 242, 1550, 852), BLUE)
-    _text(d, (928, 278), "WHERE THE COINS CAME FROM", 18, BLUE, "lm", "head")
+    _text(d, (928, 278), "PRICE CONTRIBUTIONS", 18, BLUE, "lm", "head")
     _waterfall(c, (896, 242, 1550, 852), data)
     facts = [("STRIKE RATE", f"{data['sr']:.0f}", "RUNS / 100 BALLS", BLUE),
              ("WICKETS", str(data["wickets"]), f"{data['wpo']:.1f} / OVER", VIOLET),
@@ -305,7 +290,7 @@ def render_stock(data):
     for i, (label, value, sub, col) in enumerate(facts):
         bx = 920 + (i % 3) * 205
         by = 690 + (i // 3) * 76
-        d.rounded_rectangle((bx, by, bx + 195, by + 68), radius=16, fill=_mix(col, _INK, 0.9), outline=_mix(col, _INK, 0.55), width=1)
+        d.line((bx + 12, by, bx + 187, by), fill=_mix(col, _INK, .25))
         _text(d, (bx + 14, by + 20), label, 11, col, "lm", "head")
         _text(d, (bx + 14, by + 48), sub, 10, MUTED, "lm", "bold")
         _text(d, (bx + 181, by + 34), value, 26, WHITE, "rm", "head")
@@ -314,7 +299,7 @@ def render_stock(data):
 
 
 def render_stock_png(data):
-    return _png(render_stock(data))
+    return report_png(render_stock(data), "PLAYER STOCK PROFILE", data.get("guild"), BLUE)
 
 
 # =========================================================================== portfolio (wealth donut + 8 holding tiles)
