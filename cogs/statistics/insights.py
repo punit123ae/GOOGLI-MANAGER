@@ -44,10 +44,12 @@ class Insights(commands.Cog):
         from cogs.statistics.lb import _totals
         from cogs.statistics.stats import fantasy_raw_points
         pool = xi._pool(guild_id, index)
+        fielding = index.get("fielding_enabled", True)
         out = {}
-        for uid in set(index["players"]) | set(index["fielding_players"]):
+        # with catches off, someone who only ever fielded has nothing left to report
+        for uid in set(index["players"]) | (set(index["fielding_players"]) if fielding else set()):
             raw = xi_engine.profile(uid, index["players"].get(uid, []), *index["fielding_players"].get(uid, (0, 0)),
-                                    _totals, lambda r: fantasy_raw_points(r)[2])
+                                    _totals, lambda r: fantasy_raw_points(r)[2], fielding=fielding)
             out[uid] = xi_engine.rate(raw, pool)
         self._rated = {int(guild_id): (index, out)}
         return out
@@ -61,7 +63,8 @@ class Insights(commands.Cog):
             from cogs.statistics.stats import fantasy_raw_points
             index = compare._guild_rows(guild.id)
             pool = self.bot.get_cog("PlayingXI")._pool(guild.id, index)
-            p = xi_engine.rate(xi_engine.profile(uid, [], 0, 0, _totals, lambda r: fantasy_raw_points(r)[2]), pool)
+            p = xi_engine.rate(xi_engine.profile(uid, [], 0, 0, _totals, lambda r: fantasy_raw_points(r)[2],
+                                                 fielding=index.get("fielding_enabled", True)), pool)
         member = guild.get_member(uid)
         if member is None:
             try:
@@ -167,15 +170,17 @@ class Insights(commands.Cog):
                           key=lambda r: r["mid"], reverse=True)[:5]          # newest first
             mids = [r["mid"] for r in rows]
             teams, field = {}, {}
+            fielding = who["p"].get("fielding", True)
             if mids:
                 marks = ",".join("?" * len(mids))
                 for t in self.bot.db.execute(
                         f"SELECT source_message_id, user_id, team_name FROM match_teams "
                         f"WHERE source_message_id IN ({marks})", mids).fetchall():
                     teams.setdefault(int(t["source_message_id"]), {})[int(t["user_id"])] = t["team_name"]
-                for f in self.bot.db.execute(
+                for f in (self.bot.db.execute(
                         f"SELECT source_message_id, catches_taken, catches_dropped FROM player_match_fielding "
-                        f"WHERE user_id=? AND source_message_id IN ({marks})", [uid] + mids).fetchall():
+                        f"WHERE user_id=? AND source_message_id IN ({marks})", [uid] + mids).fetchall()
+                        if fielding else ()):
                     field[int(f["source_message_id"])] = (int(f["catches_taken"]), int(f["catches_dropped"]))
             shown = []
             for r in rows:

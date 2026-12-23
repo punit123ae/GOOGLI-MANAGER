@@ -70,7 +70,8 @@ def compute_awards(index, totals_fn, fantasy_fn):
     profiles, series = [], {}
     for uid, rows in index["players"].items():
         caught, dropped = index["fielding_players"].get(uid, (0, 0))
-        profiles.append(xi_engine.profile(uid, rows, caught, dropped, totals_fn, fantasy_fn))
+        profiles.append(xi_engine.profile(uid, rows, caught, dropped, totals_fn, fantasy_fn,
+                                          fielding=index.get("fielding_enabled", True)))
         if len(rows) >= MIN_CONSISTENT:     # fantasy points of every match, oldest first (match ids grow with time)
             series[uid] = [float(fantasy_fn([r])) for r in sorted(rows, key=lambda r: r["mid"])]
     pool = xi_engine.Pool(profiles)
@@ -280,8 +281,11 @@ def _tile(c, box, tile):
 def _page(data, index):
     c = ReportCanvas(DEFAULT_ACCENT, SIDE_B_FALLBACK)          # blue on the left, orange on the right
     tiles = data["pages"][index]
+    boxes = BOXES[:len(tiles)]
+    if len(tiles) == 3:                                    # the last tile takes the whole bottom row
+        boxes[2] = (BOXES[2][0], BOXES[2][1], BOXES[3][2], BOXES[3][3])
     c.card((50, 22, 1550, 106), 24, 170)
-    for box in BOXES[:len(tiles)]:
+    for box in boxes:
         c.card(box, 26, 150)
     d = c.seal()
     _title(d, (76, 58), "SEASON AWARDS", 50, WHITE, "lm", "head")
@@ -291,7 +295,7 @@ def _page(data, index):
     for n in range(len(data["pages"])):                    # page dots
         cx = 1524 - (len(data["pages"]) - 1 - n) * 22
         d.ellipse((cx - 6, 78, cx + 6, 90), fill=(255, 255, 255) if n == index else (70, 86, 120))
-    for box, tile in zip(BOXES, tiles):
+    for box, tile in zip(boxes, tiles):
         _tile(c, box, tile)
     _footer(c, f"GOOGLI MANAGER  •  SEASON AWARDS  •  PAGE {index + 1} OF {len(data['pages'])}", data.get("guild"))
     return c.image
@@ -345,10 +349,13 @@ class Awards(commands.Cog):
                 return uid, await self._avatar(guild, uid)
 
         avatars = dict(await asyncio.gather(*(avatar(uid) for uid in {p["uid"] for p in picks.values() if p})))
+        fielding = compare._fielding_enabled(guild.id)
         pages = []
         for page in PAGES:
             tiles = []
             for key, title, subtitle, color, icon in page:
+                if key == "gloves" and not fielding:      # catches are off: no Golden Gloves to award
+                    continue
                 pick = picks.get(key)
                 winner = None
                 if pick:

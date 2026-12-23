@@ -47,7 +47,8 @@ class PlayingXI(commands.Cog):
         from cogs.statistics.stats import fantasy_raw_points
         everyone = [
             xi_engine.profile(uid, rows, *index["fielding_players"].get(uid, (0, 0)),
-                              _totals, lambda r: fantasy_raw_points(r)[2])
+                              _totals, lambda r: fantasy_raw_points(r)[2],
+                              fielding=index.get("fielding_enabled", True))
             for uid, rows in index["players"].items()
         ]
         pool = xi_engine.Pool(everyone)
@@ -57,7 +58,7 @@ class PlayingXI(commands.Cog):
     async def build_side(self, ctx, team):
         """Everything the images need for one team (kept 2 minutes)."""
         import time
-        key = (ctx.guild.id, int(team["id"]))
+        key = (ctx.guild.id, int(team["id"]), self.compare._fielding_enabled(ctx.guild.id))
         hit = self._side_cache.get(key)
         if hit and time.monotonic() - hit[0] < 120:
             return hit[1]
@@ -76,7 +77,8 @@ class PlayingXI(commands.Cog):
         from cogs.statistics.stats import fantasy_raw_points
         profiles = [
             xi_engine.profile(uid, index["players"].get(uid, []), *index["fielding_players"].get(uid, (0, 0)),
-                              _totals, lambda r: fantasy_raw_points(r)[2])
+                              _totals, lambda r: fantasy_raw_points(r)[2],
+                              fielding=index.get("fielding_enabled", True))
             for uid in roster
         ]
         typical = index.get("typical") or 11
@@ -163,7 +165,7 @@ class PlayingXI(commands.Cog):
     async def build_dream(self, ctx):
         """Best XI across every approved team of the server (kept 2 minutes)."""
         import time
-        key = ("dream", ctx.guild.id)
+        key = ("dream", ctx.guild.id, self.compare._fielding_enabled(ctx.guild.id))
         hit = self._side_cache.get(key)
         if hit and time.monotonic() - hit[0] < 120:
             return hit[1]
@@ -184,7 +186,8 @@ class PlayingXI(commands.Cog):
         from cogs.statistics.stats import fantasy_raw_points
         profiles = [
             xi_engine.profile(uid, index["players"].get(uid, []), *index["fielding_players"].get(uid, (0, 0)),
-                              _totals, lambda r: fantasy_raw_points(r)[2])
+                              _totals, lambda r: fantasy_raw_points(r)[2],
+                              fielding=index.get("fielding_enabled", True))
             for uid in owner if index["players"].get(uid)
         ]
         if not profiles:

@@ -15,3 +15,10 @@ Use `premium_image.avatar()` for player portraits. It handles circular cropping,
 Use `cogs.rendering.report_frame` for new informational reports. Its header takes the recorded context and leaves the body at native resolution. Reuse its surfaces when they fit the report, group supporting values in open rows, and reserve a colour accent for the values readers compare. Give charts clear units and a readable empty state when recordings are missing.
 
 Inspect new images at full size and Discord mobile width. Include long names, missing assets or stats, and partial pages when applicable. The legacy `+lb` portrait uses its original lockup. The premium landscape leaderboard is available through `+lbh`, `+premiumlb` and `+testlb`.
+
+## Report conventions
+
+- Put the shared header on informational cards with `report_frame.framed`; do not repeat the server name inside the body footer. Points tables keep their supplied template art.
+- Form marks: W green, L red, T gold, NR muted. Never treat "not W" as a loss.
+- Team record figures come from `cogs.standings.record.team_record`.
+- With catches off, remove fielding cells and reflow; do not show zeros.

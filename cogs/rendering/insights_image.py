@@ -61,7 +61,7 @@ def render_compare_players(data):
         "BATTING": (BAT_COLOR, [
             stat_row("Runs", pa["runs"], pb["runs"]),
             stat_row("Average", _f(pa["bat_avg"]), _f(pb["bat_avg"]), "num1"),
-            stat_row("Strike rate", _f(pa["strike_rate"]), _f(pb["strike_rate"]), "num1", better=None),
+            stat_row("Strike rate", _f(pa["strike_rate"]), _f(pb["strike_rate"]), "num1"),
             stat_row("Matches", pa["matches"], pb["matches"], better=None),
             stat_row("Runs / match (L5)", _f(pa["r_rpm"]), _f(pb["r_rpm"]), "num1"),
         ]),
@@ -229,7 +229,7 @@ def render_form(data):
     _text(d, (104, 262), "LAST 5 TREND", 24, color, "la", "head")
     _text(d, (104, 296), "FANTASY POINTS, OLDEST  →  NEWEST", 12, MUTED)
     seq = list(reversed(matches))
-    _line_chart(c, (170, 328, 1430, 404), [m["fantasy"] for m in seq],
+    _line_chart(c, (360, 330, 1380, 404), [m["fantasy"] for m in seq],
                 [_clip(d, (m["opp"] or "?").upper(), 150, 12) for m in seq], base, color)
 
     # ---- the five matches, newest first
@@ -246,9 +246,12 @@ def render_form(data):
         _text(d, (x1 + 22, y1 + 22), "LATEST" if i == 0 else f"{i + 1} MATCHES AGO", 11, tone, "la", "bold")
         _text(d, (x1 + 22, y1 + 40), _clip(d, "vs " + (m["opp"] or "?").upper(), room, 20, "head"), 20, WHITE, "la", "head")
         d.line((x1 + 22, y1 + 74, x2 - 22, y1 + 74), fill=EDGE, width=1)
-        for j, (label, text, col) in enumerate((("BATTING", m["bat"], BAT_COLOR), ("BOWLING", m["bowl"], BOWL_COLOR),
-                                                ("FIELDING", m["field"], FIELD_COLOR))):
-            y = y1 + 86 + j * 42
+        lines = [("BATTING", m["bat"], BAT_COLOR), ("BOWLING", m["bowl"], BOWL_COLOR),
+                 ("FIELDING", m["field"], FIELD_COLOR)]
+        if not p.get("fielding", True):
+            del lines[2]
+        for j, (label, text, col) in enumerate(lines):
+            y = y1 + 86 + j * (42 if len(lines) == 3 else 56)
             _text(d, (x1 + 22, y), label, 11, MUTED)
             _text(d, (x1 + 22, y + 14), _clip(d, text, room, 20, "head"), 20, col if text not in ("DNB", "DNF") else DIM, "la", "head")
         _glow_text(c, (x1 + 22, y1 + 206), f"{m['fantasy']:.0f}", 34, tone)
@@ -543,8 +546,7 @@ def render_scout_list(data, page_index=0):
     total = max(1, (len(players) + page_size - 1) // page_size)
     page_index = max(0, min(int(page_index), total - 1))
     shown = players[page_index * page_size:(page_index + 1) * page_size]
-    color = shown[0].get("color") if shown else (46, 134, 222)
-    c = _canvas(color, None)
+    c = _canvas((46, 134, 222), (124, 104, 222))  # a whole-server board belongs to no one team
     c.card((50, 24, 1550, 112), 24)
     c.card((50, 128, 1550, 852), 26)
     c.seal()
@@ -553,7 +555,11 @@ def render_scout_list(data, page_index=0):
     _text(d, (1520, 58), f"{data.get('guild', 'SERVER').upper()}  •  {len(players)} PLAYERS  •  PAGE {page_index + 1}/{total}", 14, MUTED, "ra")
     _text(d, (84, 154), "RANK", 12, MUTED)
     _text(d, (150, 154), "PLAYER", 12, MUTED)
-    for label, x in (("TEAM", 700), ("ROLE", 1030), ("BAT", 1190), ("BOWL", 1280), ("FIELD", 1370), ("RATING", 1495)):
+    fielding = all(w["p"].get("fielding", True) for w in players)
+    skill_cols = [("BAT", 1190, "bat"), ("BOWL", 1280, "bowl"), ("FIELD", 1370, "field")]
+    if not fielding:
+        skill_cols = [("BAT", 1220, "bat"), ("BOWL", 1345, "bowl")]
+    for label, x in [("TEAM", 700), ("ROLE", 1030)] + [c_[:2] for c_ in skill_cols] + [("RATING", 1495)]:
         _text(d, (x, 154), label, 12, MUTED, "mm" if label != "RATING" else "ra")
     row_h = 54
     for i, who in enumerate(shown):
@@ -569,7 +575,7 @@ def render_scout_list(data, page_index=0):
         _text(d, (700, y + 24), _clip(d, who.get("team") or "FREE AGENT", 280, 15), 15, MUTED, "mm")
         _pill(d, 1030 - int(d.textlength(role, font=font(12))) // 2 - 12, y + 11, role, 12,
               fill=None, fg=role_color, outline=role_color, pad=10, h=26)
-        for label, x, key in (("BAT", 1190, "bat"), ("BOWL", 1280, "bowl"), ("FIELD", 1370, "field")):
+        for label, x, key in skill_cols:
             value = p.get(key)
             _text(d, (x, y + 24), "—" if value is None else f"{value:.0f}", 17,
                   DIM if value is None else _rating_color(value), "mm", "head")
@@ -583,9 +589,10 @@ def render_scout_player(data):
     """Individual player scouting report using the same glass-card / team-colour system."""
     who, p = data["who"], data["who"]["p"]
     c = _canvas(who.get("color"), None)
-    boxes = [(50, 24, 1550, 240),
-             (50, 258, 536, 558), (556, 258, 1042, 558), (1062, 258, 1550, 558),
-             (50, 578, 1550, 852)]
+    fielding = p.get("fielding", True)
+    skill_boxes = ([(50, 258, 536, 558), (556, 258, 1042, 558), (1062, 258, 1550, 558)] if fielding
+                   else [(50, 258, 790, 558), (810, 258, 1550, 558)])
+    boxes = [(50, 24, 1550, 240), *skill_boxes, (50, 578, 1550, 852)]
     c.card(boxes[0], 26)
     for box in boxes[1:]:
         c.card(box, 24)
@@ -604,7 +611,7 @@ def render_scout_player(data):
 
     # Three skill cards.
     skills = (("BATTING", "bat", BAT_COLOR), ("BOWLING", "bowl", BOWL_COLOR), ("FIELDING", "field", FIELD_COLOR))
-    for box, (label, key, col) in zip(boxes[1:4], skills):
+    for box, (label, key, col) in zip(skill_boxes, skills):
         x1, y1, x2, y2 = box
         _text(d, (x1 + 28, y1 + 22), label, 19, col, "la", "head")
         value = p.get(key)

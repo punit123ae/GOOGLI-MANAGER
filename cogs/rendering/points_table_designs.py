@@ -32,6 +32,7 @@ CLASSIC_NORMAL = False          # True: Tie Breakers uses the original 1376x768 
 
 WHITE, GREEN, RED, CYAN = (255, 255, 255), (46, 230, 90), (255, 64, 64), (120, 245, 255)
 MUTED = (140, 170, 180)
+TIE = (255, 206, 90)
 _FONTS = (HERE / "Agrandir-TextBold.otf", Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"))
 _font_cache = {}
 
@@ -203,7 +204,7 @@ def render(design, group_name, rows, *, rank_offset=0):
             image.paste(logo, (design.logo_x - 17, y - 17), logo)
         else:
             left -= 34
-        team_font, name = fit(draw, name, design.team_right - left, 30)
+        team_font, name = fit(draw, name, design.team_right - left, 30, 19)
         draw.text((left, y), name, font=team_font, fill=WHITE, anchor="lm")
         wins, losses = int(row["matches_won"]), int(row["matches_lost"])
         for x, text, colour in zip(design.stat_x, (wins + losses + int(row.get("matches_tied", 0)) + int(row.get("no_results", 0)), wins, losses, int(row["points"])),
@@ -222,7 +223,7 @@ def render(design, group_name, rows, *, rank_offset=0):
         slot = (design.form[1] - design.form[0]) / 5
         for i, result in enumerate(list(row.get("history", []))[-5:]):
             draw.text((round(design.form[0] + slot * (i + .5)), y), result, font=font(30),
-                      fill=GREEN if result == "W" else RED, anchor="mm")
+                      fill={"W": GREEN, "L": RED, "T": TIE}.get(result, MUTED), anchor="mm")
     label = str(group_name).strip()
     label = label.upper() if label.casefold().startswith("group") else f"GROUP {label.upper()}"
     draw.text(design.label_xy, label, font=font(34), fill=CYAN, anchor="mm")

@@ -43,7 +43,7 @@ def _team_column(c, team, accent, cx):
 
 
 def _last_five(d, cx, y, history):
-    """LAST 5 results as green W / red L circles, oldest to newest (graphics only, not part of the maths)."""
+    """LAST 5 results as green W / red L / gold T / grey NR circles, oldest to newest (graphics only, not part of the maths)."""
     _text(d, (cx, y - 26), "LAST 5 MATCHES", 13, MUTED, "mm")
     if not history:
         _text(d, (cx, y), "NO RESULTS YET", 14, DIM, "mm")
@@ -52,8 +52,8 @@ def _last_five(d, cx, y, history):
     start = cx - step * (len(history) - 1) / 2
     for i, result in enumerate(history):
         x = start + i * step
-        win = result == "W"
-        d.ellipse((x - 16, y - 16, x + 16, y + 16), fill=WIN if win else LOSS)
+        fill = {"W": WIN, "L": LOSS, "T": (255, 206, 90)}.get(result, MUTED)
+        d.ellipse((x - 16, y - 16, x + 16, y + 16), fill=fill)
         _text(d, (x, y), result, 16, INK, "mm", "head")
 
 

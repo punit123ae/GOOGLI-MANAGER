@@ -12,8 +12,10 @@ here is runs, averages, wickets and bowling averages.
     form       the last 5 matches against everyone else's last 5 (fantasy points per match); it also
                moves the batting and bowling ratings by a quarter of the gap
     value      what the selection ranks on:
-               40% his better skill + 15% his other skill (all-rounders gain here)
-               + 15% fantasy points + 10% fielding + 8% matches played + 12% recent form
+               43% his better skill + 15% his other skill (all-rounders gain here)
+               + 15% fantasy points + 10% fielding + 5% matches played + 12% recent form
+               (the better skill counts 43%; with catches switched off the fielding part is left out,
+               fantasy points exclude catches, and the other parts are scaled up to 100%)
 
 Each skill score blends where a player ranks in the server (60%) with how big his numbers really are
 between the server's 10th and 95th percentile (40%), so a 60 average beats a 45 average by more than
@@ -36,8 +38,14 @@ MIN_BALLS_TO_BOWL = 6          # a player who has bowled less than one over is n
 
 # --------------------------------------------------------------------------- profiles
 
-def profile(uid, rows, caught, dropped, totals_fn, fantasy_fn):
-    """One player's numbers from his match rows (dicts with runs, balls_faced, ...)."""
+def profile(uid, rows, caught, dropped, totals_fn, fantasy_fn, fielding=True):
+    """One player's numbers from his match rows (dicts with runs, balls_faced, ...).
+
+    fielding=False (the competition has catches switched off): catches and drops are left out of
+    this report and its ratings. The recorded history itself is not touched.
+    """
+    if not fielding:
+        caught = dropped = 0
     t = totals_fn(rows)
     matches = len({r["mid"] for r in rows})
     batted = [r for r in rows if r["balls_faced"] > 0]
@@ -63,7 +71,7 @@ def profile(uid, rows, caught, dropped, totals_fn, fantasy_fn):
         "economy": float(t["economy"]) if t["balls_bowled"] >= MIN_BALLS_TO_BOWL else None,
         "bowl_avg": float(t["bowl_avg"]) if wickets else None,
         "bowl_sr": float(t["bowl_sr"]) if wickets else None,
-        "catches": int(caught), "drops": int(dropped),
+        "catches": int(caught), "drops": int(dropped), "fielding": bool(fielding),
         "catch_eff": caught / chances * 100 if chances else None,
         "fantasy": float(fantasy_fn(rows)) + caught * 5 - dropped * 10 if (rows or chances) else 0.0,
     }
@@ -189,8 +197,10 @@ def rate(p, pool):
     form = PRIOR * (1 - rtrust) + (pool.score("r_fpm", m["r_fpm"]) or 0) * rtrust if p["r_matches"] else 20.0
 
     strong, weak = (bat, bowl if bowl is not None else 0.0) if bat >= (bowl or 0) else (bowl, bat)
-    value = (0.43 * strong + 0.15 * weak + 0.15 * fantasy + 0.10 * field
+    value = (0.43 * strong + 0.15 * weak + 0.15 * fantasy
              + 0.05 * shrink(experience) + 0.12 * form)
+    fielding = p.get("fielding", True)
+    value = value + 0.10 * field if fielding else value / 0.90   # catches off: the other parts share the 10%
 
     if bowl is None:
         role = "Batsman"
@@ -212,7 +222,7 @@ def rate(p, pool):
     p.update(sr_pct=round(sr_pct, 1), wk_pct=round(wk_pct, 1), eco_pct=round(eco_pct, 1),
              style=style, bstyle=bstyle, form_delta=round(form - fantasy, 1))
     p.update(bat=round(display(bat), 1), bowl=None if bowl is None else round(display(bowl), 1),
-             field=round(display(field), 1), form=round(display(form), 1),
+             field=round(display(field), 1) if fielding else None, form=round(display(form), 1),
              fantasy_rating=round(display(fantasy), 1), value=round(display(value), 1), role=role)
     return p
 
@@ -355,10 +365,10 @@ def strength(xi):
         "batting": sum(bats) / len(bats),
         "bowling": sum(bowls) / len(bowls) if bowls else 0.0,
         "allround": sum(ars) / len(ars) if ars else 0.0,
-        "fielding": sum(p["field"] for p in xi) / len(xi),
+        "fielding": None if any(p["field"] is None for p in xi) else sum(p["field"] for p in xi) / len(xi),
         # depth is how good the weakest half is: a side that only works with its stars rates low here
         "depth": sum(depth[: max(1, len(depth) // 2)]) / max(1, len(depth) // 2),
         "overall": sum(p["value"] for p in xi) / len(xi),
         "form": sum(p["form"] for p in xi) / len(xi),
     }
-    return {k: round(v, 1) for k, v in out.items()}
+    return {k: None if v is None else round(v, 1) for k, v in out.items()}

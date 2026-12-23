@@ -66,7 +66,7 @@ def render_overs(tables, meta):
     c, d = _page(meta, "OVER BY OVER", _subtitle(meta, "runs per over, red dots are wickets"), boxes, colors)
     for t, box, color in zip(tables, boxes, colors):
         x1, y1, x2, y2 = box
-        _text(d, (x1 + 34, y1 + 40), _clip(d, _team(meta, t["innings"]), 360, 26, "head"), 26, color, "lm", "head")
+        _text(d, (x1 + 34, y1 + 40), _clip(d, _team(meta, t["innings"]), 500, 26, "head"), 26, color, "lm", "head")
         total = f"{t['total']}/{t['wickets']}"
         _text(d, (x2 - 34, y1 + 40), total, 46, WHITE, "rm", "head")
         balls = t["balls"]
@@ -148,7 +148,7 @@ def _pair_rows(d, rows, box, title, color, with_matches=False, limit=8):
             _text(d, (x1 + int(w * 0.83), mid), "-", 20, DIM, "mm", "head")
         _text(d, (x1 + int(w * 0.92), mid), f"{r['sr']:.0f}", 20, WHITE, "mm", "head")
     if len(rows) > len(shown):
-        _text(d, (x2 - 34, y2 - 24), f"+{len(rows) - len(shown)} more pairing(s)", 12, DIM, "rm", "bold")
+        _text(d, (x2 - 34, y1 + 38), f"+{len(rows) - len(shown)} more pairing(s)", 14, MUTED, "rm", "bold")
 
 
 def render_matchups(rows, meta, overall=None):
@@ -188,7 +188,7 @@ def render_moments(stats, meta):
     for s, box, color in zip(stats, boxes, colors):
         x1, y1, x2, y2 = box
         w = x2 - x1
-        _text(d, (x1 + 34, y1 + 40), _clip(d, _team(meta, s["innings"]), 400, 26, "head"), 26, color, "lm", "head")
+        _text(d, (x1 + 34, y1 + 40), _clip(d, _team(meta, s["innings"]), 500, 26, "head"), 26, color, "lm", "head")
         _text(d, (x2 - 34, y1 + 40), f"{s['runs']}/{s['wickets']}", 40, WHITE, "rm", "head")
         gap = 16
         tile_w = (w - 68 - 3 * gap) // 4
@@ -357,7 +357,7 @@ def render_worm(rows, meta):
         lx = left + k * 420
         d.rounded_rectangle((lx, y1 + 52, lx + 34, y1 + 62), radius=5, fill=color)
         wk = len(r["wickets"])
-        _text(d, (lx + 46, y1 + 58), _clip(d, f"{_team(meta, r['innings'])}  {r['total']}/{wk}", 340, 20, "head"), 20, WHITE, "lm", "head")
+        _text(d, (lx + 46, y1 + 58), f"{_clip(d, _team(meta, r['innings']), 300, 20, 'head')}  {r['total']}/{wk}", 20, WHITE, "lm", "head")
     last_label_y = top - 36
     for ey, ex, total, color in sorted(endpoints):
         label_y = max(ey, last_label_y + 26)
@@ -378,7 +378,7 @@ def render_afk(rows, meta):
     for r, box, color in zip(rows, boxes, colors):
         x1, y1, x2, y2 = box
         w = x2 - x1
-        _text(d, (x1 + 34, y1 + 40), _clip(d, _team(meta, r["innings"]), 400, 26, "head"), 26, color, "lm", "head")
+        _text(d, (x1 + 34, y1 + 40), _clip(d, _team(meta, r["innings"]), 500, 26, "head"), 26, color, "lm", "head")
         _text(d, (x2 - 34, y1 + 40), f"{r['notices']} AFK", 40, WHITE, "rm", "head")
         secs = r["seconds_lost"]
         _text(d, (x2 - 34, y1 + 78), f"~{secs // 60}m {secs % 60:02d}s of waiting", 14, MUTED, "rm", "bold")

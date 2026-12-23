@@ -48,13 +48,57 @@
 - `+h2h`, `+h2h all`, `+compareplayers`, `+compareteams` and `+ctall` now follow the main tournament's catches setting: no fielding section, and fantasy points leave out catches and drops.
 - Squad cards label the high score `HS` so the column no longer shrinks its caption.
 
-### Open decisions
-
-- Win probability (`cogs/teams/compareteams.py`, `predict`, shared with predictions and match previews) and the player overall rating (`cogs/teams/xi_engine.py`) still weigh recorded fielding when catches are off.
-- `+compareplayers` treats batting strike rate as information only (`cogs/rendering/insights_image.py`); `+h2h` and `+compareteams` count a higher value as a win.
-- Team comparison win rate is won / (won + lost); the team profile also counts ties in the denominator.
+Phase 5 resolved the three points Phase 4 left open (below).
 
 ### Verification
 
 - 447 tests passed on Python 3.13 and 3.12. Startup loaded 50 extensions and 328 commands; the registry is identical to the previous release.
 - Inspected production renderer output from synthetic data at full size and 414 px wide, including long names, missing colours, and catches off.
+
+## Phase 5: report conventions and remaining image commands
+
+### Conventions
+
+- Team record (`cogs/standings/record.py`): played = W + L + T + NR; win rate = W / (played - NR). A tie is a completed match that was not won, so it stays in the denominator; a no-result has no outcome, so it does not. Stored points tables and history are unchanged.
+- Win probability (`predict`, `+qualify`, predictions) keeps its own won/lost inputs. Only the record rows shown on the match preview follow the report convention.
+- Batting strike rate: the higher value wins the row in `+compareplayers`, as in `+h2h` and `+compareteams`.
+- Catches off (MAIN TOURNAMENT): `+scout`, `+playerform`, `+strengths`, `+similar`, `+awards`, `+xi`, `+cxi` and `+dream` ratings ignore catches and drops and rescale the remaining weights to 100%; fielding cells are hidden. Recorded history is kept.
+
+### Fixed
+
+- Ties and no-results were drawn as losses in points tables, `+streaks` and the match preview.
+- The credit pill overlapped the league name in the shared header.
+- `+playerform` chart labels ran under the chart caption.
+- `+xi` printed rating weights that did not match the formula (40% / 8% instead of 43% / 5%).
+- Long team names were cut off on points tables and ball-by-ball cards; the "more pairings" note overlapped a row.
+- `+scout` board took one team's colour although it lists every team.
+
+### Image command inventory
+
+| Command | Status |
+| --- | --- |
+| `+stats`, `+h2h`, `+compareteams`/`+ct`, `+ctall` | Previously completed |
+| `+teaminfo`, `+testteaminfo`, `+compareplayers` | Previously completed (Phase 5 changed only the conventions above) |
+| `+lb`, `+lbh`, `+testlb`, `+fdstats`, `+testfdstats` | Previously completed |
+| `+help`, `+streaks`, `+strengths`, `+similar` | Improved: shared header and the fixes above |
+| `+scout`, `+playerform` | Improved |
+| `+points` and automated standings images | Improved: tie/no-result colours, long names; supplied template art retained |
+| `+winprobability`/`+wp` and automated match preview | Improved |
+| `+balltrack` cards, including automated ones | Improved |
+| `+awards`/`+topof`, `+xi`, `+cxi`, `+dream` | Improved for catches off; catches-on design retained |
+| `+qualify`, `+auction` lot/result/squad/summary cards | Reviewed and retained |
+| `+automation` tournament bracket | Reviewed and retained |
+| `+testcompareteams`, `+testh2h` | Reviewed and retained |
+
+`+pointsstage` only replies with text. There is no `+insights` command; `cogs/statistics/insights.py` provides `+compareplayers`, `+playerform` and `+scout`.
+
+### Open notes
+
+- `cogs/rendering/insights_image.py` still defines `render_awards`, `render_similar`, `render_strengths`, `render_whatif` and `render_streaks`, which nothing imports.
+- Win probability (`cogs/teams/compareteams.py`, `predict`) still weighs recorded fielding when catches are off; left alone as prediction logic.
+- `+qualify` pages have spare space when few fixtures remain.
+
+### Verification
+
+- 457 tests passed on Python 3.13 and 3.12. Startup loaded 50 extensions and 328 commands; the registry is identical to the previous release.
+- Inspected renderer output from synthetic data at full size, and a sample at 414 px wide.

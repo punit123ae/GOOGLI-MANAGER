@@ -10,6 +10,7 @@ import sys
 import types
 
 import discord
+from cogs.rendering.report_frame import framed
 from cogs.shared.brand import display_brand
 from discord.ext import commands
 
@@ -21,6 +22,7 @@ from cogs.rendering.teaminfo_image import (
 from cogs.rendering.versus_image import SIDE_B_FALLBACK, _Canvas, _footer, _png, _title
 
 GREEN, RED, ORANGE = (62, 224, 172), (240, 95, 95), (255, 150, 70)
+TIE = (255, 206, 90)
 _INK = (12, 18, 32)
 RUN_RUNS, RUN_WICKETS = 20, 1
 MIN_RUN = 2
@@ -64,7 +66,7 @@ def _chip(d, x, y, now):
     if not n:
         _text(d, (x, y), "—", 20, DIM, "lm", "head")
         return
-    color = GREEN if kind == "W" else RED
+    color = {"W": GREEN, "L": RED, "T": TIE}.get(kind, MUTED)
     _pill(d, x, y - 17, f"{kind}{n}", 18, fill=_mix(color, _INK, 0.6), fg=WHITE, outline=color, pad=14, h=34, kind="head")
 
 
@@ -78,7 +80,7 @@ def render_streaks(data):
     _title(d, (76, 58), "STREAKS", 50, WHITE, "lm", "head")
     for i in range(300):
         d.line((76 + i, 90, 76 + i, 93), fill=_mix(DEFAULT_ACCENT, SIDE_B_FALLBACK, i / 299))
-    _text(d, (1524, 56), f"{data.get('guild', '')}  •  MAIN TOURNAMENT".upper(), 16, MUTED, "rm")
+    _text(d, (1524, 66), "MAIN TOURNAMENT", 16, MUTED, "rm")
 
     # ---- teams
     x1, y1, x2, y2 = left
@@ -91,11 +93,11 @@ def render_streaks(data):
     for label, x in heads:
         _text(d, (x, y1 + 100), label, 13, MUTED)
     teams = data["teams"][:MAX_TEAMS]
-    step = 54
+    step = max(54, min(92, (y2 - y1 - 180) // max(1, len(teams))))
     for i, t in enumerate(teams):
-        y = y1 + 154 + i * step
+        y = y1 + 130 + step // 2 + i * step
         if i:
-            d.line((x1 + 28, y - 27, x2 - 28, y - 27), fill=_mix(GREEN, _INK, 0.82), width=1)
+            d.line((x1 + 28, y - step // 2, x2 - 28, y - step // 2), fill=_mix(GREEN, _INK, 0.82), width=1)
         logo = _round_image(_open(t.get("logo")), 34, ring=t["color"], ring_w=2, initial=t["name"][:1])
         _paste(c.image, logo, (x1 + 28, y - logo.size[1] // 2))
         _text(d, (x1 + 78, y), _clip(d, t["name"].upper(), 300, 18, "head"), 18, WHITE, "lm", "head")
@@ -104,7 +106,7 @@ def render_streaks(data):
         _text(d, (x1 + 620, y), str(t["worst_l"]) if t["worst_l"] else "—", 24, RED if t["worst_l"] else DIM, "lm", "head")
         for j, res in enumerate(t["last"][-5:]):
             cx = x1 + 765 + j * 36
-            d.ellipse((cx - 14, y - 14, cx + 14, y + 14), fill=WIN if res == "W" else LOSS)
+            d.ellipse((cx - 14, y - 14, cx + 14, y + 14), fill={"W": WIN, "L": LOSS, "T": TIE}.get(res, MUTED))
             _text(d, (cx, y), res, 14, _INK, "mm", "head")
     if not teams:
         _text(d, ((x1 + x2) // 2, (y1 + y2) // 2 + 20), "NO RESULTS YET", 26, DIM, "mm", "head")
@@ -131,8 +133,8 @@ def render_streaks(data):
         _text(d, (x2 - 30, y + 62), "IN A ROW", 12, MUTED, "ra")
     if not players:
         _text(d, ((x1 + x2) // 2, (y1 + y2) // 2 + 20), "NO ACTIVE RUNS", 24, DIM, "mm", "head")
-    _footer(c, "GOOGLI MANAGER  •  STREAKS", data.get("guild"))
-    return _png(c.image)
+    _footer(c, "GOOGLI MANAGER  •  STREAKS", None)
+    return _png(framed(c.image, "STREAKS", data.get("guild"), c.a, secondary=c.b))
 
 
 # =========================================================================== command

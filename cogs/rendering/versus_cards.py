@@ -6,6 +6,7 @@ right half in the right side's colour. Stat rows grow outwards from the centre l
 from cogs.rendering import premium_image as art
 from cogs.rendering.report_frame import report_png
 from cogs.rendering.versus_image import _ComparisonCanvas
+from cogs.standings.record import team_record
 from cogs.rendering.teaminfo_image import (
     DIM, MUTED, W, WHITE, _clip, _fit, _lighten, _mix, _open, _paste, _pill,
     _round_image, _text, font,
@@ -299,12 +300,10 @@ def team_inputs(a, b):
     def figures(data):
         totals = data.get("totals") or {}
         standing = data.get("standing")
-        won = standing["won"] if standing else None
-        lost = standing["lost"] if standing else None
-        played = (won + lost) if standing else 0
+        record = team_record(standing)
         return {
-            "won": won, "points": standing["points"] if standing else None,
-            "win_rate": (won / played * 100) if played else None,
+            "won": record.won if standing else None, "points": standing["points"] if standing else None,
+            "win_rate": record.win_rate,
             "runs": totals.get("runs"), "bat_avg": totals.get("bat_avg"), "strike_rate": totals.get("strike_rate"),
             "wickets": totals.get("wickets"), "economy": totals.get("economy"),
             "catches": totals.get("catches"), "drops": totals.get("drops"), "eff": totals.get("eff"),

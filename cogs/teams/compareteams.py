@@ -33,6 +33,7 @@ from cogs.rendering.versus_image import (
     BAT_COLOR, BOWL_COLOR, FIELD_COLOR, RECORD_COLOR, render_compare_page, render_compare_pages, stat_row,
 )
 from cogs.tournaments import comp_settings
+from cogs.standings.record import team_record
 
 USAGE = (
     "Usage: `+compareteams Team A | Team B`  (or `Team A vs Team B`)\n"
@@ -174,11 +175,14 @@ def predict(a, b):
     base = min(0.95, max(0.05, base))
 
     row = stat_row
+    # Displayed record follows the report convention (ties and no-results count as played);
+    # the probability above deliberately keeps its own decided-matches inputs.
+    shown_a, shown_b = CompareTeams._shown_record(a), CompareTeams._shown_record(b)
     factors = [
         {"label": "RECORD", "chance": record, "rows": [
-            row("Played", pa, pb, "int", None),
-            row("Wins", wa, wb, "int", "high"),
-            row("Win rate", ra, rb, "pct", "high"),
+            row("Played", shown_a[0], shown_b[0], "int", None),
+            row("Wins", shown_a[1], shown_b[1], "int", "high"),
+            row("Win rate", shown_a[2], shown_b[2], "pct", "high"),
         ]},
         {"label": "BATTING", "chance": batting, "rows": [
             row("Runs", ta["runs"] if bat_a else None, tb["runs"] if bat_b else None, "int", "high"),
@@ -271,8 +275,10 @@ class CompareTeams(commands.Cog):
         what used to peg the CPU, above all for +ct overall.
         Returns {"stats": {team name (casefolded): {user id: [rows]}}, "fielding": {team: {user id: (caught, dropped)}}}.
         """
+        fielding_on = self._fielding_enabled(guild_id)
         hit = self._index_cache.get(int(guild_id))
-        if hit and time.monotonic() - hit[0] < 120:
+        # A changed catches setting rebuilds the index, so every report cached against it is redrawn.
+        if hit and time.monotonic() - hit[0] < 120 and hit[1].get("fielding_enabled", True) == fielding_on:
             return hit[1]
         core, db = self.core, self.bot.db
         transfers = {}
@@ -400,7 +406,7 @@ class CompareTeams(commands.Cog):
         typical = sizes[len(sizes) // 2] if sizes else 0      # usual number of players in a team per match
 
         result = {"stats": stats, "fielding": fielding, "players": players,
-                  "fielding_players": field_players, "typical": typical}
+                  "fielding_players": field_players, "typical": typical, "fielding_enabled": fielding_on}
         self._index_cache[int(guild_id)] = (time.monotonic(), result)
         return result
 
@@ -559,14 +565,17 @@ class CompareTeams(commands.Cog):
         return comp_settings.fielding_enabled(self.bot.db, guild_id, "MAIN TOURNAMENT")
 
     @staticmethod
-    def _played_shown(side, decided):
-        """Matches played as the points table counts them (ties and no results included)."""
-        if side.get("played_shown") is not None:
-            return side["played_shown"]
+    def _shown_record(side):
+        """(played, wins, win rate %, points) as printed: the record definition of every team report.
+
+        Different from _record, which feeds predictions and counts only wins and losses."""
+        if side.get("shown_record") is not None:  # the "all teams" average side
+            return side["shown_record"]
         standing = side.get("standing")
         if not standing:
-            return decided
-        return decided + int(standing.get("tied", 0)) + int(standing.get("no_results", 0))
+            return None, None, None, None
+        record = team_record(standing)
+        return record.played, record.won, record.win_rate, int(standing["points"])
 
     def _groups(self, a, b, avg_b=False, fielding_enabled=True):
         """The comparison cards. avg_b: side B is a per-team average, so its counts show a decimal.
@@ -610,10 +619,10 @@ class CompareTeams(commands.Cog):
             stat_row("Efficiency", efficiency(a), efficiency(b), "pct", "high"),
             count("Fantasy pts", a["fantasy"], b["fantasy"]),
         ]
-        pa, wa, ra, pta = self._record(a)
-        pb, wb, rb, ptb = self._record(b)
+        pa, wa, ra, pta = self._shown_record(a)
+        pb, wb, rb, ptb = self._shown_record(b)
         record = [
-            count("Played", self._played_shown(a, pa), self._played_shown(b, pb), None),
+            count("Played", pa, pb, None),
             count("Wins", wa, wb),
             stat_row("Win rate", ra, rb, "pct", "high"),
             count("Points", pta, ptb),
@@ -746,7 +755,7 @@ class CompareTeams(commands.Cog):
         def mean(key):
             return sum(x[key] for x in numbers) / n
 
-        record = played_shown = None
+        record = shown_record = None
         standings = [x["standing"] for x in numbers if x["standing"]]
         if standings:
             played = sum(int(s["won"]) + int(s["lost"]) for s in standings)
@@ -754,12 +763,15 @@ class CompareTeams(commands.Cog):
             m = len(standings)
             record = (played / m, wins / m, wins / played * 100 if played else None,
                       sum(int(s["points"]) for s in standings) / m)
-            played_shown = (played + sum(int(s.get("tied", 0)) + int(s.get("no_results", 0)) for s in standings)) / m
+            records = [team_record(s) for s in standings]
+            decided = sum(r.decided for r in records)
+            shown_record = (sum(r.played for r in records) / m, wins / m,
+                            wins / decided * 100 if decided else None, record[3])
         return {
             "name": "All teams", "logo": None, "color": None, "standing": None,
             "roster": f"AVERAGE OF {n} TEAMS", "has_rows": True, "totals": totals,
             "highest": mean("highest"), "catches": mean("catches"), "drops": mean("drops"),
-            "fantasy": mean("fantasy"), "record": record, "played_shown": played_shown, "average": True,
+            "fantasy": mean("fantasy"), "record": record, "shown_record": shown_record, "average": True,
         }
 
     async def _run_overall(self, ctx, query=None):

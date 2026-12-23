@@ -100,7 +100,8 @@ def _page_xi(data):
     st = data["strength"]
     _text(d, (x1 + 28, y1 + 24), "TEAM RATING", 14, MUTED)
     _glow_text(c, (x1 + 28, y1 + 44), f"{st['overall']:.0f}", 84, _rating_color(st["overall"]))
-    for i, (label, key) in enumerate((("BATTING", "batting"), ("BOWLING", "bowling"), ("FIELDING", "fielding"))):
+    bars = (("BATTING", "batting"), ("BOWLING", "bowling"), ("FIELDING", "fielding"))
+    for i, (label, key) in enumerate(b for b in bars if st[b[1]] is not None):
         y = y1 + 168 + i * 40
         _text(d, (x1 + 28, y), label, 13, MUTED, "la", "bold")
         d.rounded_rectangle((x1 + 130, y + 4, x2 - 90, y + 14), radius=5, fill=(26, 38, 64))

@@ -28,6 +28,7 @@ import re
 from statistics import mean, pstdev
 
 import discord
+from cogs.rendering.report_frame import framed
 from cogs.shared.brand import display_brand
 from discord.ext import commands
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
@@ -38,6 +39,7 @@ from cogs.rendering.teaminfo_image import (
     accent_from_logo, font,
 )
 from cogs.rendering.versus_image import EDGE, _Canvas, _footer, _png, _title, pick_sides
+from cogs.standings.record import team_record
 
 STRENGTH_COLOR, WEAKNESS_COLOR = (62, 224, 140), (255, 96, 120)
 DEPEND_COLOR, WARN_COLOR = GOLD, (255, 140, 70)
@@ -76,8 +78,12 @@ def _gini(values):
     return sum((2 * (i + 1) - n - 1) * x for i, x in enumerate(ordered)) / (n * total)
 
 
-def team_numbers(rows_by_uid, field_by_uid, standing, totals_fn, fantasy_fn):
-    """Everything about one team: the 12 numbers plus its players (for the dependency part)."""
+def team_numbers(rows_by_uid, field_by_uid, standing, totals_fn, fantasy_fn, fielding=True):
+    """Everything about one team: the 12 numbers plus its players (for the dependency part).
+
+    fielding=False (catches off) leaves catches and drops out of every number."""
+    if not fielding:
+        field_by_uid = {}
     rows = [r for rs in rows_by_uid.values() for r in rs]
     matches = len({r["mid"] for r in rows})
     if not matches:
@@ -103,8 +109,8 @@ def team_numbers(rows_by_uid, field_by_uid, standing, totals_fn, fantasy_fn):
     chances = catches + drops
     played = won = None
     if standing:
-        won = int(standing["won"])
-        played = won + int(standing["lost"])
+        record = team_record(standing)
+        won, played = record.won, record.decided
     gini = _gini([p["fantasy"] for p in players])
     m = {
         "runs_pm": t["runs"] / matches,
@@ -114,14 +120,14 @@ def team_numbers(rows_by_uid, field_by_uid, standing, totals_fn, fantasy_fn):
         "econ": t["economy"] if t["balls_bowled"] > 0 else None,
         "bowl_avg": t["bowl_avg"] if t["wickets"] > 0 else None,
         "bowl_sr": t["bowl_sr"] if t["wickets"] > 0 else None,
-        "catch_pm": catches / matches,
+        "catch_pm": catches / matches if fielding else None,
         "catch_eff": catches / chances * 100 if chances else None,
-        "drops_pm": drops / matches,
+        "drops_pm": drops / matches if fielding else None,
         "win_rate": won / played * 100 if played else None,
         "depth": (1 - gini) * 100 if gini is not None else None,
     }
     return {"metrics": m, "players": players, "matches": matches, "totals": t, "standing": standing,
-            "won": won, "played": played, "catches": catches}
+            "won": won, "played": played, "catches": catches, "fielding": bool(fielding)}
 
 
 def league_stats(all_numbers):
@@ -187,6 +193,8 @@ def scout(name, all_numbers):
 
     grades = []
     for label, area, color in AREAS:
+        if area == "field" and not me.get("fielding", True):
+            continue
         vals = [zs[k] for k, *_r in METRICS if BY_KEY[k][3] == area and zs[k] is not None]
         score = _percentile(mean(vals)) if vals else None
         grades.append({"label": label, "score": score, "letter": _grade(score) if score is not None else "—",
@@ -344,7 +352,7 @@ def player_numbers(p):
             "econ": p.get("economy"), "bowl_sr": p.get("bowl_sr"), "fantasy": p["fantasy"]}
 
 
-def player_scout(everyone, uid):
+def player_scout(everyone, uid, fielding=True):
     """Strengths, weak spots and grades of one player against every player in the league.
 
     everyone: {uid: player_numbers(...)}. Returns None when the player has no numbers."""
@@ -381,6 +389,8 @@ def player_scout(everyone, uid):
         v["note"] = PLAYER_NOTES[v["key"]][1]
     grades = []
     for label, keys in PLAYER_AREAS.items():
+        if label == "FIELDING" and not fielding:
+            continue
         vals = [scores[k]["pct"] for k in keys if k in scores]
         score = mean(vals) if vals else None
         color = {"BATTING": CORAL, "BOWLING": VIOLET, "FIELDING": MINT}[label]
@@ -404,7 +414,7 @@ def player_scout(everyone, uid):
     else:
         verdict = "Close to the league average everywhere."
     return {"scores": scores, "strong": strong, "weak": weak, "grades": grades, "role": role, "verdict": verdict,
-            "fantasy": me["fantasy"], "matches": me["matches"], "players": len(everyone)}
+            "fantasy": me["fantasy"], "matches": me["matches"], "players": len(everyone), "fielding": fielding}
 
 
 # =========================================================================== drawing
@@ -633,8 +643,8 @@ def _render(data):
             report["weaknesses"], "w", "NO CLEAR WEAKNESS")
     _depends(c, (1070, 270, 1550, 600), data)
     _warning(c, (1070, 616, 1550, 856), data)
-    _footer(c, f"GOOGLI MANAGER  •  SCOUTING REPORT  •  {team['name']}", data.get("guild"))
-    return c.image
+    _footer(c, f"GOOGLI MANAGER  •  SCOUTING REPORT  •  {team['name']}", None)
+    return framed(c.image, "SCOUTING REPORT", data.get("guild"), c.a, secondary=c.b)
 
 
 def _render_players(data):
@@ -685,8 +695,8 @@ def _render_players(data):
             _text(d, (x2 - 28, y), tag, 12, col, "ra", "bold")
             _bar(d, x1 + 28, x2 - 28, y + 24, 7, item["pct"], col, marker=50)
             y += 40
-    _footer(c, f"GOOGLI MANAGER  •  PLAYER STRENGTHS  •  {team['name']}", data.get("guild"))
-    return c.image
+    _footer(c, f"GOOGLI MANAGER  •  PLAYER STRENGTHS  •  {team['name']}", None)
+    return framed(c.image, "PLAYER STRENGTHS", data.get("guild"), c.a, secondary=c.b)
 
 
 def render_players(data):
@@ -712,6 +722,10 @@ def _person_hero(c, who, report, x_left=80, accent=None):
     _text(d, (tx, 216), f"BENCHMARKED AGAINST {report['players']} PLAYERS", 12, DIM)
 
 
+def _shown_keys(fielding):
+    return [k for k, *_r in PLAYER_METRICS if fielding or k not in PLAYER_AREAS["FIELDING"]]
+
+
 def _numbers_tile(c, box, report):
     d = c.d
     x1, y1, x2, y2 = box
@@ -719,7 +733,7 @@ def _numbers_tile(c, box, report):
     d.ellipse((x1 + 28, y1 + 28, x1 + 40, y1 + 40), fill=DEPEND_COLOR)
     _text(d, (x1 + 54, y1 + 20), "ALL NUMBERS", 26, DEPEND_COLOR, "la", "head")
     _text(d, (x1 + 28, y1 + 62), "WHERE HE SITS AMONG EVERY PLAYER", 13, MUTED)
-    keys = [k for k, *_r in PLAYER_METRICS]
+    keys = _shown_keys(report.get("fielding", True))
     step = (y2 - y1 - 110) // len(keys)
     for i, key in enumerate(keys):
         y = y1 + 96 + i * step
@@ -757,8 +771,8 @@ def _render_player(data):
     _column(c, (560, 270, 1050, 856), "WEAKNESSES", "WEAKEST AGAINST ALL PLAYERS", WEAKNESS_COLOR, report["weak"], "w",
             "NO CLEAR WEAKNESS")
     _numbers_tile(c, (1070, 270, 1550, 856), report)
-    _footer(c, f"GOOGLI MANAGER  •  PLAYER SCOUTING  •  {who['name']}", data.get("guild"))
-    return c.image
+    _footer(c, f"GOOGLI MANAGER  •  PLAYER SCOUTING  •  {who['name']}", None)
+    return framed(c.image, "SCOUTING REPORT", data.get("guild"), c.a, secondary=c.b)
 
 
 def _render_player_compare(data):
@@ -787,8 +801,9 @@ def _render_player_compare(data):
         _text(d, (tx, 192), f"WEAKEST AT  {worst}", 13, WEAKNESS_COLOR, anchor, "bold")
     _title(d, (800, 100), "VS", 46, MUTED, "mm", "head")
     # grade comparison between the two heroes
-    for i, label in enumerate(("BATTING", "BOWLING", "FIELDING")):
-        cx = 800 + (i - 1) * 150
+    fielding = ra.get("fielding", True)
+    for i, label in enumerate([g["label"] for g in ra["grades"]]):
+        cx = 800 + (i - (len(ra["grades"]) - 1) / 2) * 150
         ga, gb = ra["grades"][i]["score"], rb["grades"][i]["score"]
         _text(d, (cx, 164), label, 12, MUTED, "mm", "bold")
         for val, other, dx, col in ((ga, gb, -34, c.a), (gb, ga, 34, c.b)):
@@ -799,7 +814,7 @@ def _render_player_compare(data):
         _text(d, (cx, 196), "|", 22, EDGE, "mm")
     x1, y1, x2, y2 = 50, 282, 1550, 800
     _text(d, (x1 + 34, y1 + 20), "WHO IS STRONGER AT WHAT  (LEAGUE PERCENTILE, BIGGER BAR = BETTER)", 14, MUTED, "la", "bold")
-    keys = [k for k, *_r in PLAYER_METRICS]
+    keys = _shown_keys(fielding)
     step = (y2 - y1 - 120) // len(keys)
     wins_a = wins_b = 0
     mid = (x1 + x2) // 2
@@ -837,8 +852,8 @@ def _render_player_compare(data):
     pw = int(d.textlength(text, font=font(20))) + 44
     _pill(d, 800 - pw // 2, 810, text, 20, fill=(c.a if wins_a > wins_b else c.b) if wins_a != wins_b else None,
           fg=_INK if wins_a != wins_b else WHITE, outline=None if wins_a != wins_b else (60, 80, 120), pad=22, h=40)
-    _footer(c, f"GOOGLI MANAGER  •  STRENGTHS  •  {A['name']} vs {B['name']}"[:90], data.get("guild"))
-    return c.image
+    _footer(c, f"GOOGLI MANAGER  •  STRENGTHS  •  {A['name']} vs {B['name']}"[:90], None)
+    return framed(c.image, "PLAYER STRENGTHS", data.get("guild"), c.a, secondary=c.b)
 
 
 def render_player_strengths(data):
@@ -887,7 +902,8 @@ class Strengths(commands.Cog):
                 except Exception:
                     standing = None
             numbers = team_numbers(index["stats"].get(key, {}), index["fielding"].get(key, {}), standing,
-                                   _totals, lambda rows: fantasy_raw_points(rows)[2])
+                                   _totals, lambda rows: fantasy_raw_points(rows)[2],
+                                   fielding=index.get("fielding_enabled", True))
             if numbers:
                 out[key] = numbers
         self._league[int(guild.id)] = (index, out)
@@ -927,9 +943,10 @@ class Strengths(commands.Cog):
         try:
             rated = ins.rated_all(ctx.guild.id)
             everyone = {uid: player_numbers(p) for uid, p in rated.items() if p["matches"] or p["catches"]}
+            fielding = self.compare._fielding_enabled(ctx.guild.id)
             people = []
             for uid in ids:
-                report = player_scout(everyone, uid)
+                report = player_scout(everyone, uid, fielding)
                 who = await ins.person(ctx.guild, uid, rated)
                 if report is None:
                     await loading.edit(content=f"**{discord.utils.escape_markdown(who['name'])}** has too few recorded "

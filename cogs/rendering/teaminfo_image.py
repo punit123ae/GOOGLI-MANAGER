@@ -13,6 +13,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 from cogs.shared.paths import ASSETS_DIR, PROJECT_ROOT
+from cogs.standings.record import team_record
 
 W, H = 1600, 900
 ROWS_PER_SQUAD_PAGE = 10      # roster/test pages
@@ -447,14 +448,9 @@ STEEL = (178, 192, 214)
 
 
 def _record(standing):
-    """(played, won, lost, tied, no_results, win_rate) - the same played count as the +points table."""
-    if not standing:
-        return 0, 0, 0, 0, 0, 0.0
-    won, lost = standing["won"], standing["lost"]
-    tied, nr = standing.get("tied", 0), standing.get("no_results", 0)
-    played = won + lost + tied + nr
-    counted = played - nr
-    return played, won, lost, tied, nr, (won / counted if counted else 0.0)
+    """(played, won, lost, tied, no_results, win_rate 0-1) - the shared record definition."""
+    record = team_record(standing)
+    return (*record, (record.win_rate or 0.0) / 100)
 
 
 def _form_dots(d, x, y, results, size=34, gap=10):
@@ -584,7 +580,7 @@ def _profile_header(page, title, competition=None, *, title_color=MUTED, rules=N
     d.line((302, 20, 302, 40), fill=rule)
     _text(d, (320, 30), title, 15, title_color, "lm")
     if competition:
-        _profile_text(d, (1552, 30), str(competition).upper(), 680, 17, 14, page.theme["accent2"], "rm", "bold")
+        _profile_text(d, (1552, 36), str(competition).upper(), 680, 17, 14, page.theme["accent2"], "rm", "bold")
     if rules and rules[0] != rules[1]:
         for x in range(48, 1553):
             d.point((x, 55), fill=_mix(*rules, (x - 48) / 1504))

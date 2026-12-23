@@ -24,6 +24,7 @@ import math
 from statistics import quantiles
 
 import discord
+from cogs.rendering.report_frame import framed
 from cogs.shared.brand import display_brand
 from discord.ext import commands
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
@@ -100,12 +101,12 @@ def _rank(sorted_values, v):
     return (bisect_left(sorted_values, v) + bisect_right(sorted_values, v)) / (2.0 * n)
 
 
-def _vector(p, r, tables):
+def _vector(p, r, tables, features=MODEL):
     """Percentile vector of one player (same order as MODEL)."""
     m = max(1, p["matches"])
     bats, bowls = p["balls_faced"] > 0, p["balls_bowled"] > 0
     out = []
-    for key, block, lower_better, fact in MODEL:
+    for key, block, lower_better, fact in features:
         v = r[key]
         if block == "bat" and not bats:
             u = 0.0
@@ -133,14 +134,16 @@ def _quartile(values, upper):
 
 
 def build_model(index, totals_fn, fantasy_fn):
+    fielding = index.get("fielding_enabled", True)       # catches off: no fielding block, row or trait
+    features = [f for f in MODEL if fielding or f[1] != "field"]
     profiles, raw = {}, {}
     for uid, rows in index["players"].items():
         caught, dropped = index["fielding_players"].get(uid, (0, 0))
-        profiles[uid] = xi_engine.profile(uid, rows, caught, dropped, totals_fn, fantasy_fn)
+        profiles[uid] = xi_engine.profile(uid, rows, caught, dropped, totals_fn, fantasy_fn, fielding=fielding)
         raw[uid] = _raw(profiles[uid])
     eligible = [u for u, p in profiles.items() if p["matches"] >= MIN_MATCHES]
     tables = {}
-    for key, block, _lb, _fact in MODEL:
+    for key, block, _lb, _fact in features:
         vals = []
         for u in eligible:
             p = profiles[u]
@@ -149,12 +152,14 @@ def build_model(index, totals_fn, fantasy_fn):
             if raw[u][key] is not None:
                 vals.append(raw[u][key])
         tables[key] = sorted(vals)
-    vec = {u: _vector(profiles[u], raw[u], tables) for u in raw}
+    vec = {u: _vector(profiles[u], raw[u], tables, features) for u in raw}
     limits = {}
     for name, key, side in TRAITS:
+        if key == "catch_pm" and not fielding:
+            continue
         col = [raw[u][key] for u in eligible if raw[u][key] is not None and (key != "wk_pm" or raw[u][key] > 0)]
         limits[name] = (_quartile(col, side == "hi") if col else None, key, side)
-    model = {"profiles": profiles, "raw": raw, "vec": vec, "eligible": eligible, "limits": limits,
+    model = {"features": features, "fielding": fielding, "profiles": profiles, "raw": raw, "vec": vec, "eligible": eligible, "limits": limits,
              "pool": xi_engine.Pool(list(profiles.values())), "typical": 1.0}
     model["typical"] = _typical_distance(model)
     return model
@@ -174,7 +179,7 @@ def distance(model, a, b):
     """Weighted root-mean-square percentile gap, block by block (each block counts by its own weight)."""
     va, vb = model["vec"][a], model["vec"][b]
     totals, counts = {}, {}
-    for (key, block, _lb, _fact), x, y in zip(MODEL, va, vb):
+    for (key, block, _lb, _fact), x, y in zip(model.get("features", MODEL), va, vb):
         totals[block] = totals.get(block, 0.0) + (x - y) ** 2
         counts[block] = counts.get(block, 0) + 1
     return math.sqrt(sum(BLOCK_WEIGHT[b] * totals[b] / counts[b] for b in totals))
@@ -323,8 +328,9 @@ def _butterfly(c, box, data, col_a, col_b):
     d.ellipse((x1 + 28, y1 + 28, x1 + 40, y1 + 40), fill=GOLD_ACCENT)
     _text(d, (x1 + 54, y1 + 20), "STYLE COMPARISON", 26, GOLD_ACCENT, "la", "head")
     cx = (x1 + x2) // 2
-    reach, top, row_h = 330, y1 + 76, 46
-    for i, key in enumerate(SHOWN):
+    shown = data.get("shown") or SHOWN
+    reach, top, row_h = 330, y1 + 76, 46 if len(shown) == len(SHOWN) else 55
+    for i, key in enumerate(shown):
         y = top + i * row_h
         a, b = data["a"]["raw"][key], data["b"]["raw"][key]
         label, fmt = NAMES[key]
@@ -339,7 +345,7 @@ def _butterfly(c, box, data, col_a, col_b):
         close = abs(a - b) <= 0.1 * biggest
         _text(d, (x1 + 30, y + 27), fmt.format(a), 22, WHITE if close else _mix(col_a, WHITE, 0.45), "lm", "head")
         _text(d, (x2 - 30, y + 27), fmt.format(b), 22, WHITE if close else _mix(col_b, WHITE, 0.45), "rm", "head")
-    sy = top + len(SHOWN) * row_h + 10
+    sy = top + len(shown) * row_h + 10
     d.line((x1 + 30, sy, x2 - 30, sy), fill=_mix(GOLD_ACCENT, _INK, 0.7), width=1)
     _text(d, (x1 + 30, sy + 24), "SHARED TRAITS", 13, MUTED, "lm")
     shared = data.get("shared") or []
@@ -407,8 +413,8 @@ def _render(data):
     _butterfly(c, (50, 440, 1000, 856), data, c.a, c.b)
     _mini(c, (1020, 440, 1550, 640), "CLOSEST TEAMMATE", TEAMMATE_COLOR, data.get("teammate"))
     _mini(c, (1020, 656, 1550, 856), "CLOSEST RIVAL", RIVAL_COLOR, data.get("rival"))
-    _footer(c, f"GOOGLI MANAGER  •  SIMILAR PLAYERS  •  {data['a']['name']}", data.get("guild"))
-    return c.image
+    _footer(c, f"GOOGLI MANAGER  •  SIMILAR PLAYERS  •  {data['a']['name']}", None)
+    return framed(c.image, "SIMILAR PLAYERS", data.get("guild"), c.a, secondary=c.b)
 
 
 def render_similar(data):
@@ -511,7 +517,8 @@ class Similar(commands.Cog):
 
             a, b = person(member.id, my_team, my_color), person(best_uid, best_team, best_color)
             data = {"a": a, "b": b, "pct": best_pct, "guild": display_brand(guild), "pool": len(model["eligible"]),
-                    "shared": [t for t in a["traits"] if t in b["traits"]]}
+                    "shared": [t for t in a["traits"] if t in b["traits"]],
+                    "shown": [k for k in SHOWN if model["fielding"] or k != "catch_pm"]}
             for key, entry in (("teammate", teammate), ("rival", rival)):
                 if entry:
                     pct, uid, team = entry

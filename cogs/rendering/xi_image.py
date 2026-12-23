@@ -78,7 +78,7 @@ def _stat_values(p):
         return [("AVG", f(p["bat_avg"])), ("RUNS", f"{p['runs']:,}"), ("WKTS", str(p["wickets"])),
                 ("B.AVG", f(p["bowl_avg"]))]
     return [("AVG", f(p["bat_avg"])), ("RUNS", f"{p['runs']:,}"), ("MAT", str(p["matches"])),
-            ("CATCH", str(p["catches"]))]
+            ("CATCH", str(p["catches"])) if p.get("fielding", True) else ("SR", f(p["strike_rate"], 0))]
 
 
 def _tag_pill(d, x2, y, tag, accent):
@@ -104,7 +104,8 @@ def _header(page, side, subtitle, number, total, theme):
     st = side["strength"]
     tiles = [("OVERALL", st["overall"]), ("BATTING", st["batting"]), ("BOWLING", st["bowling"]),
              ("FIELDING", st["fielding"]), ("FORM", st.get("form", 0))]
-    x = 836
+    tiles = [(label, value) for label, value in tiles if value is not None]   # no FIELDING with catches off
+    x = 836 + 138 * (5 - len(tiles))
     for label, value in tiles:
         d.rounded_rectangle((x, 74, x + 130, 136), radius=14, fill=BOX, outline=(40, 58, 92), width=1)
         _text(d, (x + 12, 82), label, 12, MUTED, "la")
@@ -243,7 +244,8 @@ def _sub_card(page, side, box, p, accent):
         return "—" if v is None else f"{v:.{dec}f}"
     rows = [("MATCHES", str(p["matches"])), ("BAT AVG", f(p["bat_avg"])), ("RUNS", f"{p['runs']:,}"),
             ("WICKETS", str(p["wickets"])), ("BOWL AVG", f(p["bowl_avg"])), ("BOWL SR", f(p["bowl_sr"])),
-            ("CATCHES", str(p["catches"])), ("FANTASY", f"{p['fantasy']:.0f}")]
+            ("CATCHES", str(p["catches"])) if p.get("fielding", True) else ("STRIKE RATE", f(p["strike_rate"])),
+            ("FANTASY", f"{p['fantasy']:.0f}")]
     for i, (label, value) in enumerate(rows):
         col, row = i % 2, i // 2
         bx = x1 + 22 + col * ((x2 - x1 - 44) // 2 + 6)
@@ -294,6 +296,7 @@ def _page_bench(side, theme):
     page = _LineupPage(theme)
     accent = theme["accent"]
     bench = side["bench"][:9]
+    columns = [c for c in BENCH_COLUMNS if c[0] != "CATCH" or all(p.get("fielding", True) for p in bench)]
     page.card((50, 170, 1550, 852), 26)
     d = _header(page, side, "BENCH  •  OUTSIDE THE XI AND SUBS", 4, 4, theme)
     if not bench:
@@ -302,7 +305,7 @@ def _page_bench(side, theme):
     else:
         _text(d, (110, 204), "PLAYER", 13, MUTED, "la")
         _text(d, (700, 204), "ROLE", 13, MUTED, "la")
-        for label, x, _fn in BENCH_COLUMNS:
+        for label, x, _fn in columns:
             _text(d, (x, 204), label, 13, MUTED, "ma")
         _text(d, (1500, 204), "RATING", 13, MUTED, "ra")
         for i, p in enumerate(bench):
@@ -316,7 +319,7 @@ def _page_bench(side, theme):
             _text(d, (152, y + 30), _clip(d, name, 460, 22, "head"), 22, WHITE, "lm", "head")
             _tag_pill(d, 640, y + 17, p.get("tag"), accent)
             _pill(d, 700, y + 15, p["label"].upper(), 12, fill=None, fg=color, outline=color, pad=10, h=30)
-            for _label, x, fn in BENCH_COLUMNS:
+            for _label, x, fn in columns:
                 _text(d, (x, y + 30), fn(p), 20, WHITE, "mm", "head")
             _badge(d, 1472, y + 30, 22, p["value"], 20)
     _footer(page, side, 4, 4, "BENCH")
@@ -430,6 +433,7 @@ def _centre_bars(c, box, a, b):
     _text(d, ((x1 + x2) / 2, y1 + 26), "XI STRENGTH", 16, MUTED, "mm", "bold")
     rows = [("OVERALL", "overall"), ("BATTING", "batting"), ("BOWLING", "bowling"),
             ("ALL-ROUND", "allround"), ("FIELDING", "fielding"), ("DEPTH", "depth")]
+    rows = [r for r in rows if a["strength"][r[1]] is not None and b["strength"][r[1]] is not None]
     pitch = (y2 - y1 - 130) / len(rows)
     for i, (label, key) in enumerate(rows):
         y = y1 + 66 + i * pitch
@@ -557,6 +561,12 @@ def _page_cxi_key(a, b):
          line_ar, lambda p: min(p["bat"], p["bowl"] or 0), FIELD_COLOR),
         ("BEST FIELDER", lambda s: _best(s, lambda p: p["field"]), line_field, lambda p: p["field"], (255, 205, 70)),
     ]
+    if a["strength"]["fielding"] is None or b["strength"]["fielding"] is None:     # catches off
+        def line_form(p):
+            pts = "—" if p.get("r_fpm") is None else f"{p['r_fpm']:.1f}"
+            return f"LAST {p.get('r_matches', 0)}  •  {pts} FANTASY PTS / MATCH"
+        categories[-1] = ("IN FORM", lambda s: _best(s, lambda p: p["form"]), line_form, lambda p: p["form"],
+                          (255, 205, 70))
     for box, (title, pick, line, score, color) in zip(rows, categories):
         x1, y1, x2, y2 = box
         pa, pb = pick(a), pick(b)
@@ -587,6 +597,7 @@ def _page_cxi_key(a, b):
     sa, sb = a["strength"], b["strength"]
     areas = (("batting", "BATTING"), ("bowling", "BOWLING"), ("allround", "ALL-ROUND"),
              ("fielding", "FIELDING"), ("depth", "DEPTH"))
+    areas = [(k, label) for k, label in areas if sa[k] is not None and sb[k] is not None]
     if abs(sa["overall"] - sb["overall"]) < 1.0:
         verdict = f"EVENLY MATCHED  •  OVERALL {sa['overall']:.0f} vs {sb['overall']:.0f}"
     else:
@@ -604,7 +615,10 @@ def _rating_table(c, box, side, color, mirror):
     d = c.d
     name = side["name"].upper()
     _text(d, (x1 + 26, y1 + 18), _clip(d, name, 420, 20, "head"), 20, color, "la", "head")
+    fielding = side["strength"]["fielding"] is not None
     cols = [("BAT", 330), ("BOWL", 400), ("FIELD", 470), ("FORM", 540), ("RATING", 640)]
+    if not fielding:
+        cols = [("BAT", 350), ("BOWL", 450), ("FORM", 550), ("RATING", 640)]
     for label, off in cols:
         _text(d, (x1 + off, y1 + 62), label, 11, MUTED, "mm")
     pitch = 44
@@ -615,7 +629,7 @@ def _rating_table(c, box, side, color, mirror):
         ring = _round_image(avatar, 30, ring=ROLE_COLOR[p["role"]], ring_w=2, initial=who[:1])
         _paste(c.image, ring, (x1 + 24, y + 4))
         _text(d, (x1 + 64, y + (pitch - 5) / 2), _clip(d, who, 190, 16, "head"), 16, WHITE, "lm", "head")
-        values = [p["bat"], p["bowl"], p["field"], p["form"]]
+        values = [p["bat"], p["bowl"], p["field"], p["form"]] if fielding else [p["bat"], p["bowl"], p["form"]]
         for (label, off), value in zip(cols, values):
             if value is None:
                 _text(d, (x1 + off, y + (pitch - 5) / 2), "—", 16, DIM, "mm", "head")
@@ -642,8 +656,12 @@ def _page_cxi_ratings(a, b):
         ("BOWL", "wickets, wickets per match, bowling average, bowling strike rate and economy"),
         ("FIELD", "catches, catches per match and catch rate (catches vs drops)"),
         ("FORM", "his last 5 matches against everyone else's last 5; it also moves BAT and BOWL a little"),
-        ("RATING", "40% his best skill + 15% his other skill + 15% fantasy + 10% fielding + 12% form + 8% experience"),
+        ("RATING", "43% his best skill + 15% his other skill + 15% fantasy + 10% fielding + 12% form + 5% experience"),
     ]
+    if a["strength"]["fielding"] is None or b["strength"]["fielding"] is None:
+        lines = [line for line in lines[:-1] if line[0] != "FIELD"]
+        lines.append(("RATING", "catches are off: best skill, other skill, fantasy (no catches), form and experience, "
+                                "scaled to 100"))
     for i, (label, text) in enumerate(lines):
         y = 736 + i * 22
         _text(d, (80, y), label, 12, _rating_color(75), "la", "head")
