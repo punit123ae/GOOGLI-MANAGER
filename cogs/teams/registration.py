@@ -594,6 +594,13 @@ class TeamCore:
         if row["status"] != "pending":
             await interaction.response.send_message(f"This application was already {row['status']}.", ephemeral=True)
             return
+        # The captain may have joined or captained another team while this one waited.
+        current = decision == "approved" and self._membership(interaction.guild_id, row["captain_id"])
+        if current:
+            await interaction.response.send_message(
+                f"Not approved: the captain is already in **{current['name']}**. Remove them from that team or reject "
+                "this application.", ephemeral=True)
+            return
         self.db.execute(
             "UPDATE registered_teams SET status=?,decided_by=? WHERE id=? AND status='pending'",
             (decision, interaction.user.id, team_id)

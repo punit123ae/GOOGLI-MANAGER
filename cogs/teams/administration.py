@@ -339,7 +339,9 @@ class TeamCommandsA:
             (team["id"], old_captain, ctx.author.id, datetime.now(timezone.utc).isoformat())
         )
         self.db.execute("DELETE FROM team_players WHERE team_id=? AND user_id=?", (team["id"], member.id))
-        self.db.execute("UPDATE registered_teams SET captain_id=? WHERE id=?", (member.id, team["id"]))
+        self.db.execute(
+            "UPDATE registered_teams SET captain_id=?, vice_captain_id=NULLIF(vice_captain_id, ?) WHERE id=?",
+            (member.id, member.id, team["id"]))
         self.db.commit()
         await self._sync_base_role_member(ctx.guild, member)
         await ctx.reply(f"**{member.name}** is now captain of **{team['name']}**. The previous captain remains on the roster.", mention_author=False)
