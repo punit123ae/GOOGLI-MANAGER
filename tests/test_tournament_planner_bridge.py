@@ -82,7 +82,7 @@ class BridgeTests(unittest.TestCase):
         source=SimpleNamespace(id=123,channel=SimpleNamespace(id=99))
         target=(self.cog,self.sid,fixture,"MAIN",{})
         guild=SimpleNamespace(id=1)
-        with self.assertRaisesRegex(p.PlanError,"Run \\+compsettings first"):
+        with self.assertRaisesRegex(p.PlanError,"Run `\\+compsettings`, select this competition"):
             bridge.reserve_manual_stats(guild,source,target)
         self.assertIsNone(self.flow.raw_binding(1,self.sid,fid))
         comp_settings.confirm(self.bot.db,1,"MAIN",5,ranking="tiebreak",fielding_enabled=False)
@@ -239,7 +239,7 @@ class CommandBridgeTests(unittest.IsolatedAsyncioTestCase):
             target=await bridge.stats_target(self.bot,self.ctx.guild,source,rows)
             self.assertEqual(target[2]["id"],fixture["id"])
             self.assertEqual(target[3],comps.MAIN)
-            with self.assertRaisesRegex(p.PlanError, "Run \\+compsettings first"):
+            with self.assertRaisesRegex(p.PlanError, "Run `\\+compsettings`, select this competition"):
                 bridge.reserve_manual_stats(self.ctx.guild, source, target)
             comp_settings.confirm(self.db, 1, comps.MAIN, ranking="tiebreak", fielding_enabled=False)
             await Stats.add_stats.callback(stats, self.ctx)

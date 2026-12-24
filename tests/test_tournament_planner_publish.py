@@ -158,7 +158,7 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
              patch.object(stats,"parse_raw_stats",return_value=[row_a,row_b]), \
              patch.object(lb,"_team_rosters",return_value=roster), \
              patch.object(self.pub,"upsert",AsyncMock()) as send:
-            with self.assertRaisesRegex(p.PlanError, "Run \\+compsettings first"):
+            with self.assertRaisesRegex(p.PlanError, "Run `\\+compsettings`, select this competition"):
                 await self.pub.import_stats(self.guild,self.sid,self.plan["stages"][0],fixture,payload)
             self.channel.fetch_message.assert_not_awaited()
             cog.store_import.assert_not_called()

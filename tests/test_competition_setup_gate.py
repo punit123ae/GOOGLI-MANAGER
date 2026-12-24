@@ -172,7 +172,7 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
         services = NS(bot=self.bot, guild=lambda _gid: self.guild, _stats_message=AsyncMock(return_value=NS(content="stats")),
                       cog=NS(core=NS(config=lambda *args: "24")))
         match = {"guild_id": 1}
-        with self.assertRaisesRegex(StepError, "Run \\+compsettings first"):
+        with self.assertRaisesRegex(StepError, "Run `\\+compsettings`, select this competition"):
             await BotServices.import_stats(services, match, 7, self.key)
         services._stats_message.assert_not_awaited()
         settings.confirm(self.db, 1, self.key, ranking="rpwr", fielding_enabled=False)
