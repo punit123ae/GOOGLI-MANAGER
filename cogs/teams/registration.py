@@ -26,7 +26,7 @@ class ConfirmDeleteAllView(discord.ui.View):
     @discord.ui.button(label="Confirm deletion", style=discord.ButtonStyle.danger)
     async def confirm(self, interaction, button):
         if not await self.cog._command_allowed(interaction, "deleteallteams"):
-            await interaction.response.send_message("**Permission required.** Ask a server administrator to grant you access to this command.", ephemeral=True)
+            await interaction.response.send_message('**Permission denied.** Ask a server admin for access.', ephemeral=True)
             return
         count = self.cog.db.execute(
             "SELECT COUNT(*) FROM registered_teams WHERE guild_id=?", (self.guild_id,)

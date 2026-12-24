@@ -4,7 +4,7 @@ from __future__ import annotations
 import discord
 from discord.ext import commands
 
-from cogs.shared.prefix_store import validate
+from cogs.shared.prefix_store import validate, prefix_for
 from cogs.admin.utility import is_real_bot_owner, is_server_manager
 
 
@@ -34,13 +34,12 @@ class Prefix(commands.Cog):
             return await ctx.reply("**Permission required.** You need **Manage Server** to change the prefix.", mention_author=False)
         clean, why = validate(new_prefix or "")
         if clean is None:
-            return await ctx.reply(why, mention_author=False)
+            return await ctx.reply(why.replace("`+setprefix ", f"`{prefix_for(ctx)}setprefix "), mention_author=False)
         old = self.bot.prefix_store.get(ctx.guild.id)
         if clean == old:
-            return await ctx.reply(f"The prefix is already set to `{old}`. Nothing changed.", mention_author=False)
+            return await ctx.reply(f"The prefix is already `{old}`.", mention_author=False)
         self.bot.prefix_store.set(ctx.guild.id, clean)
-        await ctx.reply(f"**Prefix updated**\nPrevious: `{old}`\nNew: `{clean}`\nTry: "
-                        f"`{clean}stats`\n`{old}` no longer works here. You can still mention me: {self.bot.user.mention} `stats`.",
+        await ctx.reply(f"**Prefix updated:** `{old}` → `{clean}`\nTry `{clean}stats`. Bot mentions still work.",
                         mention_author=False, allowed_mentions=discord.AllowedMentions.none())
 
 

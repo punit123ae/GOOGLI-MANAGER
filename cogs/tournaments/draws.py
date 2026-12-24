@@ -5,6 +5,7 @@ It reads approved teams from the same team_registration.db file used by teams.py
 Live-draw settings are saved separately in livedraw_settings.db.
 """
 
+from cogs.shared.prefix_store import prefix_for
 import asyncio
 import random
 import sqlite3
@@ -116,39 +117,39 @@ class LiveDraws(commands.Cog):
     async def setup_live_draws(self, ctx):
         """Interactively save a live-draw setting for this server."""
         if not await owner_or_whitelisted(ctx):
-            await ctx.send("**Permission required.** Ask an authorized server administrator to manage the draw.")
+            await ctx.send('Ask a tournament admin to manage the draw.')
             return
 
         try:
             teams = self._approved_teams(ctx.guild.id)
         except (sqlite3.Error, FileNotFoundError) as exc:
-            await ctx.send(f"Couldn't read the team database: {exc}")
+            import logging
+            logging.getLogger(__name__).exception("tournaments/draws request failed")
+            await ctx.send('**Team data unavailable.** Contact bot staff if this continues.')
             return
 
         if not teams:
-            await ctx.send("There are no approved teams in this server's team database.")
+            await ctx.send('No approved teams yet.')
             return
 
-        await ctx.send("**1/4 — Verify teams**\nI detected the approved teams below. Is this list correct? Reply `yes` to continue or `no` to cancel.")
+        await ctx.send("**1/4 — Verify teams**\nCheck the teams below. Reply `yes` to continue or `no` to cancel.")
         await self._send_team_list(ctx, teams)
         try:
             answer = (await self._wait_for_reply(ctx)).content.strip().casefold()
         except asyncio.TimeoutError:
-            await ctx.send("**Draw setup expired.** Nothing was saved. Run `+setuplivedraws` again.")
+            await ctx.send(f'Draw setup expired. Restart with `{prefix_for(ctx)}setuplivedraws`.')
             return
         if answer not in ("yes", "y"):
             await ctx.send("Setup cancelled. Nothing was saved.")
             return
 
         await ctx.send(
-            "**2/4 — Unregistered teams**\nDo you want to add teams that are **not registered**? "
-            "Send their names separated by commas (example: `Team Alpha, Team Beta`), or reply `none`. "
-            "You can add as many as you like."
+            "**2/4 — Additional teams**\nEnter unregistered team names separated by commas, e.g. `Team Alpha, Team Beta`, or reply `none`."
         )
         try:
             extra_raw = (await self._wait_for_reply(ctx)).content.strip()
         except asyncio.TimeoutError:
-            await ctx.send("**Draw setup expired.** Nothing was saved. Run `+setuplivedraws` again.")
+            await ctx.send(f'Draw setup expired. Restart with `{prefix_for(ctx)}setuplivedraws`.')
             return
         unregistered = []
         if extra_raw.casefold() not in ("none", "no", "n", "skip"):
@@ -158,13 +159,12 @@ class LiveDraws(commands.Cog):
                 if not name:
                     continue
                 if len(name) > 50:
-                    await ctx.send(f"`{name[:60]}` is longer than 50 characters. Run `+setuplivedraws` again. Nothing was saved.")
+                    await ctx.send(f'`{name[:60]}` is longer than 50 characters. Run `{prefix_for(ctx)}setuplivedraws` again. Nothing was saved.')
                     return
                 name_key = self._setting_key(name)
                 if name_key in taken:
                     await ctx.send(
-                        f"**{discord.utils.escape_markdown(name)}** is already a registered team or was listed twice. "
-                        "Run `+setuplivedraws` again. Nothing was saved."
+                        f'**{discord.utils.escape_markdown(name)}** is already a registered team or was listed twice. Run `{prefix_for(ctx)}setuplivedraws` again. Nothing was saved.'
                     )
                     return
                 taken.add(name_key)
@@ -174,29 +174,29 @@ class LiveDraws(commands.Cog):
         await ctx.send(
             f"**3/4 — Number of groups**\nThere are **{len(teams)} teams** "
             f"({len(teams) - len(unregistered)} registered + {len(unregistered)} unregistered). "
-            f"How many groups do you want? Reply with a whole number from 1 to {len(teams)}."
+            f"How many groups? Enter a number from 1 to {len(teams)}."
         )
         try:
             reply = await self._wait_for_reply(ctx)
             group_count = int(reply.content.strip())
         except asyncio.TimeoutError:
-            await ctx.send("**Draw setup expired.** Nothing was saved. Run `+setuplivedraws` again.")
+            await ctx.send(f'Draw setup expired. Restart with `{prefix_for(ctx)}setuplivedraws`.')
             return
         except ValueError:
-            await ctx.send("**Invalid number.** Enter a whole number when prompted. Run `+setuplivedraws` to restart.")
+            await ctx.send(f'**Invalid number.** Enter a whole number when prompted. Run `{prefix_for(ctx)}setuplivedraws` to restart.')
             return
         if not 1 <= group_count <= len(teams):
-            await ctx.send(f"Choose a number from 1 to {len(teams)}. Run `+setuplivedraws` again.")
+            await ctx.send(f'Choose a number from 1 to {len(teams)}. Run `{prefix_for(ctx)}setuplivedraws` again.')
             return
 
         await ctx.send("**4/4 — Setting name**\nWhat should this live-draw setting be called? Example: `MY TOURNAMENT S1`.")
         try:
             setting_name = (await self._wait_for_reply(ctx)).content.strip()
         except asyncio.TimeoutError:
-            await ctx.send("**Draw setup expired.** Nothing was saved. Run `+setuplivedraws` again.")
+            await ctx.send(f'Draw setup expired. Restart with `{prefix_for(ctx)}setuplivedraws`.')
             return
         if not setting_name or len(setting_name) > 80:
-            await ctx.send("The setting name must be between 1 and 80 characters. Run `+setuplivedraws` again.")
+            await ctx.send(f'The setting name must be between 1 and 80 characters. Run `{prefix_for(ctx)}setuplivedraws` again.')
             return
 
         import json
@@ -212,9 +212,7 @@ class LiveDraws(commands.Cog):
         )
         self.db.commit()
         await ctx.send(
-            f"Live-draw setting **{discord.utils.escape_markdown(setting_name)}** saved.\n"
-            f"Teams: **{len(teams)}** ({len(unregistered)} unregistered) | Groups: **{group_count}**\n"
-            f"Start it with `+startgroupdraws {setting_name}`."
+            f'Live-draw setting **{discord.utils.escape_markdown(setting_name)}** saved.\nTeams: **{len(teams)}** ({len(unregistered)} unregistered) | Groups: **{group_count}**\nStart it with `{prefix_for(ctx)}startgroupdraws {setting_name}`.'
         )
 
     def _is_bot_owner(self, ctx):
@@ -241,8 +239,7 @@ class LiveDraws(commands.Cog):
         parts = [part.strip() for part in details.split("|", 2)]
         if len(parts) != 3 or not all(parts):
             await ctx.send(
-                "**Usage:** `+setdrawgroup SETTING NAME | TEAM NAME | GROUP`\n"
-                "Example: `+setdrawgroup MY TOURNAMENT S1 | Team Alpha | A`"
+                f'**Usage:** `{prefix_for(ctx)}setdrawgroup SETTING NAME | TEAM NAME | GROUP`\nExample: `{prefix_for(ctx)}setdrawgroup MY TOURNAMENT S1 | Team Alpha | A`'
             )
             return
 
@@ -377,8 +374,7 @@ class LiveDraws(commands.Cog):
         parts = [part.strip() for part in details.split("|", 1)]
         if len(parts) != 2 or not all(parts):
             await ctx.send(
-                "**Usage:** `+deletegroupsetup SETTING NAME | TEAM NAME`\n"
-                "Example: `+deletegroupsetup MY TOURNAMENT S1 | Team Alpha`"
+                f'**Usage:** `{prefix_for(ctx)}deletegroupsetup SETTING NAME | TEAM NAME`\nExample: `{prefix_for(ctx)}deletegroupsetup MY TOURNAMENT S1 | Team Alpha`'
             )
             return
 
@@ -462,7 +458,7 @@ class LiveDraws(commands.Cog):
         ).fetchall()
         available = ", ".join(f"`{row['setting_name']}`" for row in existing) or "none"
         if not setting_name:
-            await ctx.send(f"**Usage:** `+deletelivedraw <setting name>`\nSaved setups: {available}")
+            await ctx.send(f'**Usage:** `{prefix_for(ctx)}deletelivedraw <setting name>`\nSaved setups: {available}')
             return
 
         key = self._setting_key(setting_name)
@@ -476,7 +472,7 @@ class LiveDraws(commands.Cog):
             )
             return
         if ctx.guild.id in self.active_guilds:
-            await ctx.send("A live draw is running in this server. Stop it with `+cancel` before deleting a setup.")
+            await ctx.send(f'A live draw is running in this server. Stop it with `{prefix_for(ctx)}cancel` before deleting a setup.')
             return
 
         secret_count = self.db.execute(
@@ -530,7 +526,7 @@ class LiveDraws(commands.Cog):
     async def start_live_draw(self, ctx, *, setting_name: str):
         """Draw one team at a time, retaining the complete draw in each new message."""
         if not await owner_or_whitelisted(ctx):
-            await ctx.send("**Permission required.** Ask an authorized server administrator to manage the draw.")
+            await ctx.send('Ask a tournament admin to manage the draw.')
             return
 
         key = self._setting_key(setting_name)
@@ -539,7 +535,7 @@ class LiveDraws(commands.Cog):
             (ctx.guild.id, key),
         ).fetchone()
         if not setting:
-            await ctx.send(f"I couldn't find the live-draw setting **{discord.utils.escape_markdown(setting_name)}**. Run `+setuplivedraws` first.")
+            await ctx.send(f"I couldn't find the live-draw setting **{discord.utils.escape_markdown(setting_name)}**. Run `{prefix_for(ctx)}setuplivedraws` first.")
             return
         if ctx.guild.id in self.active_guilds:
             await ctx.send("A live draw is already running in this server.")
@@ -549,7 +545,9 @@ class LiveDraws(commands.Cog):
         try:
             current_teams = self._approved_teams(ctx.guild.id)
         except (sqlite3.Error, FileNotFoundError) as exc:
-            await ctx.send(f"Couldn't read the team database: {exc}")
+            import logging
+            logging.getLogger(__name__).exception("tournaments/draws request failed")
+            await ctx.send('**Team data unavailable.** Contact bot staff if this continues.')
             return
         saved_teams = json.loads(setting["team_names_json"])
         unregistered = json.loads(setting["unregistered_json"] or "[]")

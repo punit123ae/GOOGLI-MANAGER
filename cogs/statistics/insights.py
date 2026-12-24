@@ -114,7 +114,7 @@ class Insights(commands.Cog):
     async def compareplayers(self, ctx, *, players: str = ""):
         """Compare two players: +cp @player (you vs them) or +cp @a | @b."""
         if self.compare is None or self.core is None or self.bot.get_cog("PlayingXI") is None:
-            return await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
+            return await ctx.reply('Team data is unavailable. Try again shortly.', mention_author=False)
         ids = await self.members_from(ctx, players, USAGE_CP, need=1, max_n=2)
         if not ids:
             return
@@ -148,7 +148,7 @@ class Insights(commands.Cog):
     async def form(self, ctx, *, player: str = ""):
         """Recent form: +form (you) or +form @player."""
         if self.compare is None or self.core is None or self.bot.get_cog("PlayingXI") is None:
-            return await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
+            return await ctx.reply('Team data is unavailable. Try again shortly.', mention_author=False)
         if player.strip():
             ids = await self.members_from(ctx, player, USAGE_FORM, need=1, max_n=1)
             if not ids:
@@ -216,7 +216,7 @@ class Insights(commands.Cog):
     async def scout(self, ctx, *, player: str = ""):
         """All-player scouting board: +scout, or an individual report: +scout @player."""
         if self.compare is None or self.core is None or self.bot.get_cog("PlayingXI") is None:
-            return await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
+            return await ctx.reply('Team data is unavailable. Try again shortly.', mention_author=False)
         if await self._busy(ctx):
             return
         loading = await ctx.reply("⏳ Building the scouting report...", mention_author=False)

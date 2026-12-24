@@ -26,6 +26,7 @@ Commands
                             +vc @user Team Name     -> any team, even one they don't captain
 """
 
+from cogs.shared.prefix_store import prefix_for
 import re
 from datetime import datetime, timezone
 
@@ -107,7 +108,7 @@ class TeamLeaders(commands.Cog):
         self._ensure_tables(core)
         team = self._captain_team(core, ctx.guild.id, ctx.author.id)
         if team is None:
-            await ctx.reply("**Captain-only command.** You must be the captain of an approved team.", mention_author=False)
+            await ctx.reply('Only team captains can use this command.', mention_author=False)
             return
 
         if not users.strip():
@@ -115,8 +116,7 @@ class TeamLeaders(commands.Cog):
                 "SELECT user_id FROM team_ping_perms WHERE team_id=? ORDER BY granted_at", (team["id"],)).fetchall()
             listing = "\n".join(f"• {self._name(int(r['user_id']), ctx.guild)}" for r in rows) or "Nobody yet."
             await ctx.reply(
-                f"**+pingteam permission — {discord.utils.escape_markdown(team['name'])}**\n{listing}\n\n"
-                "Give it: `+perms @user @user2` · Take it away: `+removeperms @user` (or `+removeperms all`).",
+                f"**+pingteam permission — {discord.utils.escape_markdown(team['name'])}**\n{listing}\n\nGive it: `{prefix_for(ctx)}perms @user @user2` · Take it away: `{prefix_for(ctx)}removeperms @user` (or `{prefix_for(ctx)}removeperms all`).",
                 mention_author=False, allowed_mentions=NO_MENTIONS)
             return
 
@@ -165,16 +165,16 @@ class TeamLeaders(commands.Cog):
         self._ensure_tables(core)
         team = self._captain_team(core, ctx.guild.id, ctx.author.id)
         if team is None:
-            await ctx.reply("**Captain-only command.** You must be the captain of an approved team.", mention_author=False)
+            await ctx.reply('Only team captains can use this command.', mention_author=False)
             return
         if not users.strip():
-            await ctx.reply("**Usage:** `+removeperms @user [@user2 ...]` or `+removeperms all`.", mention_author=False)
+            await ctx.reply(f'**Usage:** `{prefix_for(ctx)}removeperms @user [@user2 ...]` or `{prefix_for(ctx)}removeperms all`.', mention_author=False)
             return
 
         if users.strip().casefold() == "all":
             cursor = core.db.execute("DELETE FROM team_ping_perms WHERE team_id=?", (team["id"],))
             core.db.commit()
-            await ctx.reply(f"✅ Removed `+pingteam` permission from **{cursor.rowcount}** player(s).",
+            await ctx.reply(f'✅ Removed `{prefix_for(ctx)}pingteam` permission from **{cursor.rowcount}** player(s).',
                             mention_author=False)
             return
 
@@ -223,13 +223,12 @@ class TeamLeaders(commands.Cog):
             "SELECT 1 FROM team_ping_perms p WHERE p.team_id=t.id AND p.user_id=?)) LIMIT 1",
             (ctx.guild.id, uid, uid, uid)).fetchone()
         if team is None:
-            await ctx.reply("Only a team captain, the vice-captain, or a player the captain gave permission "
-                            "(`+perms`) can use this command.", mention_author=False)
+            await ctx.reply(f'Only a team captain, the vice-captain, or a player the captain gave permission (`{prefix_for(ctx)}perms`) can use this command.', mention_author=False)
             return
 
         setting = core.db.execute("SELECT role_id FROM team_role_settings WHERE team_id=?", (team["id"],)).fetchone()
         if setting is None:
-            await ctx.reply("Your team doesn't have a ping role configured. Ask the server owner to use `+setteamrole`.",
+            await ctx.reply(f"Your team doesn't have a ping role configured. Ask the server owner to use `{prefix_for(ctx)}setteamrole`.",
                             mention_author=False)
             return
         role = ctx.guild.get_role(int(setting["role_id"]))
@@ -281,12 +280,12 @@ class TeamLeaders(commands.Cog):
             if team["vice_captain_id"] is not None:
                 leaders.add(int(team["vice_captain_id"]))
         if team is None or ctx.author.id not in leaders:
-            await ctx.reply("Only a team captain or vice-captain can use `+teamchat` for their own team.",
+            await ctx.reply(f'Only a team captain or vice-captain can use `{prefix_for(ctx)}teamchat` for their own team.',
                             mention_author=False)
             return
         attachments = list(ctx.message.attachments)
         if not message.strip() and not attachments:
-            await ctx.reply("**Usage:** `+teamchat <message>` and optionally attach an image/file.", mention_author=False)
+            await ctx.reply(f'**Usage:** `{prefix_for(ctx)}teamchat <message>`\nAttachments are optional.', mention_author=False)
             return
 
         player_rows = core.db.execute(
@@ -320,13 +319,13 @@ class TeamLeaders(commands.Cog):
             return
         member = await core._get_member(ctx.guild, target)
         if member is None:
-            await ctx.reply("**Member not found.** Mention the member, enter their username or paste their Discord user ID.", mention_author=False)
+            await ctx.reply('**Member not found.** Use a mention, username or user ID.', mention_author=False)
             return
 
         if team_name and team_name.strip():
             team = core._team(ctx.guild.id, team_name)
             if not team or team["status"] != "approved":
-                await ctx.reply("**Team not found.** Check the spelling and use the registered team name.", mention_author=False)
+                await ctx.reply('**Team not found.** Enter its registered name.', mention_author=False)
                 return
         else:
             team = self._captain_team(core, ctx.guild.id, ctx.author.id)
@@ -337,8 +336,7 @@ class TeamLeaders(commands.Cog):
                 team = core._membership(ctx.guild.id, member.id)
                 if team is None:
                     await ctx.reply(
-                        f"**{discord.utils.escape_markdown(member.name)}** isn't on any team yet, so I can't tell "
-                        "which team to use. Use `+vc <user> <team name>`.", mention_author=False)
+                        f"**{discord.utils.escape_markdown(member.name)}** isn't on any team yet, so I can't tell which team to use. Use `{prefix_for(ctx)}vc <user> <team name>`.", mention_author=False)
                     return
 
         if ctx.author.id != int(team["captain_id"]) and not await self._is_admin(ctx):

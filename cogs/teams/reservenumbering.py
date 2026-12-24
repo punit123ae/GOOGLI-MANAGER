@@ -372,7 +372,7 @@ class ReserveNumbering(commands.Cog):
             await ctx.send("⌛ Timed out; nothing was posted.")
             return False
         if answer.content.strip().casefold() != "yes":
-            await ctx.send("❌ Cancelled; nothing was posted.")
+            await ctx.send('Cancelled. Nothing posted.')
             return False
         return True
 

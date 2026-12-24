@@ -7,6 +7,7 @@ never changes another competition or another server.
 """
 from __future__ import annotations
 
+from cogs.shared.prefix_store import prefix_for
 from dataclasses import replace
 import sqlite3
 import sys
@@ -172,7 +173,7 @@ class RankingView(discord.ui.View):
 
     async def interaction_check(self, interaction):
         if interaction.user.id != self.author_id:
-            await interaction.response.send_message("This settings panel belongs to another administrator. Run `+compsettings` to open your own.", ephemeral=True)
+            await interaction.response.send_message(f'Open your own settings with `{prefix_for(interaction)}compsettings`.', ephemeral=True)
             return False
         if not comp_settings.can_configure(self.cog.bot, interaction.guild, interaction.user):
             await interaction.response.send_message("You need the **Manage Server** permission to edit these settings.", ephemeral=True)
@@ -196,7 +197,7 @@ class RankingView(discord.ui.View):
             return
         selected = self.competition_menu.values[0]
         if selected not in comps.catalog(self.cog.bot.db, self.guild.id):
-            return await interaction.response.send_message("**Competition unavailable.** Run `+compsettings` again and select an active competition.", ephemeral=True)
+            return await interaction.response.send_message(f'**Competition unavailable.** Run `{prefix_for(interaction)}compsettings` again and select an active competition.', ephemeral=True)
         if selected != self.selected or self.unlinked:
             self.notice = "Unsaved changes were discarded when you switched competitions." if self.draft else ""
             self.draft.clear()
@@ -251,11 +252,11 @@ class RankingView(discord.ui.View):
             if not self.ready():
                 return await interaction.response.send_message("Select a ranking method and the required competition settings before pressing **Save**.", ephemeral=True)
             if not self.unlinked and self.selected not in comps.catalog(bot.db, gid):
-                raise comp_settings.SettingsError("**Competition unavailable.** Run `+compsettings` again and select an active competition.")
+                raise comp_settings.SettingsError(f"**Competition unavailable.** Run `{prefix_for(interaction)}compsettings` again.")
             settings = comp_settings.validate(replace(self.settings(), **self.draft))
             season, name = self.unlinked or (None, None)
             if self.unlinked and admin is None:
-                raise planner.PlanError("Tournament unavailable. Run +compsettings again.")
+                raise planner.PlanError(f"Tournament unavailable. Run `{prefix_for(interaction)}compsettings` again.")
             if admin is not None:
                 if "ranking" in self.draft:
                     admin.apply_ranking(gid, None if name else self.selected, settings.ranking,
@@ -269,7 +270,7 @@ class RankingView(discord.ui.View):
                 if teaminfo is not None:
                     teaminfo.invalidate_profile_cache(gid)
             self.draft.clear()
-            self.notice = "**Settings saved.** To make further changes, run `+compsettings`."
+            self.notice = "**Settings saved.**"
         except sqlite3.Error as exc:
             print(f"[compsettings] database error for server {gid}: {exc}", flush=True)
             return await interaction.response.send_message(
@@ -296,7 +297,7 @@ class SetRanking(commands.Cog):
     async def set_ranking(self, ctx):
         """Change a competition's ranking, fielding, match format and points."""
         if not comp_settings.can_configure(self.bot, ctx.guild, ctx.author):
-            return await ctx.reply("**Permission required.** You need **Manage Server** to change competition settings.", mention_author=False)
+            return await ctx.reply('You need **Manage Server** to change competition settings.', mention_author=False)
         target = points_target(self.bot, ctx.guild.id)
         selected = target[1] if target and target[1] else comps.default(self.bot.db, ctx.guild.id)
         unlinked = (target[2], target[3]) if target and target[2] is not None and target[1] is None else None

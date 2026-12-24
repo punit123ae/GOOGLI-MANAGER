@@ -26,6 +26,21 @@ def validate(prefix: str) -> tuple[str | None, str]:
     return prefix, ""
 
 
+def prefix_for(source, guild=None) -> str:
+    """Return the configured prefix for a context, interaction, or bot + guild."""
+    if guild is None:
+        guild = getattr(source, "guild", None)
+    store = getattr(source, "prefix_store", None)
+    if store is None:
+        bot = getattr(source, "bot", None) or getattr(source, "client", None)
+        store = getattr(bot, "prefix_store", None)
+    if store is not None and guild is not None:
+        value = store.get(guild.id)
+        if isinstance(value, str) and value:
+            return value
+    return DEFAULT_PREFIX
+
+
 class PrefixStore:
     """Small cache in front of one table, so reading the prefix on every message costs no database work."""
 
@@ -42,11 +57,17 @@ class PrefixStore:
 
     def set(self, guild_id, prefix: str) -> None:
         guild_id = int(guild_id)
+        try:
+            if prefix == DEFAULT_PREFIX:
+                self.db.execute("DELETE FROM guild_prefixes WHERE guild_id=?", (guild_id,))
+            else:
+                self.db.execute("INSERT INTO guild_prefixes (guild_id, prefix) VALUES (?, ?) "
+                                "ON CONFLICT(guild_id) DO UPDATE SET prefix=excluded.prefix", (guild_id, prefix))
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
         if prefix == DEFAULT_PREFIX:
-            self.db.execute("DELETE FROM guild_prefixes WHERE guild_id=?", (guild_id,))
             self._cache.pop(guild_id, None)
         else:
-            self.db.execute("INSERT INTO guild_prefixes (guild_id, prefix) VALUES (?, ?) "
-                            "ON CONFLICT(guild_id) DO UPDATE SET prefix=excluded.prefix", (guild_id, prefix))
             self._cache[guild_id] = prefix
-        self.db.commit()

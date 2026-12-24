@@ -376,7 +376,7 @@ class Awards(commands.Cog):
     async def awards(self, ctx):
         """Season awards: Orange Cap, Purple Cap, MVP, Golden Gloves, Rising Star, Most Improved..."""
         if self.compare is None:
-            await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
+            await ctx.reply('Team data is unavailable. Try again shortly.', mention_author=False)
             return
         wait = on_cooldown(ctx.author.id)
         if wait:

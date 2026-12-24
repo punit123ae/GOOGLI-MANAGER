@@ -14,6 +14,7 @@ original embed version is sent instead, so +h2h keeps working.
 This file also holds ImagePager and the small helpers that +compareteams reuses.
 """
 
+from cogs.shared.prefix_store import prefix_for
 import asyncio
 import io
 import sqlite3
@@ -142,7 +143,7 @@ class ImagePager(discord.ui.View):
     async def interaction_check(self, interaction):
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "**This is another member’s report.** Run the command yourself to open a separate copy.", ephemeral=True
+                'Open your own report to use its controls.', ephemeral=True
             )
             return False
         return True
@@ -158,7 +159,7 @@ class ImagePager(discord.ui.View):
                     self.pages[page] = await render_png(self.render_page, page)
                 except Exception as exc:
                     print(f"[pager] page render failed: {type(exc).__name__}: {exc}", flush=True)
-                    await interaction.followup.send("**Page unavailable.** Try again in a moment. If it still fails, contact bot staff.", ephemeral=True)
+                    await interaction.followup.send('Page unavailable. Try again shortly.', ephemeral=True)
                     return
             self.index = page
             self._sync()
@@ -293,7 +294,7 @@ class OverallColorView(discord.ui.View):
             set_overall_color_name(self.bot, self.ctx.guild.id, name)
             self.choice = name
             await interaction.response.edit_message(
-                content=f"✅ Overall side colour set to **{name}**. Change it any time with `+overallcolor`.",
+                content=f'✅ Overall side colour set to **{name}**. Change it any time with `{prefix_for(interaction)}overallcolor`.',
                 view=None,
             )
             self.stop()
@@ -313,8 +314,7 @@ async def overall_color_for(bot, ctx):
     if name is None and await bot.is_owner(ctx.author):
         view = OverallColorView(bot, ctx)
         view.message = await ctx.reply(
-            "🎨 Which colour should the **overall** side use? (red / yellow / blue)\n"
-            "You can change it later with `+overallcolor`.",
+            f'🎨 Which colour should the **overall** side use? (red / yellow / blue)\nYou can change it later with `{prefix_for(ctx)}overallcolor`.',
             view=view, mention_author=False,
         )
         await view.wait()
@@ -926,7 +926,7 @@ class PlayerH2H(commands.Cog):
         try:
             first = await commands.MemberConverter().convert(ctx, first)
         except commands.BadArgument:
-            await ctx.reply("__**Head-to-head**__\nCompare yourself with someone: `+h2h @player`\nCompare two members: `+h2h @player1 @player2`\nOverall report: `+h2h all`.", mention_author=False)
+            await ctx.reply(f'__**Head-to-head**__\nCompare yourself with someone: `{prefix_for(ctx)}h2h @player`\nCompare two members: `{prefix_for(ctx)}h2h @player1 @player2`\nOverall report: `{prefix_for(ctx)}h2h all`.', mention_author=False)
             return
         if second is None:
             first, second = ctx.author, first

@@ -32,6 +32,7 @@ Rules:
 - Reservation IDs are AUTOINCREMENT IDs and are not reused after deletion.
 """
 
+from cogs.shared.prefix_store import prefix_for
 import asyncio
 import itertools
 import sqlite3
@@ -519,7 +520,7 @@ class Reserves(commands.Cog):
             parts = ["default", parts[0]]  # "+setreserves 8" = global default
         if len(parts) != 2:
             await ctx.reply(
-                'Usage: `+reservelimit default <limit>` or `+reservelimit <stage name> <limit|default>`',
+                f'Usage: `{prefix_for(ctx)}reservelimit default <limit>` or `{prefix_for(ctx)}reservelimit <stage name> <limit|default>`',
                 mention_author=False,
             )
             return
@@ -624,8 +625,7 @@ class Reserves(commands.Cog):
                 (stage_name, total),
             )
         await ctx.reply(
-            f"Reserve limit for **{stage_name}** set to **{total}** matches per team. "
-            "Stages without an override continue using the global global default reserve limit.",
+            f"**{stage_name}** reserve limit: **{total} matches per team**.",
             mention_author=False,
         )
 
@@ -635,14 +635,14 @@ class Reserves(commands.Cog):
         if not await self.owner_only(ctx):
             return
         if not stage_name:
-            await ctx.send("Usage: `+reservematch <stage name>`")
+            await ctx.send(f'Usage: `{prefix_for(ctx)}reservematch <stage name>`')
             return
         if not _stage_exists(ctx.guild.id, stage_name):
-            await ctx.send(f"Stage **{stage_name}** does not exist. Create it with `+createnewstage {stage_name}`.")
+            await ctx.send(f'Stage **{stage_name}** does not exist. Create it with `{prefix_for(ctx)}createnewstage {stage_name}`.')
             return
         limit = _limit(ctx.guild.id, stage_name)
         if limit <= 0:
-            await ctx.send("Set the limit first with `+reservelimit default <number>`.")
+            await ctx.send(f'Set the limit first with `{prefix_for(ctx)}reservelimit default <number>`.')
             return
 
         reserving = await self.ask_team(ctx, "Enter the **reserving team name**:")
@@ -653,7 +653,7 @@ class Reserves(commands.Cog):
             return
 
         if ctx.guild is None:
-            await ctx.send("This command can only be used inside the server where teams are approved.")
+            await ctx.send('Run this in the server where your teams are registered.')
             return
 
         official_reserving, status_a, suggestions_a = _resolve_approved_team(
@@ -745,7 +745,7 @@ class Reserves(commands.Cog):
         if not await self.owner_only(ctx):
             return
         if not stage_name:
-            await ctx.send("Usage: `+forcereserve <stage name>`")
+            await ctx.send(f'Usage: `{prefix_for(ctx)}forcereserve <stage name>`')
             return
         if not _stage_exists(ctx.guild.id, stage_name):
             await ctx.send(f"Stage **{stage_name}** does not exist.")
@@ -753,11 +753,11 @@ class Reserves(commands.Cog):
 
         limit = _limit(ctx.guild.id, stage_name)
         if limit <= 0:
-            await ctx.send("Set the global default with `+reservelimit default <number>` or configure this stage with `+reservelimit <stage name> <limit>`.")
+            await ctx.send(f'Set the global default with `{prefix_for(ctx)}reservelimit default <number>` or configure this stage with `{prefix_for(ctx)}reservelimit <stage name> <limit>`.')
             return
 
         if ctx.guild is None:
-            await ctx.send("This command can only be used inside the server where teams are approved.")
+            await ctx.send('Run this in the server where your teams are registered.')
             return
 
         initiating_input = await self.ask_team(ctx, "Enter the **initiating team name**:")
@@ -870,7 +870,7 @@ class Reserves(commands.Cog):
         rows = _all_reservations(ctx.guild.id)
         if match_number < 1 or match_number > len(rows):
             await ctx.reply(
-                f"Match number {match_number} was not found. Check `+reservelist`.",
+                f'Match number {match_number} was not found. Check `{prefix_for(ctx)}reservelist`.',
                 mention_author=False,
             )
             return
@@ -928,7 +928,7 @@ class Reserves(commands.Cog):
             return
 
         if ctx.guild is None:
-            await ctx.reply("This command can only be used inside a server.", mention_author=False)
+            await ctx.reply('Run this in a server, not in DMs.', mention_author=False)
             return
 
         stage_name = None
@@ -1016,17 +1016,17 @@ class Reserves(commands.Cog):
         if not await self.owner_only(ctx):
             return
         if not stage_name:
-            await ctx.send("Usage: `+creatematchups <stage name>`")
+            await ctx.send(f'Usage: `{prefix_for(ctx)}creatematchups <stage name>`')
             return
         if not _stage_exists(ctx.guild.id, stage_name):
             await ctx.send(f"Stage **{stage_name}** does not exist.")
             return
         if _schedule_exists(ctx.guild.id, stage_name):
-            await ctx.send(f"A reserve schedule already exists for **{stage_name}**. Use `+resetmatchups {stage_name}` first, then `+creatematchups {stage_name}`.")
+            await ctx.send(f'A reserve schedule already exists for **{stage_name}**. Use `{prefix_for(ctx)}resetmatchups {stage_name}` first, then `{prefix_for(ctx)}creatematchups {stage_name}`.')
             return
         limit = _limit(ctx.guild.id, stage_name)
         if limit <= 0:
-            await ctx.send("Set the global default with `+reservelimit default <number>` or configure this stage with `+reservelimit <stage name> <limit>`.")
+            await ctx.send(f'Set the global default with `{prefix_for(ctx)}reservelimit default <number>` or configure this stage with `{prefix_for(ctx)}reservelimit <stage name> <limit>`.')
             return
         rows = _all_reservations(ctx.guild.id, stage_name)
         if not rows:
@@ -1092,7 +1092,7 @@ class Reserves(commands.Cog):
         with _connect(ctx.guild.id) as conn:
             conn.execute("UPDATE reserve_stage_schedule_state SET message_ids=? WHERE stage_name=? COLLATE NOCASE",
                          (ids, stage_name.strip()))
-        await ctx.send("✅ Complete reserve schedule posted successfully.")
+        await ctx.send('**Reserve schedule posted.**')
 
     @commands.command(name="deleteallreserves")
     @commands.guild_only()
@@ -1158,7 +1158,7 @@ class Reserves(commands.Cog):
         if not await self.owner_only(ctx):
             return
         if not stage_name:
-            await ctx.send("Usage: `+resetmatchups <stage name>`")
+            await ctx.send(f'Usage: `{prefix_for(ctx)}resetmatchups <stage name>`')
             return
         if not _schedule_exists(ctx.guild.id, stage_name):
             await ctx.send(f"There is no generated reserve schedule for **{stage_name}**.")

@@ -1,6 +1,7 @@
 """Competition leaderboards backed by recorded player and team statistics."""
 from __future__ import annotations
 
+from cogs.shared.prefix_store import prefix_for
 import asyncio
 import hashlib
 import io
@@ -491,11 +492,11 @@ class CompetitionSelect(comps.CompetitionMenu):
             return
         selected = self.values[0]
         if selected not in comps.catalog(view.cog.bot.db,view.ctx.guild.id):
-            return await interaction.response.send_message("**Competition unavailable.** It may have been archived. Reopen the leaderboard with `+lb` or `+lbh`.",ephemeral=True)
+            return await interaction.response.send_message(f'**Competition unavailable.** It may have been archived. Reopen the leaderboard with `{prefix_for(interaction)}lb` or `{prefix_for(interaction)}lbh`.',ephemeral=True)
         await interaction.response.defer()
         async with view.page_lock:
             if selected not in comps.catalog(view.cog.bot.db,view.ctx.guild.id):
-                return await interaction.followup.send("**Competition unavailable.** Select another competition or reopen the command.",ephemeral=True)
+                return await interaction.followup.send('**Competition unavailable.** Open the command again or choose another competition.',ephemeral=True)
             view.competition_page = self.competition_page
             view.select_competition(selected)
             await view.refresh(interaction)
@@ -635,7 +636,7 @@ class LeaderboardView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "**Open your own leaderboard.** This board belongs to its requester. Use `+lb` for a compact board or `+lbh` for premium.", ephemeral=True)
+                f'This leaderboard is controlled by its requester. Open yours with `{prefix_for(interaction)}lb` or `{prefix_for(interaction)}lbh`.', ephemeral=True)
             return False
         return True
 
@@ -885,7 +886,7 @@ class LeaderboardView(discord.ui.View):
 
     async def refresh(self, interaction: discord.Interaction):
         if self.competition not in comps.catalog(self.cog.bot.db, self.ctx.guild.id):
-            return await interaction.followup.send("This competition has been archived. Open a new board with `+lb` or `+lbh`.", ephemeral=True)
+            return await interaction.followup.send(f'This competition has been archived. Open a new board with `{prefix_for(interaction)}lb` or `{prefix_for(interaction)}lbh`.', ephemeral=True)
         self.sync_settings()
         self._rebuild_items()
         embed, card = await self.make_payload()

@@ -221,7 +221,7 @@ class Streaks(commands.Cog):
     async def streaks(self, ctx):
         """Team win / loss streaks and the players who are on a run."""
         if self.compare is None:
-            return await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
+            return await ctx.reply('Team data is unavailable. Try again shortly.', mention_author=False)
         wait = on_cooldown(ctx.author.id)
         if wait:
             return await ctx.reply(f"Please wait {wait:.0f}s before drawing another image.", mention_author=False)
@@ -238,7 +238,7 @@ class Streaks(commands.Cog):
                 await loading.delete()
             except Exception:
                 pass
-            await ctx.send(f"I couldn't build the streaks: `{type(exc).__name__}: {exc}`")
+            await ctx.send("**Streaks unavailable.** Try again later or contact bot staff.")
 
 
 async def setup(bot):

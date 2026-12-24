@@ -4,6 +4,7 @@ Persistent fielding stats (per server, per player) stored in the bot's existing
 SQLite database (bot.db), plus per-channel tracking switches that survive restarts.
 """
 
+from cogs.shared.prefix_store import prefix_for
 import asyncio
 import io
 import re
@@ -168,7 +169,7 @@ class PagedEmbedView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "**This is another member’s report.** Run the command yourself to open a separate copy.",
+                'Open your own report to use its controls.',
                 ephemeral=True,
             )
             return False
@@ -236,7 +237,7 @@ class FieldingImageView(discord.ui.View):
     async def interaction_check(self, interaction):
         if interaction.user.id == self.ctx.author.id:
             return True
-        await interaction.response.send_message("**This fielding report belongs to another member.** Run `+fdstats` for your own report.",
+        await interaction.response.send_message(f'Open your own fielding report with `{prefix_for(interaction)}fdstats`.',
                                                 ephemeral=True)
         return False
 
@@ -320,7 +321,7 @@ class ResetConfirmView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Only the member who started this action can confirm or cancel it.",
+                'Only the requester can confirm or cancel.',
                 ephemeral=True,
             )
             return False
@@ -386,7 +387,7 @@ class SyncConfirmView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Only the member who started this action can confirm or cancel it.",
+                'Only the requester can confirm or cancel.',
                 ephemeral=True,
             )
             return False
@@ -1031,7 +1032,7 @@ class CatchTracker(commands.Cog):
         from cogs.admin.utility import owner_or_whitelisted
         if not (is_bot_owner_id(self.bot, ctx.author.id) or await self.bot.is_owner(ctx.author)
                 or (ctx.guild is not None and await owner_or_whitelisted(ctx, "testfdstats"))):
-            await ctx.send("❌ Only the bot owner or a role whitelisted for `+testfdstats` can use this command.")
+            await ctx.send(f'❌ Only the bot owner or a role whitelisted for `{prefix_for(ctx)}testfdstats` can use this command.')
             return
         needle = (who or "").strip().strip("<@!>").casefold()
         guilds = [ctx.guild] if ctx.guild is not None else list(self.bot.guilds)
@@ -1143,8 +1144,7 @@ class CatchTracker(commands.Cog):
         if match_id is None:
             if ref is None or ref.message_id is None:
                 await ctx.reply(
-                    "Reply to the raw-stats message of the match with `+syncfielding`, "
-                    "or use `+syncfielding <message id>`.",
+                    f'Reply to the raw-stats message of the match with `{prefix_for(ctx)}syncfielding`, or use `{prefix_for(ctx)}syncfielding <message id>`.',
                     mention_author=False,
                 )
                 return
@@ -1167,8 +1167,7 @@ class CatchTracker(commands.Cog):
         rows = self._match_fielding_rows(ctx.guild.id, match_id)
         if not rows:
             await ctx.reply(
-                "I found no catch records for that match. Make sure it was imported with "
-                "`+as` **with catch sync turned on**, and that this is the raw-stats message.",
+                f'I found no catch records for that match. Make sure it was imported with `{prefix_for(ctx)}as` **with catch sync turned on**, and that this is the raw-stats message.',
                 mention_author=False,
             )
             return

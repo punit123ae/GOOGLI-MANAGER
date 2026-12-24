@@ -4,6 +4,7 @@ Place this file at cogs/tournaments/groups.py. Uses team_registration.db (read-o
 records) and a separate groups_schedule.db for configuration and generated fixtures.
 """
 
+from cogs.shared.prefix_store import prefix_for
 import os
 import re
 import sqlite3
@@ -186,7 +187,7 @@ def get_approved_teams(guild_id):
 
 async def owner_only(ctx):
     if not await owner_or_whitelisted(ctx, app_owner=True):
-        await ctx.reply("**Restricted command.** You need authorization from the bot owner or a whitelisted role.", mention_author=False)
+        await ctx.reply("You need the bot owner's permission or an approved role.", mention_author=False)
         return False
     if ctx.guild is None:
         await ctx.reply("This command must be used in a server channel, not in DMs.", mention_author=False)
@@ -330,7 +331,7 @@ class Groups(commands.Cog):
         try:
             stage_name = qualified_stage_name(stage_name)
         except ValueError as exc:
-            await ctx.send(f"**Usage:** `+createnewstage <stage name>` or `+createnewstage <season> | <stage>`. {exc}")
+            await ctx.send(f'**Usage:** `{prefix_for(ctx)}createnewstage <stage name>` or `{prefix_for(ctx)}createnewstage <season> | <stage>`. {exc}')
             return
         conn = connect_group_db()
         try:
@@ -420,7 +421,7 @@ class Groups(commands.Cog):
         if await bridge.reject_legacy(ctx,self.bot,'Use the Setup wizard to configure groups.'):
             return
         if not stage_name:
-            await ctx.send("**Usage:** `+groupstyle <stage name>`")
+            await ctx.send(f'**Usage:** `{prefix_for(ctx)}groupstyle <stage name>`')
             return
         conn = connect_group_db()
         try:
@@ -428,7 +429,7 @@ class Groups(commands.Cog):
         finally:
             conn.close()
         if not stage:
-            await ctx.send(f"Stage **{stage_name}** does not exist. Create it with `+createnewstage {stage_name}`.")
+            await ctx.send(f'Stage **{stage_name}** does not exist. Create it with `{prefix_for(ctx)}createnewstage {stage_name}`.')
             return
         msg = await ask_owner(ctx, "Send the group names for this stage separated by commas (example: A, B, C).")
         if msg is None or norm(msg.content) == "cancel":
@@ -461,7 +462,7 @@ class Groups(commands.Cog):
         if await bridge.reject_legacy(ctx,self.bot,'The active tournament already assigns registered teams to its groups. View them with +audittgroup.'):
             return
         if not stage_name:
-            await ctx.send("**Usage:** `+setteamgroups <stage name>`")
+            await ctx.send(f'**Usage:** `{prefix_for(ctx)}setteamgroups <stage name>`')
             return
         conn = connect_group_db()
         try:
@@ -473,15 +474,17 @@ class Groups(commands.Cog):
         finally:
             conn.close()
         if not stage:
-            await ctx.send(f"Stage **{stage_name}** does not exist. Use `+createnewstage {stage_name}` first.")
+            await ctx.send(f'Stage **{stage_name}** does not exist. Use `{prefix_for(ctx)}createnewstage {stage_name}` first.')
             return
         if not groups:
-            await ctx.send(f"Set groups first with `+groupstyle {stage_name}`.")
+            await ctx.send(f'Set groups first with `{prefix_for(ctx)}groupstyle {stage_name}`.')
             return
         try:
             teams = get_approved_teams(ctx.guild.id)
         except (FileNotFoundError, sqlite3.Error) as exc:
-            await ctx.send(f"Database error: {exc}")
+            import logging
+            logging.getLogger(__name__).exception("tournaments/groups request failed")
+            await ctx.send('**Team data unavailable.** Contact bot staff if this continues.')
             return
         if teams:
             await ctx.send("**Approved teams available for " + stage_name + ":**\n" +
@@ -598,7 +601,7 @@ class Groups(commands.Cog):
                 await bridge.send_lines(ctx,[str(exc)])
             return
         if not stage_name:
-            await ctx.send("**Usage:** `+audittgroup <stage name>`")
+            await ctx.send(f'**Usage:** `{prefix_for(ctx)}audittgroup <stage name>`')
             return
         conn = connect_group_db()
         try:
@@ -630,7 +633,7 @@ class Groups(commands.Cog):
         if await bridge.reject_legacy(ctx,self.bot,'Use +auto to manage the tournament; removing a group could invalidate fixtures.'):
             return
         if not stage_name or not group_name:
-            await ctx.send("**Usage:** `+deletegroupteams <stage name> <group>`")
+            await ctx.send(f'**Usage:** `{prefix_for(ctx)}deletegroupteams <stage name> <group>`')
             return
         conn = connect_group_db()
         try:
@@ -666,7 +669,7 @@ class Groups(commands.Cog):
         if await bridge.reject_legacy(ctx,self.bot,'The active tournament format is configured in +auto Setup.'):
             return
         if not stage_name:
-            await ctx.send("**Usage:** `+setformat <stage name>`")
+            await ctx.send(f'**Usage:** `{prefix_for(ctx)}setformat <stage name>`')
             return
         conn = connect_group_db()
         try:
@@ -707,7 +710,9 @@ class Groups(commands.Cog):
         try:
             approved = get_approved_teams(ctx.guild.id)
         except (FileNotFoundError, sqlite3.Error) as exc:
-            await ctx.send(f"Could not read approved teams: {exc}")
+            import logging
+            logging.getLogger(__name__).exception("tournaments/groups request failed")
+            await ctx.send('**Team data unavailable.** Contact bot staff if this continues.')
             return
         teams = [{"team_name_key": key, "team_name": name} for name, key in approved]
         if not teams:
@@ -760,11 +765,11 @@ class Groups(commands.Cog):
         if not await owner_only(ctx):
             return
         if not details:
-            await ctx.send("**Usage:** `+sethomestadium <team name> <#channel>`")
+            await ctx.send(f'**Usage:** `{prefix_for(ctx)}sethomestadium <team name> <#channel>`')
             return
         match = re.fullmatch(r"\s*(.+?)\s+(?:<#(\d+)>|(\d+))\s*", details)
         if not match:
-            await ctx.send("**Usage:** `+sethomestadium <team name> <#channel>`")
+            await ctx.send(f'**Usage:** `{prefix_for(ctx)}sethomestadium <team name> <#channel>`')
             return
         team_name = match.group(1).strip()
         channel = ctx.guild.get_channel(int(match.group(2) or match.group(3)))
@@ -774,7 +779,9 @@ class Groups(commands.Cog):
         try:
             approved = get_approved_teams(ctx.guild.id)
         except (FileNotFoundError, sqlite3.Error) as exc:
-            await ctx.send(f"Could not read approved teams: {exc}")
+            import logging
+            logging.getLogger(__name__).exception("tournaments/groups request failed")
+            await ctx.send('**Team data unavailable.** Contact bot staff if this continues.')
             return
         team = next((item for item in approved if norm(item[0]) == norm(team_name) or norm(item[1]) == norm(team_name)), None)
         if not team:
@@ -804,7 +811,7 @@ class Groups(commands.Cog):
         if current:
             return await bridge.show_schedule(ctx,current,stage_name,group_name,round_no)
         if not stage_name or not group_name or round_no is None or round_no < 1:
-            await ctx.send("**Usage:** `+schedule <stage name> <group> <round>`")
+            await ctx.send(f'**Usage:** `{prefix_for(ctx)}schedule <stage name> <group> <round>`')
             return
         conn = connect_group_db()
         try:
@@ -825,7 +832,7 @@ class Groups(commands.Cog):
             await ctx.send(f"Group **{group_name}** is not configured in **{stage_name}**.")
             return
         if not fixtures:
-            await ctx.send(f"No fixtures for **{stage_name} / {group_name} / Round {round_no}**. Generate with `+generateschedule \"{stage_name}\" {group_name}`.")
+            await ctx.send(f'No fixtures for **{stage_name} / {group_name} / Round {round_no}**. Generate with `{prefix_for(ctx)}generateschedule "{stage_name}" {group_name}`.')
             return
         if not os.path.exists(TEAM_DB):
             await ctx.send(f"Could not find {TEAM_DB}.")
@@ -857,7 +864,7 @@ class Groups(commands.Cog):
                 return
             channel_id = stadium_by_team.get(norm(a))
             if a_registered and (not channel_id or ctx.guild.get_channel(channel_id) is None):
-                await ctx.send(f"Set a home stadium for host **{a}** with `+sethomestadium {a} #channel`.")
+                await ctx.send(f'Set a home stadium for host **{a}** with `{prefix_for(ctx)}sethomestadium {a} #channel`.')
                 return
             label_a = role_a.mention if role_a else f"**{a}**"
             label_b = role_b.mention if role_b else f"**{b}**"
@@ -884,7 +891,7 @@ class Groups(commands.Cog):
         if current:
             return await bridge.show_schedule(ctx,current,stage_name,group_name,None)
         if not stage_name or not group_name:
-            await ctx.send("**Usage:** `+generateschedule <stage name> <group>`")
+            await ctx.send(f'**Usage:** `{prefix_for(ctx)}generateschedule <stage name> <group>`')
             return
         conn = connect_group_db()
         try:
@@ -900,7 +907,7 @@ class Groups(commands.Cog):
             await ctx.send(f"Group **{group_name}** is not configured in **{stage_name}**.")
             return
         if not fmt:
-            await ctx.send(f"Set this stage's format with `+setformat {stage_name}`.")
+            await ctx.send(f"Set this stage's format with `{prefix_for(ctx)}setformat {stage_name}`.")
             return
         names = [row["team_name"] for row in assignments]
         if len(names) < 2:

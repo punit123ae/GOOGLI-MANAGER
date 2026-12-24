@@ -1,3 +1,4 @@
+from cogs.shared.prefix_store import prefix_for
 import asyncio
 import io
 import re
@@ -88,7 +89,7 @@ class TestTeamInfoView(discord.ui.View):
 
     async def interaction_check(self, interaction):
         if interaction.user.id != self.owner_id:
-            await interaction.response.send_message("**This profile belongs to another requester.** Use `+teaminfo <team name>` to open your own view.", ephemeral=True)
+            await interaction.response.send_message(f'To browse a team profile, open your own with `{prefix_for(interaction)}teaminfo <team name>`.', ephemeral=True)
             return False
         return True
 
@@ -197,7 +198,7 @@ class TeamInfoMixedView(discord.ui.View):
     async def interaction_check(self, interaction):
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "**This profile belongs to another requester.** Use `+teaminfo <team name>` to open your own view.", ephemeral=True
+                f'To browse a team profile, open your own with `{prefix_for(interaction)}teaminfo <team name>`.', ephemeral=True
             )
             return False
         return True
@@ -220,7 +221,7 @@ class TeamInfoMixedView(discord.ui.View):
                 png = await render_png(self.renderer.render, page)
             except Exception as exc:
                 print(f"[teaminfo] page render failed: {type(exc).__name__}: {exc}", flush=True)
-                await interaction.followup.send("**Page unavailable.** Try again in a moment. If it still fails, contact bot staff.", ephemeral=True)
+                await interaction.followup.send('Page unavailable. Try again shortly.', ephemeral=True)
                 return
             if self.settings is not None and not await _current_profile_settings(interaction, self.ctx, self.settings):
                 return
@@ -283,14 +284,14 @@ class TeamCommandsB:
             return
         team = self._team(ctx.guild.id, team_name)
         if not team or team["status"] != "approved":
-            await ctx.reply("**Team not found.** Check the spelling and use the registered team name.", mention_author=False)
+            await ctx.reply('**Team not found.** Enter its registered name.', mention_author=False)
             return
         if team["captain_id"] == ctx.author.id:
             await ctx.reply("You're already the captain of this team.", mention_author=False)
             return
         current = self._membership(ctx.guild.id, ctx.author.id)
         if current:
-            await ctx.reply(f"You're already in **{current['name']}**. Use `+leaveteam` before joining another team.", mention_author=False)
+            await ctx.reply(f"You're already in **{current['name']}**. Use `{prefix_for(ctx)}leaveteam` before joining another team.", mention_author=False)
             return
         if self._team_player_count(team["id"]) >= self._max_players(ctx.guild.id):
             await ctx.reply(f"**{team['name']}** has reached its maximum roster size.", mention_author=False)
@@ -335,11 +336,11 @@ class TeamCommandsB:
     @commands.guild_only()
     async def cancel_requests(self, ctx, user_id: str):
         if not await self._command_allowed(ctx, "cancelrequests"):
-            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
+            await ctx.reply('**Permission denied.** Ask a server admin for access.', mention_author=False)
             return
         match = re.fullmatch(r"<@!?(\d+)>|(\d+)", user_id.strip())
         if not match:
-            await ctx.reply("**Usage:** `+cancelrequests USER_ID`", mention_author=False)
+            await ctx.reply(f'**Usage:** `{prefix_for(ctx)}cancelrequests USER_ID`', mention_author=False)
             return
         uid = int(match.group(1) or match.group(2))
         rows = self.db.execute(
@@ -376,7 +377,7 @@ class TeamCommandsB:
     @commands.guild_only()
     async def disband_team(self, ctx, *, team_name: str):
         if not await self._command_allowed(ctx, "disbandteam"):
-            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
+            await ctx.reply('**Permission denied.** Ask a server admin for access.', mention_author=False)
             return
         team = self._team(ctx.guild.id, team_name)
         if not team:
@@ -408,7 +409,7 @@ class TeamCommandsB:
     @commands.guild_only()
     async def set_team_approval(self, ctx, channel: discord.TextChannel):
         if not await self._command_allowed(ctx, "setteamapproval"):
-            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
+            await ctx.reply('**Permission denied.** Ask a server admin for access.', mention_author=False)
             return
         self.db.execute(
             "INSERT INTO team_settings(guild_id,approval_channel_id) VALUES(?,?) "
@@ -425,18 +426,18 @@ class TeamCommandsB:
             return
         if self._membership(ctx.guild.id, ctx.author.id):
             current = self._membership(ctx.guild.id, ctx.author.id)
-            await ctx.reply(f"You're already in **{current['name']}**. Use `+leaveteam` before creating another team.", mention_author=False)
+            await ctx.reply(f"You're already in **{current['name']}**. Use `{prefix_for(ctx)}leaveteam` before creating another team.", mention_author=False)
             return
         setting = self.db.execute("SELECT approval_channel_id FROM team_settings WHERE guild_id=?", (ctx.guild.id,)).fetchone()
         if not setting:
-            await ctx.reply("**Team applications not configured.** Ask an administrator to set the approval channel using `+setteamapproval #channel`.", mention_author=False)
+            await ctx.reply(f'**Team applications not configured.** Ask an administrator to set the approval channel using `{prefix_for(ctx)}setteamapproval #channel`.', mention_author=False)
             return
         approval_channel = ctx.guild.get_channel(setting["approval_channel_id"])
         if not isinstance(approval_channel, discord.TextChannel):
             await ctx.reply("The configured approval channel no longer exists. Ask an administrator to set it again.", mention_author=False)
             return
         if not await self._dm(ctx.author, "Let's register your team! Reply with the team name. Type `cancel` to stop."):
-            await ctx.reply("I couldn't DM you. Enable server DMs and run `+createteam` again.", mention_author=False)
+            await ctx.reply(f"I couldn't DM you. Enable server DMs and run `{prefix_for(ctx)}createteam` again.", mention_author=False)
             return
         await ctx.reply("I've sent you a DM to complete team registration.", mention_author=False)
 
@@ -512,14 +513,14 @@ class TeamCommandsB:
     async def set_vice_captain(self, ctx, target: str, *, team_name: str):
         team = self._team(ctx.guild.id, team_name)
         if not team or team["status"] != "approved":
-            await ctx.reply("**Team not found.** Enter the name of an approved team.", mention_author=False)
+            await ctx.reply("**Team not found.** Enter an approved team's name.", mention_author=False)
             return
         if ctx.author.id != team["captain_id"]:
             await ctx.reply("Only the team captain can use this command.", mention_author=False)
             return
         member = await self._get_member(ctx.guild, target)
         if member is None:
-            await ctx.reply("**Member not found.** Mention the member, enter their username or paste their Discord user ID.", mention_author=False)
+            await ctx.reply('**Member not found.** Use a mention, username or user ID.', mention_author=False)
             return
         if member.id == team["captain_id"]:
             await ctx.reply("The captain cannot also be the vice-captain.", mention_author=False)
@@ -549,11 +550,11 @@ class TeamCommandsB:
         Syntax: +stealplayer @player Old Team | New Team
         """
         if not await self._command_allowed(ctx, "stealplayer"):
-            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
+            await ctx.reply('**Permission denied.** Ask a server admin for access.', mention_author=False)
             return
         if not teams or "|" not in teams:
             await ctx.reply(
-                "**Usage:** `+stealplayer @player Old Team | New Team`",
+                f'**Usage:** `{prefix_for(ctx)}stealplayer @player Old Team | New Team`',
                 mention_author=False,
             )
             return
@@ -630,7 +631,7 @@ class TeamCommandsB:
                      new_team["id"], new_team["name"], now),
                 )
         except sqlite3.Error as exc:
-            await ctx.reply(f"Transfer failed; the roster was not changed. Error: `{type(exc).__name__}`.", mention_author=False)
+            await ctx.reply("**Transfer failed.** The roster was not changed. Ask a bot administrator for help.", mention_author=False)
             return
 
         # Keep the old role and also assign the new team's role.
@@ -638,9 +639,8 @@ class TeamCommandsB:
         await self._assign_team_role(ctx.guild, new_team["id"], member)
         await self._sync_base_role_member(ctx.guild, member)
         await ctx.reply(
-            f"✅ **{member.display_name}** has been transferred: **{old_team['name']} → {new_team['name']}**.\n"
-            f"Previous +addplayer/+kickplayer roster changes were handled automatically. "
-            f"Both team roles have been retained/assigned, and previous match records remain unchanged.",
+            f"**Transfer complete**\n{member.display_name}: **{old_team['name']} → {new_team['name']}**\n"
+            "Both team roles and previous match records are retained.",
             mention_author=False,
         )
         await self._dm(member, f"You have been transferred from **{old_team['name']}** to **{new_team['name']}**. Both team roles are retained.")
@@ -649,15 +649,15 @@ class TeamCommandsB:
     @commands.guild_only()
     async def add_player(self, ctx, target: str, *, team_name: str):
         if not await self._command_allowed(ctx, "addplayer"):
-            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
+            await ctx.reply('**Permission denied.** Ask a server admin for access.', mention_author=False)
             return
         member = await self._get_member(ctx.guild, target)
         if member is None:
-            await ctx.reply("**Member not found.** Mention the member, enter their username or paste their Discord user ID.", mention_author=False)
+            await ctx.reply('**Member not found.** Use a mention, username or user ID.', mention_author=False)
             return
         team = self._team(ctx.guild.id, team_name)
         if not team or team["status"] != "approved":
-            await ctx.reply("**Team not found.** Enter the name of an approved team.", mention_author=False)
+            await ctx.reply("**Team not found.** Enter an approved team's name.", mention_author=False)
             return
         current = self._membership(ctx.guild.id, member.id)
         if current:
@@ -686,12 +686,12 @@ class TeamCommandsB:
     async def add_all_players(self, ctx, *, team_name: str):
         """Add every username in the message this command replies to, with the team's configured role."""
         if not await self._command_allowed(ctx, "addallplayers"):
-            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
+            await ctx.reply('**Permission denied.** Ask a server admin for access.', mention_author=False)
             return
         source = ctx.message.reference
         if source is None or source.message_id is None:
             await ctx.reply(
-                "Reply directly to the squad-list message and use `+addallplayers Team Name`.",
+                f'Reply directly to the squad-list message and use `{prefix_for(ctx)}addallplayers Team Name`.',
                 mention_author=False
             )
             return
@@ -706,14 +706,14 @@ class TeamCommandsB:
         ).fetchone()
         if not role_setting:
             await ctx.reply(
-                f"No team role is configured for **{team['name']}**. Use `+setteamrole` first. No players were added.",
+                f"No team role is configured for **{team['name']}**. Use `{prefix_for(ctx)}setteamrole` first. No players were added.",
                 mention_author=False
             )
             return
         role = ctx.guild.get_role(role_setting["role_id"])
         if role is None:
             await ctx.reply(
-                f"The configured role for **{team['name']}** no longer exists. Fix it with `+setteamrole`. No players were added.",
+                f"The configured role for **{team['name']}** no longer exists. Fix it with `{prefix_for(ctx)}setteamrole`. No players were added.",
                 mention_author=False
             )
             return
@@ -827,16 +827,16 @@ class TeamCommandsB:
     @commands.guild_only()
     async def bulk_add(self, ctx, *, arguments: str):
         if not await self._command_allowed(ctx, "bulkadd"):
-            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
+            await ctx.reply('**Permission denied.** Ask a server admin for access.', mention_author=False)
             return
         parts = arguments.rsplit(maxsplit=1)
         if len(parts) != 2 or not parts[1].isdigit():
-            await ctx.reply("**Usage:** `+bulkadd Team Name ROLE_ID`", mention_author=False)
+            await ctx.reply(f'**Usage:** `{prefix_for(ctx)}bulkadd Team Name ROLE_ID`', mention_author=False)
             return
         team_name, role_id_text = parts
         team = self._team(ctx.guild.id, team_name)
         if not team or team["status"] != "approved":
-            await ctx.reply("**Team not found.** Enter the name of an approved team.", mention_author=False)
+            await ctx.reply("**Team not found.** Enter an approved team's name.", mention_author=False)
             return
         role = ctx.guild.get_role(int(role_id_text))
         if role is None:
@@ -896,11 +896,11 @@ class TeamCommandsB:
         """DM a message and any attached images/files to this captain's own team."""
         team = self._membership(ctx.guild.id, ctx.author.id)
         if not team or int(team["captain_id"]) != ctx.author.id:
-            await ctx.reply("Only a team captain can use `+teamchat` for their own team.", mention_author=False)
+            await ctx.reply(f'Only a team captain can use `{prefix_for(ctx)}teamchat` for their own team.', mention_author=False)
             return
         attachments = list(ctx.message.attachments)
         if not message.strip() and not attachments:
-            await ctx.reply("**Usage:** `+teamchat <message>` and optionally attach an image/file.", mention_author=False)
+            await ctx.reply(f'**Usage:** `{prefix_for(ctx)}teamchat <message>`\nAttachments are optional.', mention_author=False)
             return
 
         player_rows = self.db.execute(
@@ -1422,7 +1422,7 @@ class TeamCommandsB:
 
         query = self._key(team_name)
         if len(query) < 4:
-            await ctx.send("Enter at least **4 characters** of the registered team name. Example: `+teaminfo Kany`.")
+            await ctx.send(f'Enter at least **4 characters** of the registered team name. Example: `{prefix_for(ctx)}teaminfo Kany`.')
             return
 
         rows = self.db.execute(
@@ -1482,7 +1482,7 @@ class TeamCommandsB:
                 await loading.delete()
             except Exception:
                 pass
-            await ctx.send("**Team profile unavailable.** Try again shortly. If it still fails, contact bot staff.")
+            await ctx.send('Team profile unavailable. Try again shortly.')
 
     @commands.command(name="backupteamlogos")
     @commands.guild_only()
@@ -1527,7 +1527,7 @@ class TeamCommandsB:
     async def team_info(self, ctx, *, team_name: str):
         team, error = self._resolve_team(ctx.guild.id, team_name)
         if error == "short":
-            await ctx.reply("Enter at least **4 characters** of the registered team name. Example: `+teaminfo Kany`.", mention_author=False)
+            await ctx.reply(f'Enter at least **4 characters** of the registered team name. Example: `{prefix_for(ctx)}teaminfo Kany`.', mention_author=False)
             return
         if error == "multiple":
             await ctx.reply("More than one team matches that prefix. Type more letters:\n" + "\n".join(f"• {r['name']}" for r in team[:20]), mention_author=False)
@@ -1619,7 +1619,7 @@ class TeamCommandsB:
                 await loading.delete()
             except Exception:
                 pass
-            await ctx.send("**Team profile unavailable.** Try again shortly. If it still fails, contact bot staff.")
+            await ctx.send('Team profile unavailable. Try again shortly.')
 
     # ------------------------------------------------------------------ team comparison
     def _team_match_time(self, source_message_id, imported_at=0):
@@ -1853,7 +1853,7 @@ class TeamCommandsB:
     @commands.guild_only()
     async def kick_player(self, ctx, target: str, *, team_name: str):
         if not await self._command_allowed(ctx, "kickplayer"):
-            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
+            await ctx.reply('**Permission denied.** Ask a server admin for access.', mention_author=False)
             return
 
         # A departed member cannot be resolved as a Guild Member. Accept a
@@ -1883,7 +1883,7 @@ class TeamCommandsB:
 
         team = self._team(ctx.guild.id, team_name)
         if not team or team["status"] != "approved":
-            await ctx.reply("**Team not found.** Enter the name of an approved team.", mention_author=False)
+            await ctx.reply("**Team not found.** Enter an approved team's name.", mention_author=False)
             return
         if user_id == int(team["captain_id"]):
             await ctx.reply("You can't kick the team captain. Change the captain first.", mention_author=False)

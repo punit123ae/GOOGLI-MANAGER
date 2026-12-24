@@ -579,7 +579,9 @@ class Utility(commands.Cog):
         except FileNotFoundError as exc:
             await ctx.reply(str(exc), mention_author=False)
         except (sqlite3.Error, ValueError) as exc:
-            await ctx.reply(f"Team audit failed: {exc}", mention_author=False)
+            import logging
+            logging.getLogger(__name__).exception("admin/utility request failed")
+            await ctx.reply("**Team audit failed.** Ask a bot administrator to check the logs.", mention_author=False)
         finally:
             if conn is not None:
                 conn.close()
@@ -685,7 +687,9 @@ class Utility(commands.Cog):
                 allowed_mentions=discord.AllowedMentions.none(),
             )
         except (sqlite3.Error, FileNotFoundError, ValueError) as exc:
-            await ctx.reply(f"Couldn't resolve the team memberships: {exc}", mention_author=False)
+            import logging
+            logging.getLogger(__name__).exception("admin/utility request failed")
+            await ctx.reply("**Roster update failed.** Ask a bot administrator to check the logs.", mention_author=False)
         finally:
             if conn is not None:
                 conn.close()

@@ -1,3 +1,4 @@
+from cogs.shared.prefix_store import prefix_for
 import asyncio
 import io
 import re
@@ -2091,7 +2092,7 @@ class StatsSelect(discord.ui.Select):
         view = self.view
         if interaction.user.id != view.requester_id:
             await interaction.response.send_message(
-                "**This is another member’s stats card.** Use `+stats` to open your own menu.", ephemeral=True
+                f'These controls are for the requester. Open your own with `{prefix_for(interaction)}stats`.', ephemeral=True
             )
             return
 
@@ -2109,7 +2110,7 @@ class StatsCompetitionSelect(comps.CompetitionMenu):
         view = self.view
         if interaction.user.id != view.requester_id:
             await interaction.response.send_message(
-                "**This is another member’s stats card.** Use `+stats` to open your own menu.", ephemeral=True
+                f'These controls are for the requester. Open your own with `{prefix_for(interaction)}stats`.', ephemeral=True
             )
             return
         if view.is_finished() or getattr(view, "busy", False):
@@ -2120,7 +2121,7 @@ class StatsCompetitionSelect(comps.CompetitionMenu):
                 return
             selected = self.values[0]
             if selected not in comps.catalog(view.cog.db, view.ctx.guild.id):
-                return await interaction.response.send_message("**Competition unavailable.** Select another competition or reopen the command.", ephemeral=True)
+                return await interaction.response.send_message('**Competition unavailable.** Open the command again or choose another competition.', ephemeral=True)
             await interaction.response.defer()
             if await view.cog._render_player_stats(view.ctx, str(view.member_id), selected, interaction):
                 view.stop()
@@ -2202,7 +2203,7 @@ class StatsView(discord.ui.View):
     async def show(self, interaction, selected):
         """Serialize page changes with competition renders for this message."""
         if interaction.user.id != self.requester_id or self.is_finished() or getattr(self, "busy", False):
-            return await interaction.response.send_message("This stats menu is unavailable or refreshing. Reopen `+stats` if it does not respond.", ephemeral=True)
+            return await interaction.response.send_message(f'This stats menu is unavailable or refreshing. Reopen `{prefix_for(interaction)}stats` if it does not respond.', ephemeral=True)
         self.busy = True
         try:
             await self._show_page(interaction, selected)
@@ -2211,14 +2212,14 @@ class StatsView(discord.ui.View):
 
     async def _show_page(self, interaction, selected):
         if self.cog and self.ctx and self.competition is not None and self.competition not in comps.catalog(self.cog.db,self.ctx.guild.id):
-            return await interaction.response.send_message("This competition is archived. Run `+stats` and select an active competition.",ephemeral=True)
+            return await interaction.response.send_message(f'This competition is archived. Run `{prefix_for(interaction)}stats` and select an active competition.',ephemeral=True)
         if self.cog and self.ctx and self.competition is not None:
             current = comp_settings.get(self.cog.db, self.ctx.guild.id, self.competition)
             if not current.configured:
                 message = comp_settings.setup_message(self.cog.bot, self.ctx.guild, interaction.user)
                 return await interaction.response.send_message(message, ephemeral=True)
             if self.settings is not None and current != self.settings:
-                return await interaction.response.send_message("Competition settings changed. Run `+stats` again for the updated report.", ephemeral=True)
+                return await interaction.response.send_message(f'Competition settings changed. Run `{prefix_for(interaction)}stats` again for the updated report.', ephemeral=True)
         if self.ctx:
             from cogs.shared.brand import use
             use(self.ctx.guild.id,self.ctx.guild.name)
@@ -2284,7 +2285,7 @@ class StatsView(discord.ui.View):
         if interaction.user.id == self.requester_id:
             return True
         await interaction.response.send_message(
-            "**This is another member’s stats card.** Use `+stats` to open your own menu.", ephemeral=True
+            f'These controls are for the requester. Open your own with `{prefix_for(interaction)}stats`.', ephemeral=True
         )
         return False
 
@@ -2415,14 +2416,14 @@ class CompetitionImportSelect(comps.CompetitionMenu):
     async def callback(self, interaction: discord.Interaction):
         view = self.view
         if interaction.user.id != view.requester_id:
-            await interaction.response.send_message("This import belongs to the staff member who started it. Run your own `+as` import if needed.", ephemeral=True)
+            await interaction.response.send_message(f'This import belongs to the staff member who started it. Run your own `{prefix_for(interaction)}as` import if needed.', ephemeral=True)
             return
         if view.choice is not None or view.is_finished():
-            return await interaction.response.send_message("This import selection has closed. Start a new `+as` import if needed.", ephemeral=True)
+            return await interaction.response.send_message(f'This import selection has closed. Start a new `{prefix_for(interaction)}as` import if needed.', ephemeral=True)
         if await self.navigate(interaction):
             return
         if self.values[0] not in comps.catalog(self.db,self.gid):
-            return await interaction.response.send_message("**Competition unavailable.** Restart the import with `+as`.",ephemeral=True)
+            return await interaction.response.send_message(f'**Competition unavailable.** Restart the import with `{prefix_for(interaction)}as`.',ephemeral=True)
         if not comp_settings.get(self.db, self.gid, self.values[0]).configured:
             return await interaction.response.send_message(
                 comp_settings.setup_message(interaction.client, interaction.guild, interaction.user), ephemeral=True)
@@ -2989,7 +2990,7 @@ class Stats(commands.Cog):
     async def set_raw_stats_channel(self, ctx, channel: discord.TextChannel):
         """Configure where +as import audit reports are sent."""
         if not await self.command_allowed(ctx, "setrawstats"):
-            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
+            await ctx.reply('**Permission denied.** Ask a server admin for access.', mention_author=False)
             return
         with self.db:
             self.db.execute(
@@ -3061,7 +3062,7 @@ class Stats(commands.Cog):
     async def add_stats(self, ctx):
         if not await self.command_allowed(ctx, "as"):
             await ctx.reply(
-                "**Permission required.** Ask a server administrator to grant you access to this command.",
+                '**Permission denied.** Ask a server admin for access.',
                 mention_author=False,
             )
             return
@@ -3073,7 +3074,7 @@ class Stats(commands.Cog):
             or source.guild.id != ctx.guild.id
         ):
             await ctx.reply(
-                "**How to import stats**\nReply to the original raw-statistics message using `+as`. Do not send it as a separate message.",
+                f'**How to import stats**\nReply to the original raw-statistics message using `{prefix_for(ctx)}as`. Do not send it as a separate message.',
                 mention_author=False,
             )
             return
@@ -3112,7 +3113,7 @@ class Stats(commands.Cog):
             if competition is None:
                 return await competition_message.edit(content="**Import expired.** No stats imported. Reply to the original raw-statistics message with `+as` to restart.",view=None)
         if competition not in comps.catalog(self.db,ctx.guild.id):
-            return await ctx.reply("**Competition unavailable.** Check active competitions with `+competition list`.",mention_author=False)
+            return await ctx.reply(f'**Competition unavailable.** Check active competitions with `{prefix_for(ctx)}competition list`.',mention_author=False)
         settings = comp_settings.get(self.db, ctx.guild.id, competition)
         if not settings.configured:
             return await ctx.reply(setup_message, mention_author=False)
@@ -3145,11 +3146,11 @@ class Stats(commands.Cog):
                 )
                 hours_text = hours_message.content.strip()
                 if not re.fullmatch(r"[1-9]\d{0,3}", hours_text):
-                    await ctx.send("**Invalid time range.** Enter a whole number from `1` to `9999` hours. Run `+as` again.")
+                    await ctx.send(f'**Invalid time range.** Enter a whole number from `1` to `9999` hours. Run `{prefix_for(ctx)}as` again.')
                     return
                 hours = int(hours_text)
             except asyncio.TimeoutError:
-                await ctx.send("**Import expired.** No time range was entered. Run `+as` to restart.")
+                await ctx.send(f'**Import expired.** No time range was entered. Run `{prefix_for(ctx)}as` to restart.')
                 return
             try:
                 catch_points, catch_counts, catch_opportunities = await self.scan_recent_catches(ctx, hours)
@@ -3169,7 +3170,7 @@ class Stats(commands.Cog):
             return await ctx.reply(str(exc) if isinstance(exc,planner.PlanError) else "Tournament changed; no statistics imported.",mention_author=False)
         identity=lambda t:(t[1],t[2]["id"],t[3]) if t else None
         if identity(target)!=identity(latest):
-            return await ctx.reply("**Import stopped.** The fixture or competition changed. Run `+as` again.",mention_author=False)
+            return await ctx.reply(f'**Import stopped.** The fixture or competition changed. Run `{prefix_for(ctx)}as` again.',mention_author=False)
         target=latest
         settings = comp_settings.get(self.db, ctx.guild.id, competition)
         if not settings.configured:
@@ -3258,7 +3259,7 @@ class Stats(commands.Cog):
     async def remove_stats(self, ctx):
         if not await self.command_allowed(ctx, "rs"):
             await ctx.reply(
-                "**Permission required.** Ask a server administrator to grant you access to this command.",
+                '**Permission denied.** Ask a server admin for access.',
                 mention_author=False,
             )
             return
@@ -3270,7 +3271,7 @@ class Stats(commands.Cog):
             or source.guild.id != ctx.guild.id
         ):
             await ctx.reply(
-                "**Remove imported stats**\nReply to the original raw-statistics message using `+rs`.",
+                f'**Remove imported stats**\nReply to the original raw-statistics message using `{prefix_for(ctx)}rs`.',
                 mention_author=False,
             )
             return
@@ -3352,7 +3353,7 @@ class Stats(commands.Cog):
 
         if not await owner_or_whitelisted(ctx):
             await ctx.reply(
-                "❌ **Restricted command.** You need authorization from the bot owner or a whitelisted role.",
+                "You need the bot owner's permission or an approved role.",
                 mention_author=False,
             )
             return
@@ -3387,7 +3388,7 @@ class Stats(commands.Cog):
 
         if design_number not in ("1", "2", "3", "4", "5", "6"):
             await ctx.reply(
-                "Invalid design number. Use `+setdesign 1` through `+setdesign 6`.",
+                f'Invalid design number. Use `{prefix_for(ctx)}setdesign 1` through `{prefix_for(ctx)}setdesign 6`.',
                 mention_author=False,
             )
             return
@@ -3447,7 +3448,7 @@ class Stats(commands.Cog):
         if competition not in comps.catalog(self.db,ctx.guild.id):
             if switch_interaction is not None:
                 return await switch_interaction.followup.send("**Competition unavailable.** Select another competition or reopen the command.",ephemeral=True)
-            return await ctx.reply("**Competition unavailable.** Select another competition or reopen the command.",mention_author=False)
+            return await ctx.reply('**Competition unavailable.** Open the command again or choose another competition.',mention_author=False)
         from cogs.shared.brand import use, display_brand
         use(ctx.guild.id,ctx.guild.name)
         # Accept a server member, a mention, a numeric Discord user ID,

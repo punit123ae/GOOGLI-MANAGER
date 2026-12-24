@@ -12,6 +12,7 @@ This tracker stores its events in batter_catch_events, independently of fielder 
 """
 from __future__ import annotations
 
+from cogs.shared.prefix_store import prefix_for
 import io
 import logging
 import sqlite3
@@ -270,7 +271,7 @@ class BatterCatches(commands.Cog):
         from cogs.tournaments import competitions as comps
         normalized_competition = comps.resolve(self.bot.db,ctx.guild.id,competition) or comps.resolve(self.bot.db,ctx.guild.id,competition.replace("_"," "))
         if normalized_competition is None:
-            return await ctx.reply("Unknown or archived competition. See +competition list.",mention_author=False)
+            return await ctx.reply(f'Competition not found or archived. Check `{prefix_for(ctx)}competition list`.',mention_author=False)
         settings = comp_settings.get(self.bot.db, ctx.guild.id, normalized_competition)
         if not settings.configured:
             return await ctx.reply(comp_settings.setup_message(self.bot, ctx.guild, ctx.author), mention_author=False)
@@ -287,7 +288,7 @@ class BatterCatches(commands.Cog):
         channel_ids = [int(r[0]) for r in db.execute(
             "SELECT channel_id FROM fielding_tracking_channels WHERE guild_id=?", (guild.id,))]
         if not channel_ids:
-            return await ctx.reply("No tracked channels. Use `+starttracking` first.", mention_author=False)
+            return await ctx.reply(f'No tracked channels. Use `{prefix_for(ctx)}starttracking` first.', mention_author=False)
 
         progress = await ctx.reply(
             f"Reading the last {hours}h of {len(channel_ids)} tracked channel(s)…", mention_author=False)
@@ -396,7 +397,7 @@ class BatterCatches(commands.Cog):
         from cogs.tournaments import competitions as comps
         normalized = comps.resolve(self.bot.db,ctx.guild.id,competition) or comps.resolve(self.bot.db,ctx.guild.id,competition.replace("_"," "))
         if normalized is None:
-            return await ctx.reply("Unknown or archived competition. See +competition list.",mention_author=False)
+            return await ctx.reply(f'Competition not found or archived. Check `{prefix_for(ctx)}competition list`.',mention_author=False)
         self.bot.db.execute(
             "INSERT INTO batter_catch_channel_competition(guild_id,channel_id,competition) VALUES(?,?,?) "
             "ON CONFLICT(guild_id,channel_id) DO UPDATE SET competition=excluded.competition",
@@ -427,8 +428,7 @@ class BatterCatches(commands.Cog):
         if not is_bot_owner_id(self.bot, ctx.author.id):
             return await ctx.reply("You are not allowed to use this command.", mention_author=False)
         if confirm.lower() != "confirm":
-            return await ctx.reply("This deletes every recorded batter-side catch in this server. "
-                                   "Run `+resetbatcatches confirm` to continue.", mention_author=False)
+            return await ctx.reply(f'This deletes every recorded batter-side catch in this server. Run `{prefix_for(ctx)}resetbatcatches confirm` to continue.', mention_author=False)
         cur = self.bot.db.execute("DELETE FROM batter_catch_events WHERE guild_id=?", (ctx.guild.id,))
         self.bot.db.commit()
         await ctx.reply(f"Deleted {cur.rowcount} recorded event(s).", mention_author=False)

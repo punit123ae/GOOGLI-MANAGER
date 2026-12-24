@@ -10,6 +10,7 @@ Load this extension from bot.py with:
 
 from __future__ import annotations
 
+from cogs.shared.prefix_store import prefix_for
 import json
 import os
 import re
@@ -189,7 +190,7 @@ class ResultsCog(commands.Cog):
     ) -> None:
         if isinstance(error, commands.CheckFailure):
             await ctx.reply(
-                "❌ **Restricted command.** You need authorization from the bot owner or a whitelisted role.",
+                "You need the bot owner's permission or an approved role.",
                 mention_author=False,
             )
             return
@@ -229,7 +230,7 @@ class ResultsCog(commands.Cog):
         channel = ctx.guild.get_channel(channel_id) if channel_id else None
         if not isinstance(channel, discord.TextChannel):
             await ctx.reply(
-                "❌ Results channel isn't configured. Use `+setresultchannel #channel` first.",
+                f"❌ Results channel isn't configured. Use `{prefix_for(ctx)}setresultchannel #channel` first.",
                 mention_author=False,
             )
             return
@@ -238,7 +239,7 @@ class ResultsCog(commands.Cog):
         reference = ctx.message.reference
         if reference is None or reference.message_id is None:
             await ctx.reply(
-                "❌ Run `+result` as a reply to the scorecard image message.",
+                f'❌ Run `{prefix_for(ctx)}result` as a reply to the scorecard image message.',
                 mention_author=False,
             )
             return
@@ -359,7 +360,7 @@ class ResultsCog(commands.Cog):
             try:
                 reply = await self.bot.wait_for("message", check=check, timeout=120)
             except TimeoutError:
-                await ctx.send("**Result setup expired.** Run `+result` again to start over.")
+                await ctx.send(f'**Result setup expired.** Run `{prefix_for(ctx)}result` again to start over.')
                 return
 
             answer = reply.content.strip()
@@ -367,7 +368,7 @@ class ResultsCog(commands.Cog):
                 await ctx.send("Result setup cancelled. No further changes were made.")
                 return
             if not answer:
-                await ctx.send(f"❌ {field.capitalize()} cannot be empty. Run `+result` again.")
+                await ctx.send(f'❌ {field.capitalize()} cannot be empty. Run `{prefix_for(ctx)}result` again.')
                 return
             answers.append(answer)
 
@@ -389,7 +390,7 @@ class ResultsCog(commands.Cog):
             await ctx.send(f"❌ Team B `{team_b_input}` is ambiguous or not approved. Enter a more specific registered name. Matches: {choices}")
             return
         if team_a.casefold() == team_b.casefold():
-            await ctx.send("❌ Team A and Team B must be different. Run `+result` again.")
+            await ctx.send(f'❌ Team A and Team B must be different. Run `{prefix_for(ctx)}result` again.')
             return
 
         # Team A is always the winner; Team B is always the opponent/loser.

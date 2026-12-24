@@ -21,6 +21,7 @@ Numbers follow +teaminfo / +compareteams: the whole history, each match counted 
 was on when it was played. They come from the stats index CompareTeams already keeps for 2 minutes, so
 the command adds no database work of its own.
 """
+from cogs.shared.prefix_store import prefix_for
 import asyncio
 import io
 import math
@@ -978,7 +979,7 @@ class Strengths(commands.Cog):
         """Scouting report: +strengths (your team), +strengths <team>, +strengths @player, +strengths @a @b."""
         compare = self.compare
         if compare is None:
-            await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
+            await ctx.reply('Team data is unavailable. Try again shortly.', mention_author=False)
             return
         if await self._player_mode(ctx, team):
             return
@@ -991,7 +992,7 @@ class Strengths(commands.Cog):
         else:
             row = core._membership(ctx.guild.id, ctx.author.id)
             if not row:
-                await ctx.reply("You're not assigned to a team. Specify one with `+strengths <team name>`.", mention_author=False)
+                await ctx.reply(f"You're not assigned to a team. Specify one with `{prefix_for(ctx)}strengths <team name>`.", mention_author=False)
                 return
         wait = on_cooldown(ctx.author.id)
         if wait:

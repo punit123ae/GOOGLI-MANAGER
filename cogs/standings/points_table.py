@@ -1,5 +1,6 @@
 """Manual group points tables rendered on the KT league-table template."""
 
+from cogs.shared.prefix_store import prefix_for
 import asyncio
 import io
 import re
@@ -448,7 +449,7 @@ class PointsPagesView(discord.ui.View):
         if interaction.user.id == self.owner_id:
             return True
         await interaction.response.send_message(
-            "Run `+points` yourself to flip through the pages.", ephemeral=True
+            f'Run `{prefix_for(interaction)}points` yourself to flip through the pages.', ephemeral=True
         )
         return False
 
@@ -517,7 +518,7 @@ class PointsTable(commands.Cog):
         ):
             return True
         await ctx.reply(
-            "**Restricted command.** You need authorization from the bot owner or a whitelisted role.",
+            "You need the bot owner's permission or an approved role.",
             mention_author=False,
         )
         return False
@@ -918,8 +919,7 @@ class PointsTable(commands.Cog):
         parts = arguments.rsplit(maxsplit=2)
         if len(parts) != 3:
             await ctx.reply(
-                "**Usage:** `+setpt <team name> <matches won> <matches lost>`\n"
-                "Example: `+setpt Team Alpha 4 1`",
+                f'**Usage:** `{prefix_for(ctx)}setpt <team name> <matches won> <matches lost>`\nExample: `{prefix_for(ctx)}setpt Team Alpha 4 1`',
                 mention_author=False,
             )
             return
@@ -943,8 +943,7 @@ class PointsTable(commands.Cog):
 
         if team is None:
             await ctx.reply(
-                f"I couldn't find that team in **{stage_label}** (`+setteamgroups {stage_label}`). "
-                "Check the exact team name, or pick another stage with `+pointsstage`.",
+                f"I couldn't find that team in **{stage_label}** (`{prefix_for(ctx)}setteamgroups {stage_label}`). Check the exact team name, or pick another stage with `{prefix_for(ctx)}pointsstage`.",
                 mention_author=False,
             )
             return
@@ -1286,8 +1285,7 @@ class PointsTable(commands.Cog):
             return
         if status == "duplicate":
             await ctx.reply(
-                f"Match **{match_no}** is already in the points table. "
-                "Use `+syncresult` (reply to it) if the result needs correcting.",
+                f'Match **{match_no}** is already in the points table. Use `{prefix_for(ctx)}syncresult` (reply to it) if the result needs correcting.',
                 mention_author=False,
             )
             return
@@ -1379,8 +1377,7 @@ class PointsTable(commands.Cog):
         replied = await self._get_replied_message(ctx)
         if replied is None:
             await ctx.reply(
-                "Reply to a match result message, then run `+addresult` "
-                "(or use `+addresult <team> <W/L>`).",
+                f'Reply to a match result message, then run `{prefix_for(ctx)}addresult` (or use `{prefix_for(ctx)}addresult <team> <W/L>`).',
                 mention_author=False,
             )
             return
@@ -1409,7 +1406,7 @@ class PointsTable(commands.Cog):
         latest = await self._find_latest_result_message(ctx)
         if latest is None:
             await ctx.reply(
-                "Reply to the first result post you want to sync from and run `+syncresult`.",
+                f'Reply to the first result post you want to sync from and run `{prefix_for(ctx)}syncresult`.',
                 mention_author=False,
             )
             return
@@ -1442,8 +1439,7 @@ class PointsTable(commands.Cog):
             return
         if replied.author.id != self.bot.user.id:
             await ctx.reply(
-                "I can only edit my own messages. For someone else's post, ask them to "
-                "edit it, then reply to it with `+syncresult`.",
+                f"I can only edit my own messages. For someone else's post, ask them to edit it, then reply to it with `{prefix_for(ctx)}syncresult`.",
                 mention_author=False,
             )
             return
@@ -1558,8 +1554,7 @@ class PointsTable(commands.Cog):
             return
         if replied.author.id != self.bot.user.id:
             await ctx.reply(
-                "I can only edit my own messages. For someone else's post, ask them to "
-                "edit it, then reply to it with `+syncresult`.",
+                f"I can only edit my own messages. For someone else's post, ask them to edit it, then reply to it with `{prefix_for(ctx)}syncresult`.",
                 mention_author=False,
             )
             return
@@ -1591,8 +1586,7 @@ class PointsTable(commands.Cog):
         for typed, found in ((names[0], team_a), (names[1], team_b)):
             if found is None:
                 await ctx.reply(
-                    f"I couldn't find **{typed.strip()}** in `+setteamgroups`. "
-                    "Use the exact team name.",
+                    f"I couldn't find **{typed.strip()}** in `{prefix_for(ctx)}setteamgroups`. Use the exact team name.",
                     mention_author=False,
                 )
                 return
@@ -1686,8 +1680,7 @@ class PointsTable(commands.Cog):
         new_no = new_number.strip().lstrip("#")
         replied = await self._get_replied_message(ctx)
         if replied is None or not re.fullmatch(r"\w{1,10}", new_no):
-            await ctx.reply("Reply to the bot's result post, then run `+editmatchno <new number>`.\n"
-                            "Example: `+editmatchno 34`", mention_author=False)
+            await ctx.reply(f"Reply to the bot's result post, then run `{prefix_for(ctx)}editmatchno <new number>`.\nExample: `{prefix_for(ctx)}editmatchno 34`", mention_author=False)
             return
         if replied.guild is None or replied.guild.id != ctx.guild.id:
             await ctx.reply("The result message must be from this server.", mention_author=False)
@@ -1981,8 +1974,7 @@ class PointsTable(commands.Cog):
         result = parts[1].strip().upper() if len(parts) == 2 else ""
         if result not in ("W", "L"):
             await ctx.reply(
-                "**Usage:** `+addresult <team name> <W/L>` or reply to a result post "
-                "with `+addresult`.\nExample: `+addresult Team Alpha W`",
+                f'**Usage:** `{prefix_for(ctx)}addresult <team name> <W/L>` or reply to a result post with `{prefix_for(ctx)}addresult`.\nExample: `{prefix_for(ctx)}addresult Team Alpha W`',
                 mention_author=False,
             )
             return
@@ -1991,8 +1983,7 @@ class PointsTable(commands.Cog):
         if team is None:
             stage = get_active_stage(ctx.guild.id)
             where = f" **{stage[1]}**" if stage else ""
-            await ctx.reply(f"I couldn't find that team in{where} (`+setteamgroups`). "
-                            "Another stage? Use `+pointsstage <stage name>`.", mention_author=False)
+            await ctx.reply(f"I couldn't find that team in{where} (`{prefix_for(ctx)}setteamgroups`). Another stage? Use `{prefix_for(ctx)}pointsstage <stage name>`.", mention_author=False)
             return
 
         conn = connect_points_db()
@@ -2045,14 +2036,12 @@ class PointsTable(commands.Cog):
 
         stages = _stage_list(ctx.guild.id)
         if not stages:
-            await ctx.reply("No stages exist yet. Create one with `+createnewstage <name>`.", mention_author=False)
+            await ctx.reply(f'No stages exist yet. Create one with `{prefix_for(ctx)}createnewstage <name>`.', mention_author=False)
             return
         active = get_active_stage(ctx.guild.id)
         if not stage_name or not stage_name.strip():
             listing = " · ".join(f"**{n}**" if k == active[0] else n for k, n in stages)
-            await ctx.reply(f"Points stage: **{active[1]}**\nStages: {listing}\n"
-                            "Change it with `+pointsstage <stage name>`. "
-                            "(`+points <stage name>` shows any stage without changing it.)",
+            await ctx.reply(f'Points stage: **{active[1]}**\nStages: {listing}\nChange it with `{prefix_for(ctx)}pointsstage <stage name>`. (`{prefix_for(ctx)}points <stage name>` shows any stage without changing it.)',
                             mention_author=False)
             return
         if not await self._allowed(ctx):
@@ -2063,8 +2052,7 @@ class PointsTable(commands.Cog):
                             f"Stages: {', '.join(n for _, n in stages)}", mention_author=False)
             return
         set_active_stage(ctx.guild.id, stage[0])
-        await ctx.reply(f"✅ Points stage is now **{stage[1]}**. `+points`, `+setpt`, `+addresult` and "
-                        "`+syncresult` use it.", mention_author=False)
+        await ctx.reply(f'✅ Points stage is now **{stage[1]}**. `{prefix_for(ctx)}points`, `{prefix_for(ctx)}setpt`, `{prefix_for(ctx)}addresult` and `{prefix_for(ctx)}syncresult` use it.', mention_author=False)
 
     async def _design_pages(self, guild_id, group, guild=None):
         """[(label, png)] pages (10 teams each) of one group in the design of its ranking method."""
@@ -2122,8 +2110,7 @@ class PointsTable(commands.Cog):
         else:
             stage = get_active_stage(ctx.guild.id)
         if stage is None:
-            await ctx.reply("No stages or groups are configured. Run `+groupstyle` and "
-                            "`+setteamgroups` first.", mention_author=False)
+            await ctx.reply(f'No stages or groups are configured. Run `{prefix_for(ctx)}groupstyle` and `{prefix_for(ctx)}setteamgroups` first.', mention_author=False)
             return
         stage_key, stage_label = stage
         method_label = ranking.METHODS[self._group_method(ctx.guild.id, stage_key + "::")][0]
@@ -2132,8 +2119,7 @@ class PointsTable(commands.Cog):
 
         if not configured:
             await ctx.reply(
-                f"No groups are configured for **{stage_label}**. Run `+groupstyle {stage_label}` and "
-                f"`+setteamgroups {stage_label}` first.",
+                f'No groups are configured for **{stage_label}**. Run `{prefix_for(ctx)}groupstyle {stage_label}` and `{prefix_for(ctx)}setteamgroups {stage_label}` first.',
                 mention_author=False,
             )
             return
@@ -2164,7 +2150,7 @@ class PointsTable(commands.Cog):
 
         if not pages:
             await ctx.reply(
-                f"No group in **{stage_label}** has assigned teams yet. Run `+setteamgroups {stage_label}` first.",
+                f'No group in **{stage_label}** has assigned teams yet. Run `{prefix_for(ctx)}setteamgroups {stage_label}` first.',
                 mention_author=False,
             )
             return

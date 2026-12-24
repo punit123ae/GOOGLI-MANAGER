@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 import time
 
 from cogs.standings import ranking
+from cogs.shared.prefix_store import prefix_for
 
 DEFAULT_WIN, DEFAULT_LOSS, DEFAULT_TIE, DEFAULT_NR = 2, 0, 1, 1
 MAX_POINTS = 20
@@ -55,7 +56,8 @@ def can_configure(bot, guild, member):
 
 
 def setup_message(bot, guild, member):
-    return ADMIN_MESSAGE if can_configure(bot, guild, member) else MEMBER_MESSAGE
+    message = ADMIN_MESSAGE if can_configure(bot, guild, member) else MEMBER_MESSAGE
+    return message.replace("`+compsettings`", f"`{prefix_for(bot, guild)}compsettings`")
 
 
 @dataclass(frozen=True)

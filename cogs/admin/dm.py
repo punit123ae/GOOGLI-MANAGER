@@ -372,7 +372,9 @@ class DMExtension(commands.Cog):
         except discord.Forbidden:
             await ctx.reply("I don't have permission to send messages in that channel.", mention_author=False)
         except discord.HTTPException as exc:
-            await ctx.reply(f"Couldn't send the message: {exc}", mention_author=False)
+            import logging
+            logging.getLogger(__name__).exception("admin/dm request failed")
+            await ctx.reply("Message not sent. Check the channel permissions and try again.", mention_author=False)
 
 
 

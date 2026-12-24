@@ -502,7 +502,7 @@ class Scheduling(commands.Cog):
     @app_commands.describe(channel="Channel where match IDs and admin details are logged")
     async def set_match_logs(self, interaction: discord.Interaction, channel: discord.TextChannel):
         if not await command_allowed(interaction, "set_match_logs"):
-            await interaction.response.send_message("**Permission required.** Ask a server administrator to grant you access to this command.", ephemeral=True)
+            await interaction.response.send_message('**Permission denied.** Ask a server admin for access.', ephemeral=True)
             return
         self.db.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
@@ -529,7 +529,7 @@ class Scheduling(commands.Cog):
                 await interaction.response.send_message("This match preview must be confirmed by the administrator who created it.", ephemeral=True)
                 return False
             if not await command_allowed(interaction, "match_schedule"):
-                await interaction.response.send_message("**Permission required.** Ask a server administrator to grant you access to this command.", ephemeral=True)
+                await interaction.response.send_message('**Permission denied.** Ask a server admin for access.', ephemeral=True)
                 return False
             return True
 
@@ -655,7 +655,7 @@ class Scheduling(commands.Cog):
     )
     async def match_schedule(self, interaction: discord.Interaction, team_a: discord.Role, team_b: discord.Role, channel: discord.TextChannel, date: str, time: str):
         if not await command_allowed(interaction, "match_schedule"):
-            await interaction.response.send_message("**Permission required.** Ask a server administrator to grant you access to this command.", ephemeral=True)
+            await interaction.response.send_message('**Permission denied.** Ask a server admin for access.', ephemeral=True)
             return
         if team_a.id == team_b.id:
             await interaction.response.send_message("Select two different team roles before continuing.", ephemeral=True)
@@ -686,7 +686,7 @@ class Scheduling(commands.Cog):
     @app_commands.command(name="match_list", description="List scheduled matches.")
     async def match_list(self, interaction: discord.Interaction):
         if not await command_allowed(interaction, "match_list"):
-            await interaction.response.send_message("**Permission required.** Ask a server administrator to grant you access to this command.", ephemeral=True)
+            await interaction.response.send_message('**Permission denied.** Ask a server admin for access.', ephemeral=True)
             return
         rows = self.db.execute(
             "SELECT * FROM matches WHERE guild_id = ? AND status = 'scheduled' ORDER BY start_time ASC LIMIT 20",
@@ -710,11 +710,11 @@ class Scheduling(commands.Cog):
     @app_commands.describe(match_id="Match ID from the logs channel")
     async def match_info(self, interaction: discord.Interaction, match_id: str):
         if not await command_allowed(interaction, "match_info"):
-            await interaction.response.send_message("**Permission required.** Ask a server administrator to grant you access to this command.", ephemeral=True)
+            await interaction.response.send_message('**Permission denied.** Ask a server admin for access.', ephemeral=True)
             return
         row = self.get_match(match_id)
         if not row or row["guild_id"] != interaction.guild_id:
-            await interaction.response.send_message("**Match not found.** Check the match ID and try again.", ephemeral=True)
+            await interaction.response.send_message('**Match not found.** Check the match ID.', ephemeral=True)
             return
         team_a = interaction.guild.get_role(row["team_a_id"])
         team_b = interaction.guild.get_role(row["team_b_id"])
@@ -730,11 +730,11 @@ class Scheduling(commands.Cog):
     @app_commands.describe(match_id="Match ID from the logs channel")
     async def match_delete(self, interaction: discord.Interaction, match_id: str):
         if not await command_allowed(interaction, "match_delete"):
-            await interaction.response.send_message("**Permission required.** Ask a server administrator to grant you access to this command.", ephemeral=True)
+            await interaction.response.send_message('**Permission denied.** Ask a server admin for access.', ephemeral=True)
             return
         row = self.get_match(match_id)
         if not row or row["guild_id"] != interaction.guild_id:
-            await interaction.response.send_message("**Match not found.** Check the match ID and try again.", ephemeral=True)
+            await interaction.response.send_message('**Match not found.** Check the match ID.', ephemeral=True)
             return
         if row["status"] != "scheduled":
             await interaction.response.send_message(f"This match is already `{row['status']}` and cannot be cancelled.", ephemeral=True)

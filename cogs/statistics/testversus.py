@@ -5,6 +5,7 @@
 
 Owner or whitelisted roles only (whitelist the command names above). Pages are drawn when opened.
 """
+from cogs.shared.prefix_store import prefix_for
 import asyncio
 import io
 import re
@@ -63,7 +64,7 @@ class VersusView(discord.ui.View):
     async def interaction_check(self, interaction):
         if interaction.user.id == self.owner_id:
             return True
-        await interaction.response.send_message("Only the person who ran the command can switch pages.", ephemeral=True)
+        await interaction.response.send_message('Open your own report to switch pages.', ephemeral=True)
         return False
 
     async def on_timeout(self):
@@ -132,7 +133,7 @@ class TestVersus(commands.Cog):
         if len(parts) == 1:
             own = self._team_of(cog, ctx.guild.id, ctx.author.id)
             if own is None:
-                await ctx.send("Give two teams: `+testcompareteams Team A | Team B`.")
+                await ctx.send(f'Give two teams: `{prefix_for(ctx)}testcompareteams Team A | Team B`.')
                 return
             found.append(own)
         for query in parts[:2]:

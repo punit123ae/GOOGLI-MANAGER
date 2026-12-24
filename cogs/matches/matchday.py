@@ -14,6 +14,7 @@
 Times are India time (IST) unless the captain names another timezone.
 """
 
+from cogs.shared.prefix_store import prefix_for
 import re
 import sqlite3
 import time
@@ -341,14 +342,13 @@ class MatchDay(commands.Cog):
         if role is None:
             current = self._confirm_role_id(ctx.guild.id)
             text = (f"Confirmation role: <@&{current}>" if current else "No confirmation role is set.")
-            await ctx.reply(text + "\nUsage: `+setconfirmrole <role ID or name>` (an ID/name doesn't ping the role)",
+            await ctx.reply(text + f"\n**Usage:** `{prefix_for(ctx)}setconfirmrole <role ID or name>`",
                             mention_author=False, allowed_mentions=none)
             return
         self.db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
                         (f"matchday_confirm_role_{ctx.guild.id}", str(role.id)))
         self.db.commit()
-        await ctx.reply(f"✅ Confirmation role set to {role.mention}. When both captains agree on a time I'll "
-                        "lock the stadium and show this role Yes/No buttons (no ping).",
+        await ctx.reply(f"**Confirmation role saved:** {role.mention}.",
                         mention_author=False, allowed_mentions=none)
 
     async def _fetch_replied(self, ctx):
@@ -450,7 +450,7 @@ class MatchDay(commands.Cog):
 
         if ctx.message.reference is None:
             await ctx.reply(
-                "Reply to the fixtures embed/message with `+forceannounce <time>`.",
+                f'Reply to the fixtures embed/message with `{prefix_for(ctx)}forceannounce <time>`.',
                 mention_author=False,
                 allowed_mentions=none,
             )
@@ -468,7 +468,7 @@ class MatchDay(commands.Cog):
         times = extract_times(when_text)
         if not times:
             await ctx.reply(
-                "Give me a valid time, for example: `+forceannounce 8 pm`, `+forceannounce 8:15 pm` or `+forceannounce tomorrow 8 pm`.",
+                f'Give me a valid time, for example: `{prefix_for(ctx)}forceannounce 8 pm`, `{prefix_for(ctx)}forceannounce 8:15 pm` or `{prefix_for(ctx)}forceannounce tomorrow 8 pm`.',
                 mention_author=False,
                 allowed_mentions=none,
             )
@@ -503,7 +503,7 @@ class MatchDay(commands.Cog):
                 round_no = single.get("round_no") or round_no
             else:
                 await ctx.reply(
-                    "I couldn't detect a match in that message/embed. For an individual match embed, it must contain `Team A` vs `Team B` and both teams must be registered with team roles.",
+                    "**Match not found.** Reply to a `Team A vs Team B` message with both teams registered.",
                     mention_author=False,
                     allowed_mentions=none,
                 )
@@ -651,8 +651,7 @@ class MatchDay(commands.Cog):
             return
         none = discord.AllowedMentions.none()
         if ctx.message.reference is None:
-            await ctx.reply("Reply to the fixtures message with `+openmatch` "
-                            "(or `+openmatch <match number>` for a single match).",
+            await ctx.reply(f'Reply to the fixtures message with `{prefix_for(ctx)}openmatch` (or `{prefix_for(ctx)}openmatch <match number>` for a single match).',
                             mention_author=False, allowed_mentions=none)
             return
         replied = await self._fetch_replied(ctx)

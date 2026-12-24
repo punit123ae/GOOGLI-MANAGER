@@ -13,6 +13,7 @@ Tie-breaker rule: when teams are level on points at the cut and there are fewer 
 teams play a round-robin among themselves (each team once against each other), most wins goes through, and
 a new round is played if teams are still level. The maths is in qualify_engine.py.
 """
+from cogs.shared.prefix_store import prefix_for
 import asyncio
 import io
 import sqlite3
@@ -631,7 +632,7 @@ class Qualify(commands.Cog):
         else:
             row = core._membership(ctx.guild.id, ctx.author.id)
             if not row:
-                return await ctx.reply("You're not on a team. Use `+qualify <team name>`.", mention_author=False)
+                return await ctx.reply(f"You're not on a team. Use `{prefix_for(ctx)}qualify <team name>`.", mention_author=False)
         from cogs.tournaments import tournament_bridge as bridge
         current=bridge.active(self.bot,ctx.guild.id)
         if current:
@@ -659,7 +660,7 @@ class Qualify(commands.Cog):
                 await loading.delete()
             except Exception:
                 pass
-            await ctx.send(f"I couldn't work out the qualification chances: `{type(exc).__name__}: {exc}`")
+            await ctx.send("**Qualification report unavailable.** Try again later or contact bot staff.")
 
     @commands.command(name="qualifydebug")
     @commands.guild_only()
@@ -786,8 +787,7 @@ class Qualify(commands.Cog):
                 lines.append("The active tournament uses its configured qualification rules. Change them during +auto Setup; no legacy settings changed.")
             return await bridge.send_lines(ctx,lines or ["No league stages in the active tournament."])
         if spots is None:
-            return await ctx.reply(f"**{self.spots(ctx.guild.id)}** team(s) qualify from each group. "
-                                   "Change it with `+qualifyspots <number>`.", mention_author=False)
+            return await ctx.reply(f'**{self.spots(ctx.guild.id)}** team(s) qualify from each group. Change it with `{prefix_for(ctx)}qualifyspots <number>`.', mention_author=False)
         if not await owner_or_whitelisted(ctx, command_name="qualifyspots", app_owner=True):
             return await ctx.reply("Only the bot owner or a role whitelisted for this command can use it.",
                                    mention_author=False)

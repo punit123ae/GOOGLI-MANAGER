@@ -12,7 +12,7 @@ from discord.ext import commands
 from dotenv import load_dotenv
 
 import cogs.shared.ratelimit_guard  # noqa: F401  (paces HTTP requests; discord.py handles native rate limits)
-from cogs.shared.prefix_store import DEFAULT_PREFIX, PrefixStore
+from cogs.shared.prefix_store import DEFAULT_PREFIX, PrefixStore, prefix_for
 from cogs.admin.utility import BOT_OWNER_ID as MAIN_OWNER_ID     # the one real owner: the only person the bot answers in DMs
 
 try:   # fewer glibc memory arenas: image threads otherwise each keep their own pile of freed memory
@@ -306,11 +306,14 @@ async def on_command_error(ctx, error):
     if isinstance(error, commands.CheckFailure):
         return
     if isinstance(error, commands.UserInputError):
-        message = "Invalid or missing command arguments. Check +help for usage."
+        name = ctx.command.qualified_name if ctx.command else "help"
+        signature = ctx.command.signature if ctx.command else ""
+        usage = f"{prefix_for(ctx)}{name}" + (f" {signature}" if signature else "")
+        message = f"**Check the command format.**\n`{usage}`\nFor help: `{prefix_for(ctx)}help`."
     elif isinstance(error, commands.CommandOnCooldown):
-        message = f"This command is on cooldown. Try again in {error.retry_after:.1f}s."
+        message = f"Try again in **{error.retry_after:.1f}s**."
     else:
-        message = "The command failed. Please report it to bot staff."
+        message = "**Something went wrong.** Try again; if it keeps happening, contact bot staff."
         original = getattr(error, "original", error)
         for frame in traceback.extract_tb(original.__traceback__):
             print(f"[command error] {Path(frame.filename).name}:{frame.lineno} in {frame.name}", flush=True)

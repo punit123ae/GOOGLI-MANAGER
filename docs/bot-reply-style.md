@@ -11,3 +11,7 @@ Use clear, natural, task-specific wording. A short reply is better than a decora
 - Use copy-only changes for response polish. Do not change scoring, storage, permissions, command registration, or workflow logic as part of a wording edit. Record newly encountered bugs separately if the task is copy-only.
 
 Review replies with missing inputs, invalid names, denied permissions, expired interactions, and successful actions.
+
+- Keep routine success confirmations to one or two lines. Put detailed behavior in command help; include a longer note only for destructive actions, significant side effects or actionable warnings. For example, `setteamrole` confirms the team, assigned role and copyable role ID without repeating the automatic role rules.
+- Use `cogs.shared.prefix_store.prefix_for` for command hints in replies and interaction callbacks. Use the configured prefix, not the invocation prefix (which may be a bot mention).
+- Log unexpected exceptions privately; user-facing messages should describe the failure and next step. Retain specific, safe validation explanations.

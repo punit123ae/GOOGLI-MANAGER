@@ -469,7 +469,7 @@ class Similar(commands.Cog):
         """Who plays most like you (or @player)? Closest teammate and rival too."""
         compare = self.compare
         if compare is None:
-            await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
+            await ctx.reply('Team data is unavailable. Try again shortly.', mention_author=False)
             return
         member = member or ctx.author
         wait = on_cooldown(ctx.author.id)

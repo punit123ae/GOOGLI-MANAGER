@@ -1,7 +1,8 @@
 import sqlite3
 import unittest
+from types import SimpleNamespace
 
-from cogs.shared.prefix_store import DEFAULT_PREFIX, PrefixStore, validate
+from cogs.shared.prefix_store import DEFAULT_PREFIX, PrefixStore, validate, prefix_for
 
 
 class ValidateTests(unittest.TestCase):
@@ -33,6 +34,38 @@ class StoreTests(unittest.TestCase):
     def test_persists_across_instances(self):
         self.store.set(1, "g!")
         self.assertEqual(PrefixStore(self.db).get(1), "g!")
+
+    def test_context_and_interaction_use_guild_prefix(self):
+        self.store.set(1, "g!")
+        guild = SimpleNamespace(id=1)
+        bot = SimpleNamespace(prefix_store=self.store)
+        self.assertEqual(prefix_for(SimpleNamespace(bot=bot, guild=guild, prefix="@bot ")), "g!")
+        self.assertEqual(prefix_for(SimpleNamespace(client=bot, guild=guild)), "g!")
+        self.assertEqual(prefix_for(bot, guild), "g!")
+        self.assertEqual(prefix_for(SimpleNamespace(bot=bot, guild=None)), DEFAULT_PREFIX)
+
+    def test_failed_commit_keeps_cache_and_storage_consistent(self):
+        class FailingCommit(sqlite3.Connection):
+            fail = False
+
+            def commit(self):
+                if self.fail:
+                    raise sqlite3.OperationalError("simulated write failure")
+                return super().commit()
+
+        db = sqlite3.connect(":memory:", factory=FailingCommit)
+        self.addCleanup(db.close)
+        store = PrefixStore(db)
+        store.set(1, "g!")
+        db.fail = True
+        for prefix in ("!", DEFAULT_PREFIX):
+            with self.assertRaises(sqlite3.OperationalError):
+                store.set(1, prefix)
+            self.assertEqual(store.get(1), "g!")
+            self.assertEqual(db.execute("SELECT prefix FROM guild_prefixes WHERE guild_id=1").fetchone()[0], "g!")
+        db.fail = False
+        store.set(1, "!")
+        self.assertEqual(store.get(1), "!")
 
     def test_setting_default_clears_row(self):
         self.store.set(1, "!")

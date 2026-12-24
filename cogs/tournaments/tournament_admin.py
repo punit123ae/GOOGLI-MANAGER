@@ -1,6 +1,7 @@
 """One-command, independent tournament administration dashboard."""
 from __future__ import annotations
 
+from cogs.shared.prefix_store import prefix_for
 import asyncio
 from io import BytesIO
 import sqlite3
@@ -804,7 +805,7 @@ class Dashboard(discord.ui.View):
         if (interaction.user.id == self.owner_id and interaction.guild_id == self.guild_id
                 and await staff(self.cog.bot,interaction.user,interaction.guild,interaction.channel_id)):
             return True
-        await interaction.response.send_message("This dashboard belongs to another administrator. Use `+auto` with **Manage Server** permission to open your own.",ephemeral=True)
+        await interaction.response.send_message(f'This dashboard belongs to another administrator. Use `{prefix_for(interaction)}auto` with **Manage Server** permission to open your own.',ephemeral=True)
         return False
 
     @discord.ui.button(label="Modes",style=discord.ButtonStyle.primary,row=0)
@@ -867,7 +868,7 @@ class StaffView(discord.ui.View):
         ok=(interaction.user.id==self.owner and interaction.guild_id==self.guild
             and await staff(self.cog.bot,interaction.user,interaction.guild,interaction.channel_id))
         if not ok:
-            await interaction.response.send_message("This dashboard belongs to another requester. Run `+auto` to open your own.",ephemeral=True)
+            await interaction.response.send_message(f'This dashboard belongs to another requester. Run `{prefix_for(interaction)}auto` to open your own.',ephemeral=True)
         return ok
 
 

@@ -128,7 +128,7 @@ class PlayingXI(commands.Cog):
         """
         compare, core = self.compare, self.bot.get_cog("TeamRegistration")
         if compare is None or core is None:
-            await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
+            await ctx.reply('Team data is unavailable. Try again shortly.', mention_author=False)
             return None
         parts = [p.strip() for p in re.split(r"\s*\|\s*|\s+vs\.?\s+", query, flags=re.I) if p.strip()]
         if mode == "one":
@@ -241,7 +241,7 @@ class PlayingXI(commands.Cog):
     async def dream_command(self, ctx):
         """The best XI of the whole server, picked from every team's players."""
         if self.compare is None:
-            return await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
+            return await ctx.reply('Team data is unavailable. Try again shortly.', mention_author=False)
         wait = on_cooldown(ctx.author.id)
         if wait:
             return await ctx.reply(f"Please wait {wait:.0f}s before drawing another image.", mention_author=False)
