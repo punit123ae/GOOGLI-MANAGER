@@ -177,6 +177,7 @@ class WebsiteSync(commands.Cog):
                     if status!=200: log.warning('Website sync failed for enabled guild: HTTP %s',status)
                     else: log.info('Website sync complete for enabled guild')
                 except (sqlite3.Error,OSError,ValueError,aiohttp.ClientError,asyncio.TimeoutError): log.exception('Website sync failed for enabled guild')
+                except Exception: log.exception('Website sync failed unexpectedly for enabled guild')  # keep the loop alive
     @sync.before_loop
     async def before_sync(self): await self.bot.wait_until_ready()
 

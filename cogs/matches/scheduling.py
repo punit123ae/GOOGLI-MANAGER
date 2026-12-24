@@ -488,7 +488,11 @@ class Scheduling(commands.Cog):
         for row in rows:
             guild = self.bot.get_guild(row["guild_id"])
             if guild:
-                await self.start_match(guild, row)
+                # One failing match must not stop the loop (and every later match) for good.
+                try:
+                    await self.start_match(guild, row)
+                except Exception:
+                    traceback.print_exc()
         try:
             await self.expire_prompts()
         except Exception:
