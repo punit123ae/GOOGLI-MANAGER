@@ -1232,7 +1232,10 @@ class PointsTable(commands.Cog):
         if winner["team_name_key"] == loser["team_name_key"]:
             return "error", match_no, winner_name, loser_name, "both teams resolved to the same team"
 
-        status = self._record_match(guild_id, user_id, match_no, winner, loser, resync, guard)
+        try:
+            status = self._record_match(guild_id, user_id, match_no, winner, loser, resync, guard)
+        except sqlite3.IntegrityError as exc:       # nothing was committed: report it, keep a bulk sync running
+            return "conflict", match_no, winner["team_name"], loser["team_name"], str(exc)
         detail = None
         if status == "conflict":
             old_w, old_l = self._stored_match_teams(guild_id, match_no)
@@ -1280,7 +1283,7 @@ class PointsTable(commands.Cog):
                 f"{detail}\nReply to the actual match-result post.", mention_author=False
             )
             return
-        if status == "error":
+        if status in ("error", "conflict"):
             await ctx.reply(f"Match **{match_no}**: {detail}.", mention_author=False)
             return
         if status == "duplicate":
@@ -1496,7 +1499,7 @@ class PointsTable(commands.Cog):
         status, _m, winner_name, loser_name, detail = self._process_result_text(
             ctx.guild.id, ctx.author.id, new_content, True
         )
-        if status in ("error", "skip"):
+        if status in ("error", "skip", "conflict"):
             await ctx.reply(
                 f"Nothing changed - match **{match_no}**: {detail}.", mention_author=False
             )
@@ -1633,7 +1636,7 @@ class PointsTable(commands.Cog):
         status, _m, winner_name, loser_name, detail = self._process_result_text(
             ctx.guild.id, ctx.author.id, new_content, True
         )
-        if status in ("error", "skip"):
+        if status in ("error", "skip", "conflict"):
             await ctx.reply(
                 f"Nothing changed - match **{match_no}**: {detail}.", mention_author=False
             )

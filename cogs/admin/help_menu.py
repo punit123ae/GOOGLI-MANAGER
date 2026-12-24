@@ -168,8 +168,6 @@ CURATED = {
                      "+reservematch", WHITELIST),
     "reservelist": ("Reserves", "Show all reserved matches, 10 per page.",
                     "+reservelist", EVERYONE),
-    "reservestatus": ("Reserves", "Show one team's reservations and how many it has left.",
-                      "+reservestatus <team name>", EVERYONE),
     "deletereserve": ("Reserves", "Delete one reservation by its number (asks for confirmation).",
                       "+deletereserve <match number>", WHITELIST),
     "deleteallreserves": ("Reserves", "Delete every reservation and restart numbering at 1.",
