@@ -2374,8 +2374,25 @@ class ResetServerStatsView(discord.ui.View):
                    )""",
                 (self.guild_id,),
             )
+            self.cog.db.execute(
+                """DELETE FROM player_match_fielding
+                   WHERE source_message_id IN (
+                       SELECT source_message_id FROM stats_imports WHERE guild_id = ?
+                   )""",
+                (self.guild_id,),
+            )
             result = self.cog.db.execute(
                 "DELETE FROM stats_imports WHERE guild_id = ?",
+                (self.guild_id,),
+            )
+            # Cached leaderboards are keyed on this revision.
+            self.cog.db.execute(
+                "CREATE TABLE IF NOT EXISTS lb_stats_revision "
+                "(guild_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0)"
+            )
+            self.cog.db.execute(
+                "INSERT INTO lb_stats_revision (guild_id, revision) VALUES (?, 1) "
+                "ON CONFLICT(guild_id) DO UPDATE SET revision = revision + 1",
                 (self.guild_id,),
             )
         deleted_matches = result.rowcount
@@ -3025,6 +3042,9 @@ class Stats(commands.Cog):
                 """,
                 (source_id, guild_id, imported_by, datetime.now(timezone.utc).timestamp(), competition),
             )
+            # The import row is new, so any detail rows for it are leftovers of an earlier reset.
+            for table in ("player_match_fielding", "match_teams"):
+                self.db.execute(f"DELETE FROM {table} WHERE source_message_id = ?", (source_id,))
             self.db.executemany(
                 """
                 INSERT INTO player_match_stats
