@@ -376,7 +376,7 @@ class Awards(commands.Cog):
     async def awards(self, ctx):
         """Season awards: Orange Cap, Purple Cap, MVP, Golden Gloves, Rising Star, Most Improved..."""
         if self.compare is None:
-            await ctx.reply("The team system isn't loaded right now.", mention_author=False)
+            await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
             return
         wait = on_cooldown(ctx.author.id)
         if wait:
@@ -396,7 +396,7 @@ class Awards(commands.Cog):
                 await loading.delete()
             except Exception:
                 pass
-            await ctx.send("I couldn't build the awards. Check the bot logs.")
+            await ctx.send("**Awards unavailable.** Try again shortly or contact bot staff.")
 
 
 async def setup(bot):

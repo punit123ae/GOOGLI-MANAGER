@@ -36,7 +36,7 @@ class TeamCommandsA:
             (ctx.guild.id, ctx.author.id),
         ).fetchone()
         if team is None:
-            await ctx.reply("Only an approved team captain can use this command.", mention_author=False)
+            await ctx.reply("**Captain-only command.** You must be the captain of an approved team.", mention_author=False)
             return
 
         setting = self.db.execute(
@@ -87,7 +87,7 @@ class TeamCommandsA:
     async def set_ping_cooldown(self, ctx, seconds: int):
         """Configure the per-team ping cooldown; server owner only."""
         if ctx.author.id != ctx.guild.owner_id and not is_bot_owner_id(self.bot, ctx.author.id):
-            await ctx.reply("Only the server owner or bot owner can use this command.", mention_author=False)
+            await ctx.reply("**Owner-only command.** Only the server owner or bot owner can change this setting.", mention_author=False)
             return
         if seconds < 0 or seconds > 86400:
             await ctx.reply("Choose a cooldown from **0 to 86400 seconds**. Use `0` to disable it.", mention_author=False)
@@ -108,20 +108,20 @@ class TeamCommandsA:
     @commands.guild_only()
     async def set_base_role(self, ctx, role_id: str):
         if not await self._command_allowed(ctx, "setbaserole"):
-            await ctx.reply("You are not allowed to use this command.", mention_author=False)
+            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
             return
         match = re.fullmatch(r"<@&?(\d+)>|([0-9]+)", role_id.strip())
         if not match:
-            await ctx.reply("Usage: `+setbaserole ROLE_ID` (a role mention also works).", mention_author=False)
+            await ctx.reply("**Usage:** `+setbaserole ROLE_ID` (a role mention also works).", mention_author=False)
             return
         rid = int(match.group(1) or match.group(2))
         role = ctx.guild.get_role(rid)
         if role is None:
-            await ctx.reply("That role ID doesn't exist in this server.", mention_author=False)
+            await ctx.reply("**Role not found.** Use a role mention or a numeric role ID from this server.", mention_author=False)
             return
         me = ctx.guild.me
         if not me or not me.guild_permissions.manage_roles or role >= me.top_role:
-            await ctx.reply("I can't manage that role. Give me Manage Roles and move my highest role above it.", mention_author=False)
+            await ctx.reply("**Role hierarchy issue.** Give the bot **Manage Roles** and move its highest role above the selected role.", mention_author=False)
             return
         self.db.execute(
             "INSERT INTO team_base_role_settings(guild_id, role_id) VALUES(?, ?) "
@@ -135,7 +135,7 @@ class TeamCommandsA:
     @commands.guild_only()
     async def sync_base_role(self, ctx):
         if not await self._command_allowed(ctx, "syncbaserole"):
-            await ctx.reply("You are not allowed to use this command.", mention_author=False)
+            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
             return
         setting = self.db.execute(
             "SELECT role_id FROM team_base_role_settings WHERE guild_id=?", (ctx.guild.id,)
@@ -225,7 +225,7 @@ class TeamCommandsA:
     async def set_team_name(self, ctx, *, names: str):
         """Rename an approved team. Team names may contain spaces."""
         if not await self._command_allowed(ctx, "setteamname"):
-            await ctx.reply("You are not allowed to use this command.", mention_author=False)
+            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
             return
 
         raw = " ".join(names.strip().split())
@@ -250,13 +250,13 @@ class TeamCommandsA:
 
         if team is None or not new_name:
             await ctx.reply(
-                "Usage: `+setteamname <current team name> <new team name>\n"
+                "**Usage:** `+setteamname <current team name> <new team name>`\n"
                 "Example: `+setteamname Dark Spectors Dark Specters`",
                 mention_author=False,
             )
             return
         if len(new_name) > 50:
-            await ctx.reply("Team names must be between 1 and 50 characters.", mention_author=False)
+            await ctx.reply("Team names must contain **1–50 characters**.", mention_author=False)
             return
         new_key = self._key(new_name)
         if new_key == team["name_key"]:
@@ -264,7 +264,7 @@ class TeamCommandsA:
             return
         existing = self._team(ctx.guild.id, new_name)
         if existing and int(existing["id"]) != int(team["id"]):
-            await ctx.reply("A team with that name already exists or is pending approval.", mention_author=False)
+            await ctx.reply("That team name is already registered or awaiting approval. Choose a different name.", mention_author=False)
             return
         try:
             self.db.execute(
@@ -274,7 +274,7 @@ class TeamCommandsA:
             self.db.commit()
         except sqlite3.IntegrityError:
             self.db.rollback()
-            await ctx.reply("A team with that name already exists or is pending approval.", mention_author=False)
+            await ctx.reply("That team name is already registered or awaiting approval. Choose a different name.", mention_author=False)
             return
 
         old_name = team["name"]
@@ -291,7 +291,7 @@ class TeamCommandsA:
     @commands.guild_only()
     async def set_max_players(self, ctx, maximum: int):
         if not await self._command_allowed(ctx, "setmaxplayers"):
-            await ctx.reply("You are not allowed to use this command.", mention_author=False)
+            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
             return
         if not 1 <= maximum <= 100:
             await ctx.reply("Choose a maximum between 1 and 100 players per team.", mention_author=False)
@@ -311,15 +311,15 @@ class TeamCommandsA:
     @commands.guild_only()
     async def set_captain(self, ctx, target: str, *, team_name: str):
         if not await self._command_allowed(ctx, "setcaptain"):
-            await ctx.reply("You are not allowed to use this command.", mention_author=False)
+            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
             return
         team = self._team(ctx.guild.id, team_name)
         if not team or team["status"] != "approved":
-            await ctx.reply("I couldn't find an approved team with that name.", mention_author=False)
+            await ctx.reply("**Team not found.** Check the spelling and use the registered team name.", mention_author=False)
             return
         member = await self._get_member(ctx.guild, target)
         if member is None:
-            await ctx.reply("I couldn't find that server member. Use a mention, username, or ID.", mention_author=False)
+            await ctx.reply("**Member not found.** Mention the member, enter their username or paste their Discord user ID.", mention_author=False)
             return
         if member.id == team["captain_id"]:
             await ctx.reply(f"{member.name} is already the captain of **{team['name']}**.", mention_author=False)
@@ -352,20 +352,20 @@ class TeamCommandsA:
     @commands.guild_only()
     async def set_team_role(self, ctx, *, arguments: str):
         if not await self._command_allowed(ctx, "setteamrole"):
-            await ctx.reply("You are not allowed to use this command.", mention_author=False)
+            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
             return
         parts = arguments.rsplit(maxsplit=1)
         if len(parts) != 2 or not parts[1].isdigit():
-            await ctx.reply("Usage: `+setteamrole Team Name ROLE_ID`", mention_author=False)
+            await ctx.reply("**Usage:** `+setteamrole Team Name ROLE_ID`", mention_author=False)
             return
         team_name, role_id_text = parts
         team = self._team(ctx.guild.id, team_name)
         if not team or team["status"] != "approved":
-            await ctx.reply("I couldn't find an approved team with that name.", mention_author=False)
+            await ctx.reply("**Team not found.** Check the spelling and use the registered team name.", mention_author=False)
             return
         role = ctx.guild.get_role(int(role_id_text))
         if role is None:
-            await ctx.reply("That role ID doesn't exist in this server.", mention_author=False)
+            await ctx.reply("**Role not found.** Use a role mention or a numeric role ID from this server.", mention_author=False)
             return
         self.db.execute(
             "INSERT INTO team_role_settings(team_id,role_id,enabled) VALUES(?,?,1) "
@@ -387,7 +387,7 @@ class TeamCommandsA:
     async def list_approved_team_roles(self, ctx):
         """List configured roles for all approved teams, showing role IDs without pinging."""
         if not await self._command_allowed(ctx, "teamroles"):
-            await ctx.reply("You are not allowed to use this command.", mention_author=False)
+            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
             return
         teams = self.db.execute(
             "SELECT * FROM registered_teams WHERE guild_id=? AND status='approved' ORDER BY name COLLATE NOCASE",
@@ -438,7 +438,7 @@ class TeamCommandsA:
     async def sync_team_roles(self, ctx):
         """Give existing team members their configured team roles when missing."""
         if not await self._command_allowed(ctx, "syncteamroles"):
-            await ctx.reply("You are not allowed to use this command.", mention_author=False)
+            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
             return
         guild = ctx.guild
         global_setting = self.db.execute(
@@ -568,11 +568,11 @@ class TeamCommandsA:
     @commands.guild_only()
     async def toggle_feature(self, ctx, feature: str):
         if not await self._command_allowed(ctx, "toggle"):
-            await ctx.reply("You are not allowed to use this command.", mention_author=False)
+            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
             return
         feature = feature.casefold()
         if feature not in ("jointeam", "leaveteam", "createteam"):
-            await ctx.reply("Usage: `+toggle jointeam`, `+toggle leaveteam`, or `+toggle createteam`.", mention_author=False)
+            await ctx.reply("**Usage:** `+toggle jointeam`, `+toggle leaveteam`, or `+toggle createteam`.", mention_author=False)
             return
         value = 0 if self._feature_enabled(ctx.guild.id, feature) else 1
         self.db.execute(
@@ -587,7 +587,7 @@ class TeamCommandsA:
     @commands.guild_only()
     async def delete_all_teams(self, ctx):
         if not await self._command_allowed(ctx, "deleteallteams"):
-            await ctx.reply("You are not allowed to use this command.", mention_author=False)
+            await ctx.reply("**Permission required.** Ask a server administrator to grant you access to this command.", mention_author=False)
             return
         count = self.db.execute("SELECT COUNT(*) FROM registered_teams WHERE guild_id=?", (ctx.guild.id,)).fetchone()[0]
         if not count:

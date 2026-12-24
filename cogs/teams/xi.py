@@ -23,8 +23,8 @@ from cogs.statistics.h2h import ImagePager, fetch_avatar, on_cooldown, render_pn
 from cogs.rendering.dream_image import render_dream_page
 from cogs.rendering.xi_image import render_cxi_page, render_xi_page
 
-USAGE_XI = "Usage: `+xi` (your team) or `+xi <team name>`."
-USAGE_CXI = "Usage: `+cxi <team>` (your team against it) or `+cxi <team> | <team>`."
+USAGE_XI = "**Usage:** `+xi` (your team) or `+xi <team name>`."
+USAGE_CXI = "**Usage:** `+cxi <team>` (your team against it) or `+cxi <team> | <team>`."
 
 
 class PlayingXI(commands.Cog):
@@ -128,7 +128,7 @@ class PlayingXI(commands.Cog):
         """
         compare, core = self.compare, self.bot.get_cog("TeamRegistration")
         if compare is None or core is None:
-            await ctx.reply("The team system isn't loaded right now.", mention_author=False)
+            await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
             return None
         parts = [p.strip() for p in re.split(r"\s*\|\s*|\s+vs\.?\s+", query, flags=re.I) if p.strip()]
         if mode == "one":
@@ -241,7 +241,7 @@ class PlayingXI(commands.Cog):
     async def dream_command(self, ctx):
         """The best XI of the whole server, picked from every team's players."""
         if self.compare is None:
-            return await ctx.reply("The team system isn't loaded right now.", mention_author=False)
+            return await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
         wait = on_cooldown(ctx.author.id)
         if wait:
             return await ctx.reply(f"Please wait {wait:.0f}s before drawing another image.", mention_author=False)
@@ -262,7 +262,7 @@ class PlayingXI(commands.Cog):
                 await loading.delete()
             except Exception:
                 pass
-            await ctx.send("I couldn't build the dream XI. Check the bot logs.")
+            await ctx.send("**Dream XI unavailable.** Try again shortly or contact bot staff.")
 
 
     @commands.command(name="xi", aliases=["bestxi", "playingxi"])
@@ -291,7 +291,7 @@ class PlayingXI(commands.Cog):
                 await loading.delete()
             except Exception:
                 pass
-            await ctx.send("I couldn't build the XI. Check the bot logs.")
+            await ctx.send("**Lineup unavailable.** Try again shortly or contact bot staff.")
 
     @commands.command(name="cxi", aliases=["comparexi", "xivs"])
     @commands.guild_only()
@@ -301,7 +301,7 @@ class PlayingXI(commands.Cog):
         if not found:
             return
         if int(found[0]["id"]) == int(found[1]["id"]):
-            await ctx.reply("Pick two different teams.", mention_author=False)
+            await ctx.reply("Choose two different teams for the comparison.", mention_author=False)
             return
         wait = on_cooldown(ctx.author.id)
         if wait:
@@ -323,7 +323,7 @@ class PlayingXI(commands.Cog):
                 await loading.delete()
             except Exception:
                 pass
-            await ctx.send("I couldn't compare the XIs. Check the bot logs.")
+            await ctx.send("**Lineup comparison unavailable.** Try again shortly or contact bot staff.")
 
 
 async def setup(bot):

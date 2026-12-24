@@ -149,7 +149,7 @@ class Competitions(commands.Cog):
         action=action.lower()
         if action not in ("list","info"):
             if not (ctx.author.guild_permissions.manage_guild or is_bot_owner_id(self.bot,ctx.author.id) or await owner_or_whitelisted(ctx,"competition")):
-                return await ctx.reply("Manage Server or bot staff permission required.",mention_author=False)
+                return await ctx.reply("**Permission required.** Competition management is restricted to authorized server staff.",mention_author=False)
         try:
             if action=="list":
                 entries=catalog(db,gid,archived=True)
@@ -167,12 +167,12 @@ class Competitions(commands.Cog):
                 return await ctx.send(lines[0],allowed_mentions=discord.AllowedMentions.none())
             if action=="create":
                 key=create(db,gid,argument)
-                msg=f"Created **{label(db,gid,key)}**. Run +compsettings to confirm its settings before importing with +as."
+                msg=f"Created **{label(db,gid,key)}**. Run `+compsettings` and save the settings before importing with `+as`."
             elif action=="rename":
                 old,sep,new=argument.partition("|")
                 key=resolve(db,gid,old.strip())
                 if not sep or not old.strip() or key is None:
-                    raise ValueError("Use +competition rename old name | new name.")
+                    raise ValueError("**Usage:** `+competition rename old name | new name`")
                 rename(db,gid,key,new)
                 msg=f"Renamed to **{label(db,gid,key)}**; statistics unchanged."
             elif action in ("delete","archive"):
@@ -183,18 +183,18 @@ class Competitions(commands.Cog):
                 if key is None:
                     raise ValueError("Competition not found.")
                 if not sep or norm(confirm)!="confirm":
-                    return await ctx.send("To archive without deleting statistics, repeat: +competition archive "+label(db,gid,key)+" | confirm",allowed_mentions=discord.AllowedMentions.none())
+                    return await ctx.send("**Confirm archive**\nHistorical statistics will be retained. Run: `+competition archive "+label(db,gid,key)+" | confirm`",allowed_mentions=discord.AllowedMentions.none())
                 archive(db,gid,key)
-                msg="Competition archived. Historical statistics retained."
+                msg="**Competition archived.** Historical statistics have been retained."
             elif action=="restore":
                 key=resolve(db,gid,argument,archived=True) if argument.strip() else None
                 restore(db,gid,key)
-                msg="Competition restored."
+                msg="**Competition restored.** It is available again."
             elif action == "linkstage":
                 from cogs.standings.points_table import find_stage
                 stage_name, sep, label_name = argument.partition("|")
                 if not sep or not stage_name.strip() or not label_name.strip():
-                    raise ValueError("Use +competition linkstage <legacy stage> | <competition>.")
+                    raise ValueError("**Usage:** `+competition linkstage <legacy stage> | <competition>`")
                 stage = find_stage(gid, stage_name)
                 key = resolve(db, gid, label_name.strip())
                 points = self.bot.get_cog("PointsTable")

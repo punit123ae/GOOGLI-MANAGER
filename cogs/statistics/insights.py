@@ -114,14 +114,14 @@ class Insights(commands.Cog):
     async def compareplayers(self, ctx, *, players: str = ""):
         """Compare two players: +cp @player (you vs them) or +cp @a | @b."""
         if self.compare is None or self.core is None or self.bot.get_cog("PlayingXI") is None:
-            return await ctx.reply("The team system isn't loaded right now.", mention_author=False)
+            return await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
         ids = await self.members_from(ctx, players, USAGE_CP, need=1, max_n=2)
         if not ids:
             return
         if len(ids) == 1:
             ids = [ctx.author.id, ids[0]]
         if ids[0] == ids[1]:
-            return await ctx.reply("Pick two different players.", mention_author=False)
+            return await ctx.reply("Select two different players to compare.", mention_author=False)
         if await self._busy(ctx):
             return
         loading = await ctx.reply("⏳ Comparing the players...", mention_author=False)
@@ -140,7 +140,7 @@ class Insights(commands.Cog):
                 await loading.delete()
             except Exception:
                 pass
-            await ctx.send("I couldn't compare those players. Check the bot logs.")
+            await ctx.send("**Comparison unavailable.** Try again shortly or contact bot staff.")
 
     # ------------------------------------------------------------------ +form
     @commands.command(name="playerform", aliases=["recentform", "pform"])
@@ -148,7 +148,7 @@ class Insights(commands.Cog):
     async def form(self, ctx, *, player: str = ""):
         """Recent form: +form (you) or +form @player."""
         if self.compare is None or self.core is None or self.bot.get_cog("PlayingXI") is None:
-            return await ctx.reply("The team system isn't loaded right now.", mention_author=False)
+            return await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
         if player.strip():
             ids = await self.members_from(ctx, player, USAGE_FORM, need=1, max_n=1)
             if not ids:
@@ -207,7 +207,7 @@ class Insights(commands.Cog):
                 await loading.delete()
             except Exception:
                 pass
-            await ctx.send("I couldn't build the form card. Check the bot logs.")
+            await ctx.send("**Form report unavailable.** Try again shortly or contact bot staff.")
 
 
     # ------------------------------------------------------------------ +scout
@@ -216,7 +216,7 @@ class Insights(commands.Cog):
     async def scout(self, ctx, *, player: str = ""):
         """All-player scouting board: +scout, or an individual report: +scout @player."""
         if self.compare is None or self.core is None or self.bot.get_cog("PlayingXI") is None:
-            return await ctx.reply("The team system isn't loaded right now.", mention_author=False)
+            return await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
         if await self._busy(ctx):
             return
         loading = await ctx.reply("⏳ Building the scouting report...", mention_author=False)
@@ -277,7 +277,7 @@ class Insights(commands.Cog):
                 await loading.delete()
             except Exception:
                 pass
-            await ctx.send("I couldn't build the scouting board. Check the bot logs.")
+            await ctx.send("**Scouting report unavailable.** Try again shortly or contact bot staff.")
 
 
 async def setup(bot):

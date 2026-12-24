@@ -14,15 +14,15 @@ def validate(prefix: str) -> tuple[str | None, str]:
     """Return (clean prefix, "") when usable, or (None, why not)."""
     prefix = (prefix or "").strip()
     if not prefix:
-        return None, "Give me the new prefix, for example `+setprefix !`."
+        return None, "**Missing prefix.** Enter the new prefix after the command. Example: `+setprefix !`."
     if len(prefix) > MAX_LENGTH:
-        return None, f"A prefix can be at most {MAX_LENGTH} characters."
+        return None, f"Your prefix must be **{MAX_LENGTH} characters or fewer**."
     if any(ch.isspace() for ch in prefix):
-        return None, "A prefix cannot contain spaces."
+        return None, "Spaces are not allowed in a prefix. Try something like `!` or `g!`."
     if any(ch in _FORBIDDEN for ch in prefix):
-        return None, "A prefix cannot contain `<`, `>`, `@`, `#`, a backtick or a backslash."
+        return None, "**Invalid prefix.** Avoid `<`, `>`, `@`, `#`, backticks and backslashes."
     if prefix.isalnum():
-        return None, "Use at least one symbol (like `!`, `?`, `.` or `g!`) so normal chat is not read as commands."
+        return None, "Include at least one symbol so ordinary chat is not treated as a command. For example: `!`, `?`, `.` or `g!`."
     return prefix, ""
 
 

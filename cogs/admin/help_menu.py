@@ -420,7 +420,7 @@ class HelpView(discord.ui.View):
     async def interaction_check(self, interaction):
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Only the person who ran `+help` can use this menu. Run `+help` for your own.", ephemeral=True)
+                "This help menu belongs to another member. Run `+help` to browse commands at your own pace.", ephemeral=True)
             return False
         return True
 
@@ -540,7 +540,7 @@ class HelpMenu(commands.Cog):
                             embed.set_footer(text="Run +help for the full command guide")
                             await ctx.reply(embed=embed, mention_author=False)
                             return
-                await ctx.reply(f"I couldn't find a command or category called `{command_name}`. Run `+help` to browse all commands.",
+                await ctx.reply(f"**Command or category not found:** `{command_name}`\nRun `+help` to browse the command list.",
                                 mention_author=False, allowed_mentions=discord.AllowedMentions.none())
                 return
 

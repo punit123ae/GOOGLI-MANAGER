@@ -296,7 +296,7 @@ class TournamentAdmin(commands.Cog):
     @commands.guild_only()
     async def automation(self, ctx):
         if not await staff(self.bot, ctx.author, ctx.guild, ctx.channel.id):
-            await ctx.send("You need Manage Server permission to open the tournament dashboard.")
+            await ctx.send("**Permission required.** You need **Manage Server** to open the tournament dashboard.")
             return
         active = self.store.current(ctx.guild.id)
         await ctx.send(embed=self.dashboard(active,ctx.guild.id), view=Dashboard(self, ctx.author.id, ctx.guild.id),
@@ -351,13 +351,13 @@ class TournamentAdmin(commands.Cog):
     async def run_session(self, interaction, action):
         gid = interaction.guild.id
         if gid in self.busy:
-            await interaction.response.send_message("A staff member is already editing this tournament.", ephemeral=True)
+            await interaction.response.send_message("**Tournament is being edited.** Wait until the other staff member finishes.", ephemeral=True)
             return
         self.busy.add(gid)
         session = Session(self, interaction)
         try:
             await interaction.response.defer(ephemeral=True)
-            await interaction.followup.send("Follow the questions in this channel.", ephemeral=True)
+            await interaction.followup.send("Continue in this channel and answer each setup question in order.", ephemeral=True)
             await action(session)
         except Cancelled as exc:
             await session.send(str(exc))
@@ -782,7 +782,7 @@ class TournamentAdmin(commands.Cog):
         try:
             pages=await publish.point_pages(self.bot,interaction.guild,plan)
             if not pages:
-                await interaction.followup.send("No group standings yet.",ephemeral=True)
+                await interaction.followup.send("No group standings have been recorded yet.",ephemeral=True)
                 return
             mod=publish.points_module(self.bot)
             # The original points view changes the same image with Prev/Next.
@@ -804,7 +804,7 @@ class Dashboard(discord.ui.View):
         if (interaction.user.id == self.owner_id and interaction.guild_id == self.guild_id
                 and await staff(self.cog.bot,interaction.user,interaction.guild,interaction.channel_id)):
             return True
-        await interaction.response.send_message("Open your own `+auto` dashboard with Manage Server permission.",ephemeral=True)
+        await interaction.response.send_message("This dashboard belongs to another administrator. Use `+auto` with **Manage Server** permission to open your own.",ephemeral=True)
         return False
 
     @discord.ui.button(label="Modes",style=discord.ButtonStyle.primary,row=0)
@@ -867,7 +867,7 @@ class StaffView(discord.ui.View):
         ok=(interaction.user.id==self.owner and interaction.guild_id==self.guild
             and await staff(self.cog.bot,interaction.user,interaction.guild,interaction.channel_id))
         if not ok:
-            await interaction.response.send_message("Open your own +auto panel.",ephemeral=True)
+            await interaction.response.send_message("This dashboard belongs to another requester. Run `+auto` to open your own.",ephemeral=True)
         return ok
 
 

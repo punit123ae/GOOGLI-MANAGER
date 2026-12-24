@@ -21,8 +21,8 @@ from cogs.standings import ranking
 DEFAULT_WIN, DEFAULT_LOSS, DEFAULT_TIE, DEFAULT_NR = 2, 0, 1, 1
 MAX_POINTS = 20
 MAX_OVERS = 100
-ADMIN_MESSAGE = "Competition settings have not been configured. Run +compsettings first."
-MEMBER_MESSAGE = "Ask a server admin to configure this competition using +compsettings."
+ADMIN_MESSAGE = "**Competition setup required**\nRun `+compsettings`, select this competition, configure its settings and press **Save**."
+MEMBER_MESSAGE = "**Competition setup required**\nAsk a server administrator to run `+compsettings` and save the settings for this competition."
 
 # (label, win, loss, tie, no result): dropdown presets for the settings command.
 POINT_PRESETS = {

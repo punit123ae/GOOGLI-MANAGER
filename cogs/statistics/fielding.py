@@ -120,7 +120,7 @@ class _FdDesignView(discord.ui.View):
     async def interaction_check(self, interaction):
         if interaction.user.id == self.ctx.author.id:
             return True
-        await interaction.response.send_message("Only the person who ran the command can switch designs.", ephemeral=True)
+        await interaction.response.send_message("This design selector belongs to the original requester. Open your own preview to compare designs.", ephemeral=True)
         return False
 
     async def _show(self, interaction, index):
@@ -168,7 +168,7 @@ class PagedEmbedView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Only the person who ran this command can turn the pages.",
+                "**This is another member’s report.** Run the command yourself to open a separate copy.",
                 ephemeral=True,
             )
             return False
@@ -236,7 +236,7 @@ class FieldingImageView(discord.ui.View):
     async def interaction_check(self, interaction):
         if interaction.user.id == self.ctx.author.id:
             return True
-        await interaction.response.send_message("Only the person who ran this command can switch views.",
+        await interaction.response.send_message("**This fielding report belongs to another member.** Run `+fdstats` for your own report.",
                                                 ephemeral=True)
         return False
 
@@ -320,7 +320,7 @@ class ResetConfirmView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Only the person who ran this command can confirm or cancel it.",
+                "Only the member who started this action can confirm or cancel it.",
                 ephemeral=True,
             )
             return False
@@ -364,7 +364,7 @@ class ResetConfirmView(discord.ui.View):
         if self.message is not None:
             try:
                 await self.message.edit(
-                    content="Reset timed out. No fielding stats were changed.", view=self
+                    content="**Reset expired.** No fielding stats were changed.", view=self
                 )
             except discord.HTTPException:
                 pass
@@ -386,7 +386,7 @@ class SyncConfirmView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Only the person who ran this command can confirm or cancel it.",
+                "Only the member who started this action can confirm or cancel it.",
                 ephemeral=True,
             )
             return False
@@ -453,7 +453,7 @@ class SyncConfirmView(discord.ui.View):
         if self.message is not None:
             try:
                 await self.message.edit(
-                    content="Timed out. No fielding stats were changed.", embed=None, view=self
+                    content="**Request expired.** No fielding stats were changed.", embed=None, view=self
                 )
             except discord.HTTPException:
                 pass
@@ -814,7 +814,7 @@ class CatchTracker(commands.Cog):
         if not await self._tracking_permission(ctx, "starttracking"):
             return
         if ctx.channel.id in self.enabled_channels:
-            await ctx.reply("Catch tracking is already active in this channel.", mention_author=False)
+            await ctx.reply("Catch tracking is already **active** in this channel.", mention_author=False)
             return
         self.bot.db.execute(
             "INSERT OR IGNORE INTO fielding_tracking_channels (guild_id, channel_id) VALUES (?, ?)",
@@ -835,7 +835,7 @@ class CatchTracker(commands.Cog):
         if not await self._tracking_permission(ctx, "stoptracking"):
             return
         if ctx.channel.id not in self.enabled_channels:
-            await ctx.reply("Catch tracking is not active in this channel.", mention_author=False)
+            await ctx.reply("Catch tracking is **inactive** in this channel.", mention_author=False)
             return
         self.bot.db.execute(
             "DELETE FROM fielding_tracking_channels WHERE guild_id=? AND channel_id=?",
@@ -896,7 +896,7 @@ class CatchTracker(commands.Cog):
                     "message", check=check, timeout=PROMPT_TIMEOUT_SECONDS
                 )
             except Exception:  # asyncio.TimeoutError
-                await ctx.send("⏱️ Timed out. No fielding stats were changed.")
+                await ctx.send("**Request expired.** No fielding stats were changed.")
                 return None
             text = reply.content.strip()
             if text.lower() in ("cancel", "stop"):
@@ -1052,7 +1052,7 @@ class CatchTracker(commands.Cog):
             if found is None or chances > found[2]:
                 found = (guild, member, chances)
         if found is None:
-            await ctx.send("I couldn't find that user.")
+            await ctx.send("**Member not found.** Check the mention, username or Discord user ID.")
             return
         guild = found[0]
         settings = comp_settings.get(self.bot.db, guild.id, "MAIN TOURNAMENT")

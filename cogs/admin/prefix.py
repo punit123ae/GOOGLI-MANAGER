@@ -23,7 +23,7 @@ class Prefix(commands.Cog):
     async def show_prefix(self, ctx):
         """Show this server's command prefix."""
         current = self.bot.prefix_store.get(ctx.guild.id)
-        await ctx.reply(f"My prefix here is `{current}`. You can also mention me: {self.bot.user.mention} `stats`.",
+        await ctx.reply(f"__**Server prefix**__\nCurrent prefix: `{current}`\nExample: `{current}stats`\nYou can also use {self.bot.user.mention} `stats`.",
                         mention_author=False, allowed_mentions=discord.AllowedMentions.none())
 
     @commands.command(name="setprefix")
@@ -31,16 +31,16 @@ class Prefix(commands.Cog):
     async def set_prefix(self, ctx, new_prefix: str = None):
         """Change this server's prefix: +setprefix <new prefix>. The old prefix stops working (mentions always work)."""
         if not self._may_change(ctx):
-            return await ctx.reply("You need the Manage Server permission to change the prefix.", mention_author=False)
+            return await ctx.reply("**Permission required.** You need **Manage Server** to change the prefix.", mention_author=False)
         clean, why = validate(new_prefix or "")
         if clean is None:
             return await ctx.reply(why, mention_author=False)
         old = self.bot.prefix_store.get(ctx.guild.id)
         if clean == old:
-            return await ctx.reply(f"The prefix is already `{old}`.", mention_author=False)
+            return await ctx.reply(f"The prefix is already set to `{old}`. Nothing changed.", mention_author=False)
         self.bot.prefix_store.set(ctx.guild.id, clean)
-        await ctx.reply(f"✅ Prefix changed from `{old}` to `{clean}`. `{old}` no longer works here: commands now look like "
-                        f"`{clean}stats`. Mentioning me ({self.bot.user.mention} `stats`) always works too.",
+        await ctx.reply(f"**Prefix updated**\nPrevious: `{old}`\nNew: `{clean}`\nTry: "
+                        f"`{clean}stats`\n`{old}` no longer works here. You can still mention me: {self.bot.user.mention} `stats`.",
                         mention_author=False, allowed_mentions=discord.AllowedMentions.none())
 
 

@@ -18,7 +18,7 @@ class ConfirmDeleteAllView(discord.ui.View):
     async def interaction_check(self, interaction):
         if interaction.user.id != self.author_id:
             await interaction.response.send_message(
-                "Only the administrator who started this action can confirm it.", ephemeral=True
+                "This confirmation is reserved for the administrator who started the action.", ephemeral=True
             )
             return False
         return True
@@ -26,7 +26,7 @@ class ConfirmDeleteAllView(discord.ui.View):
     @discord.ui.button(label="Confirm deletion", style=discord.ButtonStyle.danger)
     async def confirm(self, interaction, button):
         if not await self.cog._command_allowed(interaction, "deleteallteams"):
-            await interaction.response.send_message("You are not allowed to use this command.", ephemeral=True)
+            await interaction.response.send_message("**Permission required.** Ask a server administrator to grant you access to this command.", ephemeral=True)
             return
         count = self.cog.db.execute(
             "SELECT COUNT(*) FROM registered_teams WHERE guild_id=?", (self.guild_id,)
@@ -135,7 +135,7 @@ class JoinRequestView(discord.ui.View):
             await interaction.response.edit_message(content="This request has already been handled or cancelled.", embed=None, view=self)
             return
         if interaction.user.id != row["captain_id"]:
-            await interaction.response.send_message("Only this team's captain can respond to the request.", ephemeral=True)
+            await interaction.response.send_message("Only the captain of this team can accept or decline this request.", ephemeral=True)
             return
         if row["team_status"] != "approved":
             await interaction.response.send_message("This team is no longer active.", ephemeral=True)
@@ -208,7 +208,7 @@ class LeaveTeamConfirmView(discord.ui.View):
 
     async def interaction_check(self, interaction):
         if interaction.user.id != self.user_id:
-            await interaction.response.send_message("Only the player who started this action can confirm it.", ephemeral=True)
+            await interaction.response.send_message("Only the player who opened this confirmation can proceed.", ephemeral=True)
             return False
         return True
 
@@ -477,7 +477,7 @@ class TeamCore:
     async def _feature_blocked(self, ctx, feature):
         if self._feature_enabled(ctx.guild.id, feature):
             return False
-        await ctx.reply("This feature has been toggled off by an administrator.", mention_author=False)
+        await ctx.reply("This feature is disabled in this server. Ask an administrator if you need access.", mention_author=False)
         return True
 
     def _is_team_member(self, guild_id, user_id):
@@ -589,7 +589,7 @@ class TeamCore:
             "SELECT * FROM registered_teams WHERE id=? AND guild_id=?", (team_id, interaction.guild_id)
         ).fetchone()
         if not row:
-            await interaction.response.send_message("This application could not be found.", ephemeral=True)
+            await interaction.response.send_message("**Application unavailable.** It may have been removed. Open the latest application message.", ephemeral=True)
             return
         if row["status"] != "pending":
             await interaction.response.send_message(f"This application was already {row['status']}.", ephemeral=True)

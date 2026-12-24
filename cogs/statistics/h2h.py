@@ -142,7 +142,7 @@ class ImagePager(discord.ui.View):
     async def interaction_check(self, interaction):
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Only the person who ran this command can turn the pages.", ephemeral=True
+                "**This is another member’s report.** Run the command yourself to open a separate copy.", ephemeral=True
             )
             return False
         return True
@@ -158,7 +158,7 @@ class ImagePager(discord.ui.View):
                     self.pages[page] = await render_png(self.render_page, page)
                 except Exception as exc:
                     print(f"[pager] page render failed: {type(exc).__name__}: {exc}", flush=True)
-                    await interaction.followup.send("I couldn't draw that page. Check the bot logs.", ephemeral=True)
+                    await interaction.followup.send("**Page unavailable.** Try again in a moment. If it still fails, contact bot staff.", ephemeral=True)
                     return
             self.index = page
             self._sync()
@@ -926,12 +926,12 @@ class PlayerH2H(commands.Cog):
         try:
             first = await commands.MemberConverter().convert(ctx, first)
         except commands.BadArgument:
-            await ctx.reply("Use `+h2h @player`, `+h2h @player1 @player2` or `+h2h all`.", mention_author=False)
+            await ctx.reply("__**Head-to-head**__\nCompare yourself with someone: `+h2h @player`\nCompare two members: `+h2h @player1 @player2`\nOverall report: `+h2h all`.", mention_author=False)
             return
         if second is None:
             first, second = ctx.author, first
         if first.id == second.id:
-            await ctx.reply("Pick two different players to compare.", mention_author=False)
+            await ctx.reply("Choose two different players for the comparison.", mention_author=False)
             return
 
         loading = await ctx.reply("⏳ Building the head-to-head...", mention_author=False)

@@ -933,7 +933,7 @@ class Strengths(commands.Cog):
             if not ids:
                 return True
         if len(ids) == 2 and ids[0] == ids[1]:
-            await ctx.reply("Pick two different players.", mention_author=False)
+            await ctx.reply("Choose two different players to compare.", mention_author=False)
             return True
         wait = on_cooldown(ctx.author.id)
         if wait:
@@ -978,7 +978,7 @@ class Strengths(commands.Cog):
         """Scouting report: +strengths (your team), +strengths <team>, +strengths @player, +strengths @a @b."""
         compare = self.compare
         if compare is None:
-            await ctx.reply("The team system isn't loaded right now.", mention_author=False)
+            await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
             return
         if await self._player_mode(ctx, team):
             return
@@ -991,7 +991,7 @@ class Strengths(commands.Cog):
         else:
             row = core._membership(ctx.guild.id, ctx.author.id)
             if not row:
-                await ctx.reply("You're not in a team. Use `+strengths Team Name`.", mention_author=False)
+                await ctx.reply("You're not assigned to a team. Specify one with `+strengths <team name>`.", mention_author=False)
                 return
         wait = on_cooldown(ctx.author.id)
         if wait:

@@ -116,7 +116,7 @@ class LiveDraws(commands.Cog):
     async def setup_live_draws(self, ctx):
         """Interactively save a live-draw setting for this server."""
         if not await owner_or_whitelisted(ctx):
-            await ctx.send("You are not authorized to use this command.")
+            await ctx.send("**Permission required.** Ask an authorized server administrator to manage the draw.")
             return
 
         try:
@@ -134,7 +134,7 @@ class LiveDraws(commands.Cog):
         try:
             answer = (await self._wait_for_reply(ctx)).content.strip().casefold()
         except asyncio.TimeoutError:
-            await ctx.send("Live-draw setup timed out. Nothing was saved.")
+            await ctx.send("**Draw setup expired.** Nothing was saved. Run `+setuplivedraws` again.")
             return
         if answer not in ("yes", "y"):
             await ctx.send("Setup cancelled. Nothing was saved.")
@@ -148,7 +148,7 @@ class LiveDraws(commands.Cog):
         try:
             extra_raw = (await self._wait_for_reply(ctx)).content.strip()
         except asyncio.TimeoutError:
-            await ctx.send("Live-draw setup timed out. Nothing was saved.")
+            await ctx.send("**Draw setup expired.** Nothing was saved. Run `+setuplivedraws` again.")
             return
         unregistered = []
         if extra_raw.casefold() not in ("none", "no", "n", "skip"):
@@ -180,10 +180,10 @@ class LiveDraws(commands.Cog):
             reply = await self._wait_for_reply(ctx)
             group_count = int(reply.content.strip())
         except asyncio.TimeoutError:
-            await ctx.send("Live-draw setup timed out. Nothing was saved.")
+            await ctx.send("**Draw setup expired.** Nothing was saved. Run `+setuplivedraws` again.")
             return
         except ValueError:
-            await ctx.send("That wasn't a valid whole number. Run `+setuplivedraws` again.")
+            await ctx.send("**Invalid number.** Enter a whole number when prompted. Run `+setuplivedraws` to restart.")
             return
         if not 1 <= group_count <= len(teams):
             await ctx.send(f"Choose a number from 1 to {len(teams)}. Run `+setuplivedraws` again.")
@@ -193,7 +193,7 @@ class LiveDraws(commands.Cog):
         try:
             setting_name = (await self._wait_for_reply(ctx)).content.strip()
         except asyncio.TimeoutError:
-            await ctx.send("Live-draw setup timed out. Nothing was saved.")
+            await ctx.send("**Draw setup expired.** Nothing was saved. Run `+setuplivedraws` again.")
             return
         if not setting_name or len(setting_name) > 80:
             await ctx.send("The setting name must be between 1 and 80 characters. Run `+setuplivedraws` again.")
@@ -241,7 +241,7 @@ class LiveDraws(commands.Cog):
         parts = [part.strip() for part in details.split("|", 2)]
         if len(parts) != 3 or not all(parts):
             await ctx.send(
-                "Usage: `+setdrawgroup SETTING NAME | TEAM NAME | GROUP`\n"
+                "**Usage:** `+setdrawgroup SETTING NAME | TEAM NAME | GROUP`\n"
                 "Example: `+setdrawgroup MY TOURNAMENT S1 | Team Alpha | A`"
             )
             return
@@ -377,7 +377,7 @@ class LiveDraws(commands.Cog):
         parts = [part.strip() for part in details.split("|", 1)]
         if len(parts) != 2 or not all(parts):
             await ctx.send(
-                "Usage: `+deletegroupsetup SETTING NAME | TEAM NAME`\n"
+                "**Usage:** `+deletegroupsetup SETTING NAME | TEAM NAME`\n"
                 "Example: `+deletegroupsetup MY TOURNAMENT S1 | Team Alpha`"
             )
             return
@@ -462,7 +462,7 @@ class LiveDraws(commands.Cog):
         ).fetchall()
         available = ", ".join(f"`{row['setting_name']}`" for row in existing) or "none"
         if not setting_name:
-            await ctx.send(f"Usage: `+deletelivedraw <setting name>`\nSaved setups: {available}")
+            await ctx.send(f"**Usage:** `+deletelivedraw <setting name>`\nSaved setups: {available}")
             return
 
         key = self._setting_key(setting_name)
@@ -530,7 +530,7 @@ class LiveDraws(commands.Cog):
     async def start_live_draw(self, ctx, *, setting_name: str):
         """Draw one team at a time, retaining the complete draw in each new message."""
         if not await owner_or_whitelisted(ctx):
-            await ctx.send("You are not authorized to use this command.")
+            await ctx.send("**Permission required.** Ask an authorized server administrator to manage the draw.")
             return
 
         key = self._setting_key(setting_name)

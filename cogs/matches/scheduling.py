@@ -366,7 +366,7 @@ class Scheduling(commands.Cog):
         prompt = self.db.execute(
             "SELECT * FROM match_dm_prompts WHERE id = ?", (prompt_id,)).fetchone()
         if prompt is None:
-            await interaction.response.send_message("This prompt no longer exists.", ephemeral=True)
+            await interaction.response.send_message("This scheduling prompt has expired. Open a new one to continue.", ephemeral=True)
             return
         if prompt["status"] != "pending":
             await interaction.response.send_message(
@@ -502,7 +502,7 @@ class Scheduling(commands.Cog):
     @app_commands.describe(channel="Channel where match IDs and admin details are logged")
     async def set_match_logs(self, interaction: discord.Interaction, channel: discord.TextChannel):
         if not await command_allowed(interaction, "set_match_logs"):
-            await interaction.response.send_message("You are not allowed to use this command.", ephemeral=True)
+            await interaction.response.send_message("**Permission required.** Ask a server administrator to grant you access to this command.", ephemeral=True)
             return
         self.db.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
@@ -526,17 +526,17 @@ class Scheduling(commands.Cog):
 
         async def interaction_check(self, interaction):
             if interaction.user.id != self.owner_id:
-                await interaction.response.send_message("Only the admin who created this preview can confirm it.", ephemeral=True)
+                await interaction.response.send_message("This match preview must be confirmed by the administrator who created it.", ephemeral=True)
                 return False
             if not await command_allowed(interaction, "match_schedule"):
-                await interaction.response.send_message("You are not allowed to use this command.", ephemeral=True)
+                await interaction.response.send_message("**Permission required.** Ask a server administrator to grant you access to this command.", ephemeral=True)
                 return False
             return True
 
         @discord.ui.button(label="Confirm Match", style=discord.ButtonStyle.success)
         async def confirm(self, interaction, button):
             if self.used:
-                await interaction.response.send_message("This preview has already been used.", ephemeral=True)
+                await interaction.response.send_message("This match preview has already been confirmed or used.", ephemeral=True)
                 return
             if not self.cog.get_logs_channel_id(self.guild.id):
                 self.used = True
@@ -655,18 +655,18 @@ class Scheduling(commands.Cog):
     )
     async def match_schedule(self, interaction: discord.Interaction, team_a: discord.Role, team_b: discord.Role, channel: discord.TextChannel, date: str, time: str):
         if not await command_allowed(interaction, "match_schedule"):
-            await interaction.response.send_message("You are not allowed to use this command.", ephemeral=True)
+            await interaction.response.send_message("**Permission required.** Ask a server administrator to grant you access to this command.", ephemeral=True)
             return
         if team_a.id == team_b.id:
-            await interaction.response.send_message("Choose two different team roles.", ephemeral=True)
+            await interaction.response.send_message("Select two different team roles before continuing.", ephemeral=True)
             return
         try:
             start_dt = parse_start_time(date, time)
         except ValueError:
-            await interaction.response.send_message("Use date `YYYY-MM-DD` and a 12-hour time with AM/PM (India time). Example: `2026-11-01` and `8:30 PM`.", ephemeral=True)
+            await interaction.response.send_message("**Invalid date or time.**\nDate: `YYYY-MM-DD` (e.g. `2026-11-01`)\nTime: `8:30 PM` (India time).", ephemeral=True)
             return
         if start_dt.timestamp() <= datetime.now(timezone.utc).timestamp():
-            await interaction.response.send_message("The match time must be in the future.", ephemeral=True)
+            await interaction.response.send_message("**Invalid match time.** Choose a date and time in the future.", ephemeral=True)
             return
         unix_time = int(start_dt.timestamp())
         preview = (
@@ -686,14 +686,14 @@ class Scheduling(commands.Cog):
     @app_commands.command(name="match_list", description="List scheduled matches.")
     async def match_list(self, interaction: discord.Interaction):
         if not await command_allowed(interaction, "match_list"):
-            await interaction.response.send_message("You are not allowed to use this command.", ephemeral=True)
+            await interaction.response.send_message("**Permission required.** Ask a server administrator to grant you access to this command.", ephemeral=True)
             return
         rows = self.db.execute(
             "SELECT * FROM matches WHERE guild_id = ? AND status = 'scheduled' ORDER BY start_time ASC LIMIT 20",
             (interaction.guild_id,)
         ).fetchall()
         if not rows:
-            await interaction.response.send_message("There are no scheduled matches.", ephemeral=True)
+            await interaction.response.send_message("No matches are currently scheduled for this server.", ephemeral=True)
             return
         lines = []
         for row in rows:
@@ -710,11 +710,11 @@ class Scheduling(commands.Cog):
     @app_commands.describe(match_id="Match ID from the logs channel")
     async def match_info(self, interaction: discord.Interaction, match_id: str):
         if not await command_allowed(interaction, "match_info"):
-            await interaction.response.send_message("You are not allowed to use this command.", ephemeral=True)
+            await interaction.response.send_message("**Permission required.** Ask a server administrator to grant you access to this command.", ephemeral=True)
             return
         row = self.get_match(match_id)
         if not row or row["guild_id"] != interaction.guild_id:
-            await interaction.response.send_message("Match ID not found.", ephemeral=True)
+            await interaction.response.send_message("**Match not found.** Check the match ID and try again.", ephemeral=True)
             return
         team_a = interaction.guild.get_role(row["team_a_id"])
         team_b = interaction.guild.get_role(row["team_b_id"])
@@ -730,11 +730,11 @@ class Scheduling(commands.Cog):
     @app_commands.describe(match_id="Match ID from the logs channel")
     async def match_delete(self, interaction: discord.Interaction, match_id: str):
         if not await command_allowed(interaction, "match_delete"):
-            await interaction.response.send_message("You are not allowed to use this command.", ephemeral=True)
+            await interaction.response.send_message("**Permission required.** Ask a server administrator to grant you access to this command.", ephemeral=True)
             return
         row = self.get_match(match_id)
         if not row or row["guild_id"] != interaction.guild_id:
-            await interaction.response.send_message("Match ID not found.", ephemeral=True)
+            await interaction.response.send_message("**Match not found.** Check the match ID and try again.", ephemeral=True)
             return
         if row["status"] != "scheduled":
             await interaction.response.send_message(f"This match is already `{row['status']}` and cannot be cancelled.", ephemeral=True)

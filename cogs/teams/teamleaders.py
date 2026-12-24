@@ -107,7 +107,7 @@ class TeamLeaders(commands.Cog):
         self._ensure_tables(core)
         team = self._captain_team(core, ctx.guild.id, ctx.author.id)
         if team is None:
-            await ctx.reply("Only an approved team captain can use this command.", mention_author=False)
+            await ctx.reply("**Captain-only command.** You must be the captain of an approved team.", mention_author=False)
             return
 
         if not users.strip():
@@ -153,7 +153,7 @@ class TeamLeaders(commands.Cog):
         if missing:
             lines.append("⚠️ **Couldn't find:** " + ", ".join(f"`{m}`" for m in missing)
                          + " (use a mention, an ID or an exact username)")
-        await ctx.reply("\n".join(lines) or "Nothing to do.", mention_author=False, allowed_mentions=NO_MENTIONS)
+        await ctx.reply("\n".join(lines) or "No changes were needed.", mention_author=False, allowed_mentions=NO_MENTIONS)
 
     @commands.command(name="removeperms", aliases=["unperms", "revokeperms", "removeperm"])
     @commands.guild_only()
@@ -165,10 +165,10 @@ class TeamLeaders(commands.Cog):
         self._ensure_tables(core)
         team = self._captain_team(core, ctx.guild.id, ctx.author.id)
         if team is None:
-            await ctx.reply("Only an approved team captain can use this command.", mention_author=False)
+            await ctx.reply("**Captain-only command.** You must be the captain of an approved team.", mention_author=False)
             return
         if not users.strip():
-            await ctx.reply("Usage: `+removeperms @user [@user2 ...]` or `+removeperms all`.", mention_author=False)
+            await ctx.reply("**Usage:** `+removeperms @user [@user2 ...]` or `+removeperms all`.", mention_author=False)
             return
 
         if users.strip().casefold() == "all":
@@ -205,7 +205,7 @@ class TeamLeaders(commands.Cog):
             lines.append("ℹ️ **Didn't have it:** " + ", ".join(not_had))
         if missing:
             lines.append("⚠️ **Couldn't find:** " + ", ".join(f"`{m}`" for m in missing))
-        await ctx.reply("\n".join(lines) or "Nothing to do.", mention_author=False, allowed_mentions=NO_MENTIONS)
+        await ctx.reply("\n".join(lines) or "No changes were needed.", mention_author=False, allowed_mentions=NO_MENTIONS)
 
     # ------------------------------------------------------------------ +pingteam (captain / vice / +perms)
     @commands.command(name="pingteam", aliases=["pteam", "teamping"])
@@ -286,7 +286,7 @@ class TeamLeaders(commands.Cog):
             return
         attachments = list(ctx.message.attachments)
         if not message.strip() and not attachments:
-            await ctx.reply("Usage: `+teamchat <message>` and optionally attach an image/file.", mention_author=False)
+            await ctx.reply("**Usage:** `+teamchat <message>` and optionally attach an image/file.", mention_author=False)
             return
 
         player_rows = core.db.execute(
@@ -320,13 +320,13 @@ class TeamLeaders(commands.Cog):
             return
         member = await core._get_member(ctx.guild, target)
         if member is None:
-            await ctx.reply("I couldn't find that server member. Use a mention, username, or ID.", mention_author=False)
+            await ctx.reply("**Member not found.** Mention the member, enter their username or paste their Discord user ID.", mention_author=False)
             return
 
         if team_name and team_name.strip():
             team = core._team(ctx.guild.id, team_name)
             if not team or team["status"] != "approved":
-                await ctx.reply("I couldn't find an approved team with that name.", mention_author=False)
+                await ctx.reply("**Team not found.** Check the spelling and use the registered team name.", mention_author=False)
                 return
         else:
             team = self._captain_team(core, ctx.guild.id, ctx.author.id)

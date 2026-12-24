@@ -189,7 +189,7 @@ class ResultsCog(commands.Cog):
     ) -> None:
         if isinstance(error, commands.CheckFailure):
             await ctx.reply(
-                "❌ Only the bot owner or a role whitelisted for this command can use it.",
+                "❌ **Restricted command.** You need authorization from the bot owner or a whitelisted role.",
                 mention_author=False,
             )
             return
@@ -258,7 +258,7 @@ class ResultsCog(commands.Cog):
                 return
 
         if getattr(getattr(scorecard_message, "guild", None), "id", None) != ctx.guild.id:
-            return await ctx.reply("The scorecard must belong to this server.", mention_author=False)
+            return await ctx.reply("Use a scorecard message from this server. Messages from other servers cannot be imported.", mention_author=False)
         image_bytes = None
         image_filename = "scorecard.png"
         image_url = None
@@ -359,12 +359,12 @@ class ResultsCog(commands.Cog):
             try:
                 reply = await self.bot.wait_for("message", check=check, timeout=120)
             except TimeoutError:
-                await ctx.send("⌛ Result setup timed out. Run `+result` again.")
+                await ctx.send("**Result setup expired.** Run `+result` again to start over.")
                 return
 
             answer = reply.content.strip()
             if answer.casefold() == "cancel":
-                await ctx.send("❌ Result setup cancelled.")
+                await ctx.send("Result setup cancelled. No further changes were made.")
                 return
             if not answer:
                 await ctx.send(f"❌ {field.capitalize()} cannot be empty. Run `+result` again.")

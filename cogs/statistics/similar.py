@@ -469,14 +469,14 @@ class Similar(commands.Cog):
         """Who plays most like you (or @player)? Closest teammate and rival too."""
         compare = self.compare
         if compare is None:
-            await ctx.reply("The team system isn't loaded right now.", mention_author=False)
+            await ctx.reply("**Team service unavailable.** Try again later or let bot staff know if the problem continues.", mention_author=False)
             return
         member = member or ctx.author
         wait = on_cooldown(ctx.author.id)
         if wait:
             await ctx.reply(f"Please wait {wait:.0f}s before drawing another image.", mention_author=False)
             return
-        loading = await ctx.reply("⏳ Looking for look-alikes...", mention_author=False)
+        loading = await ctx.reply("Finding players with similar recorded performance…", mention_author=False)
         try:
             guild = ctx.guild
             model = self._model(guild.id, compare._guild_rows(guild.id))

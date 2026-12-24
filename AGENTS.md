@@ -7,4 +7,6 @@
 - Merge modules that own the same responsibility. Separate storage, scoring and drawing when it clarifies their contracts. A file's length alone is insufficient grounds for splitting it.
 - For architecture changes, compare `python tests/smoke_startup.py --registry <file>` before and after. Run `python -m unittest discover -s tests -v` and startup smoke. Review affected images with real renderer payloads at native resolution and Discord mobile width, including long labels and missing data.
 
+- Follow [the Discord response style guide](docs/bot-reply-style.md) for public and ephemeral replies; keep command examples copyable and preserve behavior during copy-only edits.
+
 See [Bot architecture](docs/bot-architecture.md) for ownership and path details.

@@ -177,7 +177,7 @@ class Reschedule(commands.Cog):
         """Reply to a match announcement with +reschedule <new time> to move the match."""
         none = discord.AllowedMentions.none()
         if not await owner_or_whitelisted(ctx, command_name="reschedule", app_owner=True):
-            await ctx.reply("Only the bot owner or a role whitelisted for this command can use it.",
+            await ctx.reply("**Restricted command.** You need authorization from the bot owner or a whitelisted role.",
                             mention_author=False, allowed_mentions=none)
             return
 
@@ -203,7 +203,7 @@ class Reschedule(commands.Cog):
             return
         new_ts = int(when.timestamp())
         if new_ts <= int(time.time()):
-            await ctx.reply(f"❌ <t:{new_ts}:F> has already passed. Give a future time.",
+            await ctx.reply(f"**Invalid match time.** <t:{new_ts}:F> has already passed. Choose a future date and time.",
                             mention_author=False, allowed_mentions=none)
             return
         if new_ts == int(row["start_time"]):

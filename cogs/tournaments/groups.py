@@ -186,10 +186,10 @@ def get_approved_teams(guild_id):
 
 async def owner_only(ctx):
     if not await owner_or_whitelisted(ctx, app_owner=True):
-        await ctx.reply("Only the bot owner or a role whitelisted for this command can use it.", mention_author=False)
+        await ctx.reply("**Restricted command.** You need authorization from the bot owner or a whitelisted role.", mention_author=False)
         return False
     if ctx.guild is None:
-        await ctx.reply("Use this command in your server, not in DMs.", mention_author=False)
+        await ctx.reply("This command must be used in a server channel, not in DMs.", mention_author=False)
         return False
     return True
 
@@ -207,7 +207,7 @@ async def ask_owner(ctx, prompt, valid_check=None):
     try:
         return await ctx.bot.wait_for("message", check=check, timeout=PROMPT_TIMEOUT)
     except TimeoutError:
-        await ctx.send("Timed out. Run the command again when you're ready.")
+        await ctx.send("**Request expired.** Run the command again when you're ready.")
         return None
 
 
@@ -262,7 +262,7 @@ class ClearGroupConfirmView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.ctx.author.id:
             await interaction.response.send_message(
-                "Only the person who ran this command can use these buttons.", ephemeral=True
+                "These stage controls belong to the member who opened them. Run the command yourself to make changes.", ephemeral=True
             )
             return False
         return True
@@ -330,7 +330,7 @@ class Groups(commands.Cog):
         try:
             stage_name = qualified_stage_name(stage_name)
         except ValueError as exc:
-            await ctx.send(f"Usage: `+createnewstage <stage name>` or `+createnewstage <season> | <stage>`. {exc}")
+            await ctx.send(f"**Usage:** `+createnewstage <stage name>` or `+createnewstage <season> | <stage>`. {exc}")
             return
         conn = connect_group_db()
         try:
@@ -359,7 +359,7 @@ class Groups(commands.Cog):
             cleaned_names = names.replace("\\|", "|") if names else ""
             parts = cleaned_names.split("|", 1) if cleaned_names else []
             if len(parts) != 2 or not all(part.strip() for part in parts):
-                await status.edit(content="Usage: `+renamestage <old stage name> | <new stage name>`")
+                await status.edit(content="**Usage:** `+renamestage <old stage name> | <new stage name>`")
                 return
 
             old_name, new_name = parts[0].strip(), parts[1].strip()
@@ -420,7 +420,7 @@ class Groups(commands.Cog):
         if await bridge.reject_legacy(ctx,self.bot,'Use the Setup wizard to configure groups.'):
             return
         if not stage_name:
-            await ctx.send("Usage: `+groupstyle <stage name>`")
+            await ctx.send("**Usage:** `+groupstyle <stage name>`")
             return
         conn = connect_group_db()
         try:
@@ -437,7 +437,7 @@ class Groups(commands.Cog):
         groups = [item.strip() for item in msg.content.split(",") if item.strip()]
         keys = [scoped_key(stage_name, item) for item in groups]
         if not groups or len(keys) != len(set(keys)):
-            await ctx.send("Enter at least one group name, without duplicates.")
+            await ctx.send("Enter at least one group name. Each group name must be unique.")
             return
         conn = connect_group_db()
         try:
@@ -461,7 +461,7 @@ class Groups(commands.Cog):
         if await bridge.reject_legacy(ctx,self.bot,'The active tournament already assigns registered teams to its groups. View them with +audittgroup.'):
             return
         if not stage_name:
-            await ctx.send("Usage: `+setteamgroups <stage name>`")
+            await ctx.send("**Usage:** `+setteamgroups <stage name>`")
             return
         conn = connect_group_db()
         try:
@@ -598,7 +598,7 @@ class Groups(commands.Cog):
                 await bridge.send_lines(ctx,[str(exc)])
             return
         if not stage_name:
-            await ctx.send("Usage: `+audittgroup <stage name>`")
+            await ctx.send("**Usage:** `+audittgroup <stage name>`")
             return
         conn = connect_group_db()
         try:
@@ -630,7 +630,7 @@ class Groups(commands.Cog):
         if await bridge.reject_legacy(ctx,self.bot,'Use +auto to manage the tournament; removing a group could invalidate fixtures.'):
             return
         if not stage_name or not group_name:
-            await ctx.send("Usage: `+deletegroupteams <stage name> <group>`")
+            await ctx.send("**Usage:** `+deletegroupteams <stage name> <group>`")
             return
         conn = connect_group_db()
         try:
@@ -666,7 +666,7 @@ class Groups(commands.Cog):
         if await bridge.reject_legacy(ctx,self.bot,'The active tournament format is configured in +auto Setup.'):
             return
         if not stage_name:
-            await ctx.send("Usage: `+setformat <stage name>`")
+            await ctx.send("**Usage:** `+setformat <stage name>`")
             return
         conn = connect_group_db()
         try:
@@ -760,11 +760,11 @@ class Groups(commands.Cog):
         if not await owner_only(ctx):
             return
         if not details:
-            await ctx.send("Usage: `+sethomestadium <team name> <#channel>`")
+            await ctx.send("**Usage:** `+sethomestadium <team name> <#channel>`")
             return
         match = re.fullmatch(r"\s*(.+?)\s+(?:<#(\d+)>|(\d+))\s*", details)
         if not match:
-            await ctx.send("Usage: `+sethomestadium <team name> <#channel>`")
+            await ctx.send("**Usage:** `+sethomestadium <team name> <#channel>`")
             return
         team_name = match.group(1).strip()
         channel = ctx.guild.get_channel(int(match.group(2) or match.group(3)))
@@ -804,7 +804,7 @@ class Groups(commands.Cog):
         if current:
             return await bridge.show_schedule(ctx,current,stage_name,group_name,round_no)
         if not stage_name or not group_name or round_no is None or round_no < 1:
-            await ctx.send("Usage: `+schedule <stage name> <group> <round>`")
+            await ctx.send("**Usage:** `+schedule <stage name> <group> <round>`")
             return
         conn = connect_group_db()
         try:
@@ -884,7 +884,7 @@ class Groups(commands.Cog):
         if current:
             return await bridge.show_schedule(ctx,current,stage_name,group_name,None)
         if not stage_name or not group_name:
-            await ctx.send("Usage: `+generateschedule <stage name> <group>`")
+            await ctx.send("**Usage:** `+generateschedule <stage name> <group>`")
             return
         conn = connect_group_db()
         try:

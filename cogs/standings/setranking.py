@@ -167,15 +167,15 @@ class RankingView(discord.ui.View):
             if not saved.configured:
                 body += "\nChoose both required settings, then select **Save settings**."
         if self.draft:
-            body += "\nUnsaved changes."
+            body += "\n**Unsaved changes** — press Save to apply."
         return body + (f"\n\n{self.notice}" if self.notice else "")
 
     async def interaction_check(self, interaction):
         if interaction.user.id != self.author_id:
-            await interaction.response.send_message("Run `+compsettings` yourself to change this.", ephemeral=True)
+            await interaction.response.send_message("This settings panel belongs to another administrator. Run `+compsettings` to open your own.", ephemeral=True)
             return False
         if not comp_settings.can_configure(self.cog.bot, interaction.guild, interaction.user):
-            await interaction.response.send_message("You need Manage Server permission.", ephemeral=True)
+            await interaction.response.send_message("You need the **Manage Server** permission to edit these settings.", ephemeral=True)
             return False
         return True
 
@@ -196,9 +196,9 @@ class RankingView(discord.ui.View):
             return
         selected = self.competition_menu.values[0]
         if selected not in comps.catalog(self.cog.bot.db, self.guild.id):
-            return await interaction.response.send_message("Competition unavailable. Run +compsettings again.", ephemeral=True)
+            return await interaction.response.send_message("**Competition unavailable.** Run `+compsettings` again and select an active competition.", ephemeral=True)
         if selected != self.selected or self.unlinked:
-            self.notice = "Unsaved changes discarded." if self.draft else ""
+            self.notice = "Unsaved changes were discarded when you switched competitions." if self.draft else ""
             self.draft.clear()
         if self.unlinked:
             self.unlinked = None
@@ -245,13 +245,13 @@ class RankingView(discord.ui.View):
     async def save(self, interaction, _button):
         bot, gid = self.cog.bot, self.guild.id
         if not comp_settings.can_configure(bot, interaction.guild, interaction.user):
-            return await interaction.response.send_message("You need Manage Server permission.", ephemeral=True)
+            return await interaction.response.send_message("You need the **Manage Server** permission to edit these settings.", ephemeral=True)
         admin = bot.get_cog("TournamentAdmin")
         try:
             if not self.ready():
-                return await interaction.response.send_message("Select the required settings before saving.", ephemeral=True)
+                return await interaction.response.send_message("Select a ranking method and the required competition settings before pressing **Save**.", ephemeral=True)
             if not self.unlinked and self.selected not in comps.catalog(bot.db, gid):
-                raise comp_settings.SettingsError("Competition unavailable. Run +compsettings again.")
+                raise comp_settings.SettingsError("**Competition unavailable.** Run `+compsettings` again and select an active competition.")
             settings = comp_settings.validate(replace(self.settings(), **self.draft))
             season, name = self.unlinked or (None, None)
             if self.unlinked and admin is None:
@@ -269,11 +269,11 @@ class RankingView(discord.ui.View):
                 if teaminfo is not None:
                     teaminfo.invalidate_profile_cache(gid)
             self.draft.clear()
-            self.notice = "Settings saved. You can change them anytime using +compsettings."
+            self.notice = "**Settings saved.** To make further changes, run `+compsettings`."
         except sqlite3.Error as exc:
             print(f"[compsettings] database error for server {gid}: {exc}", flush=True)
             return await interaction.response.send_message(
-                "Couldn't access the competition settings database. Try again or contact bot staff.", ephemeral=True)
+                "**Unable to save.** The settings database is unavailable. Try again or contact bot staff.", ephemeral=True)
         except (comp_settings.SettingsError, ranking.RankingError, planner.PlanError) as exc:
             self.notice = f"Could not save settings. {exc}"
             return await self._finish(interaction)
@@ -296,7 +296,7 @@ class SetRanking(commands.Cog):
     async def set_ranking(self, ctx):
         """Change a competition's ranking, fielding, match format and points."""
         if not comp_settings.can_configure(self.bot, ctx.guild, ctx.author):
-            return await ctx.reply("You need Manage Server permission to change competition settings.", mention_author=False)
+            return await ctx.reply("**Permission required.** You need **Manage Server** to change competition settings.", mention_author=False)
         target = points_target(self.bot, ctx.guild.id)
         selected = target[1] if target and target[1] else comps.default(self.bot.db, ctx.guild.id)
         unlinked = (target[2], target[3]) if target and target[2] is not None and target[1] is None else None

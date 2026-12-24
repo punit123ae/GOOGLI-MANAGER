@@ -491,11 +491,11 @@ class CompetitionSelect(comps.CompetitionMenu):
             return
         selected = self.values[0]
         if selected not in comps.catalog(view.cog.bot.db,view.ctx.guild.id):
-            return await interaction.response.send_message("Competition archived or unavailable. Open +lb again.",ephemeral=True)
+            return await interaction.response.send_message("**Competition unavailable.** It may have been archived. Reopen the leaderboard with `+lb` or `+lbh`.",ephemeral=True)
         await interaction.response.defer()
         async with view.page_lock:
             if selected not in comps.catalog(view.cog.bot.db,view.ctx.guild.id):
-                return await interaction.followup.send("Competition unavailable.",ephemeral=True)
+                return await interaction.followup.send("**Competition unavailable.** Select another competition or reopen the command.",ephemeral=True)
             view.competition_page = self.competition_page
             view.select_competition(selected)
             await view.refresh(interaction)
@@ -524,7 +524,7 @@ class CategorySelect(discord.ui.Select):
             view.sync_settings()
             if self.values[0] not in view.metrics:
                 await view.refresh(interaction)
-                return await interaction.followup.send("Menu changed. Choose a current category.",ephemeral=True)
+                return await interaction.followup.send("The categories have changed. Select a category from the updated menu.",ephemeral=True)
             view.category = self.values[0]
             view.metric_key, view.metric_label = view.metrics[view.category][0]
             view.page = 0
@@ -547,7 +547,7 @@ class MetricSelect(discord.ui.Select):
             available=dict(view.metrics[view.category])
             if self.values[0] not in available:
                 await view.refresh(interaction)
-                return await interaction.followup.send("Menu changed. Choose a current statistic.",ephemeral=True)
+                return await interaction.followup.send("The available statistics have changed. Select one from the updated menu.",ephemeral=True)
             view.metric_key=self.values[0]
             view.metric_label=available[view.metric_key]
             view.page=0
@@ -635,7 +635,7 @@ class LeaderboardView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Only the person who ran +lb can use these menus.", ephemeral=True)
+                "**Open your own leaderboard.** This board belongs to its requester. Use `+lb` for a compact board or `+lbh` for premium.", ephemeral=True)
             return False
         return True
 
@@ -885,7 +885,7 @@ class LeaderboardView(discord.ui.View):
 
     async def refresh(self, interaction: discord.Interaction):
         if self.competition not in comps.catalog(self.cog.bot.db, self.ctx.guild.id):
-            return await interaction.followup.send("Competition archived. Open a new leaderboard.", ephemeral=True)
+            return await interaction.followup.send("This competition has been archived. Open a new board with `+lb` or `+lbh`.", ephemeral=True)
         self.sync_settings()
         self._rebuild_items()
         embed, card = await self.make_payload()
@@ -1061,7 +1061,7 @@ class LeaderboardCog(commands.Cog):
         except Exception as exc:
             print(f"[lbreset] Failed: {type(exc).__name__}: {exc}")
             await ctx.reply(
-                "❌ Couldn't reset leaderboard rankings. Check the bot console for the error.",
+                "❌ Rank movement could not be reset. Try again or contact bot staff.",
                 mention_author=False,
             )
 
@@ -1141,14 +1141,14 @@ class LeaderboardCog(commands.Cog):
                 view.sync_settings()
                 view._rebuild_items()
                 content = (view.setup_message(ctx.author) if not view.settings.configured else
-                           "Competition settings changed. Open the leaderboard again.")
+                           "Competition settings have changed. Run `+lb` or `+lbh` to refresh the board.")
                 message = await ctx.send(content, view=view)
             else:
                 message = await ctx.send(embed=embed, file=card, view=view)
             view.message = message
         except Exception as exc:
             print(f"[lb] Failed to generate leaderboard: {type(exc).__name__}: {exc}")
-            await ctx.send("I couldn't generate the leaderboard. Check the bot console for the error.")
+            await ctx.send("**Leaderboard unavailable.** Try again shortly. If the problem continues, contact bot staff.")
 
     @commands.command(name="lb", aliases=["leaderboard", "leaderboards"])
     @commands.guild_only()

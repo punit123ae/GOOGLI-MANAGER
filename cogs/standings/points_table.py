@@ -488,7 +488,7 @@ class ConfirmResetView(discord.ui.View):
     async def interaction_check(self, interaction):
         if interaction.user.id == self.author_id:
             return True
-        await interaction.response.send_message("Only the person who ran the command can confirm.", ephemeral=True)
+        await interaction.response.send_message("This confirmation belongs to the member who started the reset.", ephemeral=True)
         return False
 
     @discord.ui.button(label="Yes, reset everything", style=discord.ButtonStyle.danger)
@@ -517,7 +517,7 @@ class PointsTable(commands.Cog):
         ):
             return True
         await ctx.reply(
-            "Only the bot owner or a role whitelisted for this command can use it.",
+            "**Restricted command.** You need authorization from the bot owner or a whitelisted role.",
             mention_author=False,
         )
         return False
@@ -918,7 +918,7 @@ class PointsTable(commands.Cog):
         parts = arguments.rsplit(maxsplit=2)
         if len(parts) != 3:
             await ctx.reply(
-                "Usage: `+setpt <team name> <matches won> <matches lost>`\n"
+                "**Usage:** `+setpt <team name> <matches won> <matches lost>`\n"
                 "Example: `+setpt Team Alpha 4 1`",
                 mention_author=False,
             )
@@ -1981,7 +1981,7 @@ class PointsTable(commands.Cog):
         result = parts[1].strip().upper() if len(parts) == 2 else ""
         if result not in ("W", "L"):
             await ctx.reply(
-                "Usage: `+addresult <team name> <W/L>` or reply to a result post "
+                "**Usage:** `+addresult <team name> <W/L>` or reply to a result post "
                 "with `+addresult`.\nExample: `+addresult Team Alpha W`",
                 mention_author=False,
             )
