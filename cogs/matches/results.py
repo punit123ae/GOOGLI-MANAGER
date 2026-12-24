@@ -130,7 +130,13 @@ def _resolve_approved_team(guild_id: int, supplied: str) -> tuple[str | None, li
             "SELECT name, name_key FROM registered_teams WHERE guild_id = ? AND status = 'approved'",
             (guild_id,),
         ).fetchall()
+    # A full registered name always wins: "Mumbai" must stay selectable next to "Mumbai Indians".
+    exact = {str(r["name"]) for r in rows if str(r["name"]).casefold() == supplied.strip().casefold()}
     query = _normalize_team_key(supplied)
+    if len(exact) != 1 and query:
+        exact = {str(r["name"]) for r in rows if _normalize_team_key(str(r["name"])) == query}
+    if len(exact) == 1:
+        return next(iter(exact)), []
     if not query:
         return None, []
     matches: set[str] = set()
