@@ -286,6 +286,15 @@ class AutoResults(commands.Cog):
             return False
         return True
 
+    @staticmethod
+    async def _show_preview(ctx, status, lines):
+        """Show every line before asking for confirmation, over several messages if needed."""
+        from cogs.tournaments.tournament_admin import chunks
+        first, *rest = chunks(lines)
+        await status.edit(content=first, allowed_mentions=discord.AllowedMentions.none())
+        for page in rest:
+            await ctx.send(page, allowed_mentions=discord.AllowedMentions.none())
+
     # ------------------------------------------------------------------ +autoresult
     @commands.command(name="autoresult", aliases=["autoresults"])
     @commands.guild_only()
@@ -359,12 +368,7 @@ class AutoResults(commands.Cog):
             lines.extend(f"• {p}" for p in problems)
         lines.append(f"\nReply `yes` to post these in order in {result_channel.mention}, or `no` to cancel. "
                      "(10-minute timeout)")
-        preview = "\n".join(lines)
-        if len(preview) > 1990 and legacy_conflicts:
-            await status.edit(content="Too many results to review legacy-number conflicts safely. "
-                                      "Use a smaller schedule or individual verified scorecards.")
-            return
-        await status.edit(content=preview[:1990], allowed_mentions=discord.AllowedMentions.none())
+        await self._show_preview(ctx, status, lines)
         if not await self._ask_yes(ctx):
             return
 
@@ -486,7 +490,7 @@ class AutoResults(commands.Cog):
             lines.append(f"\nNothing will be deleted. All {len(merged)} results will be posted in "
                          f"{destination.mention}.")
         lines.append("Reply `yes` to continue or `no` to cancel. (10-minute timeout)")
-        await status.edit(content="\n".join(lines)[:1990], allowed_mentions=discord.AllowedMentions.none())
+        await self._show_preview(ctx, status, lines)
         if not await self._ask_yes(ctx):
             return
 

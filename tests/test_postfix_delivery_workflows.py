@@ -111,7 +111,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         async def session():yield None
         cog=NS(_result_channel=lambda _:self.ch,_already_posted=lambda _:{1},_publisher=pub,
                _new_session=session,_find_results=AsyncMock(side_effect=lambda *a,**k:({1:("A","B","won by 1 run","https://example.org/a",source)},[])),
-               _ask_yes=AsyncMock(return_value=True),bot=NS(user=NS(id=5)))
+               _ask_yes=AsyncMock(return_value=True),bot=NS(user=NS(id=5)),_show_preview=AutoResults._show_preview)
         with patch.dict("os.environ",{"OCR_SPACE_API_KEY":"test"}),patch("cogs.automation.autoresults.parse_schedule",return_value=[(1,1,2,20)]):
             await AutoResults.autoresult.callback(cog,ctx)
             self.assertEqual(self.ch.send_count,1)
