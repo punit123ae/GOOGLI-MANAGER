@@ -3,10 +3,12 @@ import asyncio
 import contextlib
 import io
 import sqlite3
+import tempfile
 import unittest
 from unittest.mock import MagicMock
 
 from cogs.matches.scheduling import Scheduling
+from cogs.tournaments.tournament_core import Core
 
 
 class SchedulerResilienceTests(unittest.TestCase):
@@ -29,6 +31,19 @@ class SchedulerResilienceTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             asyncio.run(Scheduling.scheduler.coro(cog))
         self.assertEqual(started, [2])
+
+
+class AutomationIdleTests(unittest.TestCase):
+    def test_blocked_job_does_not_count_as_due(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(f"{tmp}/automation.db")
+            stats, _ = core.enqueue(1, "m", "stats_import", 1, mode="automatic")
+            core.enqueue(1, "m", "fielding", 1, mode="automatic")
+            core.claim()
+            core.finish(stats, "waiting", "no raw statistics yet")
+            self.assertIsNone(core.next_due())  # fielding is pending but cannot run
+            core.wake(1, "m", "stats_import")
+            self.assertEqual(core.next_due(), 0)
 
 
 if __name__ == "__main__":

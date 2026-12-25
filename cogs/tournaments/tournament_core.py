@@ -494,8 +494,16 @@ class Core:
             "SELECT state, COUNT(*) n FROM tc_jobs WHERE guild_id=? GROUP BY state", (int(guild_id),))}
 
     def next_due(self):
-        row = self._row("SELECT MIN(next_try) t FROM tc_jobs WHERE state='pending'")
-        return row["t"] if row else None
+        """Time of the earliest pending job that can actually run.
+
+        A job behind a failed, waiting or unapproved dependency stays 'pending' with a past next_try.
+        Counting it would make the worker wake every second until staff act (which wakes it anyway).
+        """
+        with closing(connect(self.path)) as db:
+            for job in db.execute("SELECT * FROM tc_jobs WHERE state='pending' ORDER BY next_try"):
+                if self._deps_ok(db, job):
+                    return job["next_try"]
+        return None
 
     def has_runnable(self) -> bool:
         return self._row("SELECT 1 FROM tc_jobs WHERE state='pending' LIMIT 1") is not None
