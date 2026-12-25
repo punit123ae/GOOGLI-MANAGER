@@ -523,21 +523,6 @@ class PointsTable(commands.Cog):
         )
         return False
 
-    def team_home_channel_id(self, guild_id, team_name):
-        """Channel id of the team's home stadium (+setstadium), or None."""
-        try:
-            conn = sqlite3.connect(GROUP_DB)
-            try:
-                row = conn.execute(
-                    "SELECT channel_id FROM team_home_stadiums WHERE guild_id=? AND team_name=? COLLATE NOCASE",
-                    (guild_id, str(team_name)),
-                ).fetchone()
-            finally:
-                conn.close()
-            return int(row[0]) if row else None
-        except Exception:
-            return None
-
     def _standing_entry(self, guild_id, group_key, team_name, stage_name=None, *, historical=False):
         """One team's row in one group (rank, record, points, active ranking metric) or None."""
         context = self._group_context(guild_id, group_key, archived=historical)

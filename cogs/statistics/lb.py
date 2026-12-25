@@ -134,12 +134,6 @@ def _norm(value: Any) -> Any:
     return value
 
 
-def _fingerprint(computed: list[tuple[int, Any]]) -> str:
-    """Stable hash of an ordered standings list [(user_id, value), ...]."""
-    payload = repr([(int(uid), _norm(value)) for uid, value in computed])
-    return hashlib.sha1(payload.encode("utf-8")).hexdigest()
-
-
 def _save_rank_state(db, scope: tuple[int, str, str], fingerprint: str,
                      ranks: dict[int, int], deltas: dict[int, int | None]) -> None:
     """Replace the saved ranks, arrows and fingerprint for one statistic (caller commits)."""

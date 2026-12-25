@@ -505,10 +505,6 @@ class Core:
                     return job["next_try"]
         return None
 
-    def has_runnable(self) -> bool:
-        return self._row("SELECT 1 FROM tc_jobs WHERE state='pending' LIMIT 1") is not None
-
-
 class _Tx:
     """BEGIN IMMEDIATE ... COMMIT around a short write; rolls back on any error."""
 

@@ -579,16 +579,6 @@ def stage_state(stage):
     return "In progress"
 
 
-def source_label(plan, stage):
-    source = stage["source"]
-    if source == "all":
-        return "Selected teams"
-    if isinstance(source,dict):
-        return "Selected subset of registered teams"
-    previous = plan["stages"][source[0]-1]
-    return f"{previous['competition']} / {previous['name']} ({source[1]})"
-
-
 class TournamentStore:
     """Independent storage; old seasons and legacy databases are untouched."""
     def __init__(self, path="tournament_planner.db"):

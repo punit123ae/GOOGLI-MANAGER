@@ -73,10 +73,6 @@ def _lighten(color, t):
     return _mix(color, (255, 255, 255), t)
 
 
-def _darken(color, t):
-    return _mix(color, (0, 0, 0), t)
-
-
 def accent_from_logo(logo):
     """Dominant vivid colour of a logo (PIL image or None), tuned to read well on a dark page."""
     if logo is None:

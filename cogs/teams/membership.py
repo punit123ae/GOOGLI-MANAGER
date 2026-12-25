@@ -1622,13 +1622,6 @@ class TeamCommandsB:
             await ctx.send('Team profile unavailable. Try again shortly.')
 
     # ------------------------------------------------------------------ team comparison
-    def _team_match_time(self, source_message_id, imported_at=0):
-        """Use the raw-stat message timestamp, not its later import timestamp."""
-        try:
-            return discord.utils.snowflake_time(int(source_message_id)).timestamp()
-        except (TypeError, ValueError, OverflowError):
-            return float(imported_at or 0)
-
     def _team_transfer_history(self, guild_id, user_id):
         try:
             return self.db.execute(
@@ -1800,54 +1793,6 @@ class TeamCommandsB:
         note = f" • {silent} player(s) have no records" if silent > 0 else ""
         embed.set_footer(text=f"{YOU_EMOJI} = you{note}")
         return embed
-
-    def _team_comparison_pages(self, ctx, team, ordered_ids):
-        from cogs.statistics.lb import _totals
-
-        # Same membership as +lb/+stats: captain, vice-captain, then the other players.
-        member_ids = list(dict.fromkeys(
-            [int(team["captain_id"])]
-            + ([int(team["vice_captain_id"])] if team["vice_captain_id"] else [])
-            + [int(uid) for uid in ordered_ids]
-        ))
-        # Include players who used to represent this team, even after a steal.
-        try:
-            historical = self.db.execute(
-                "SELECT DISTINCT user_id FROM player_team_transfers t "
-                "WHERE guild_id=? AND new_team_id=? AND id=(SELECT MAX(id) FROM player_team_transfers "
-                "WHERE guild_id=t.guild_id AND user_id=t.user_id)",
-                (int(ctx.guild.id), int(team["id"])),
-            ).fetchall()
-            member_ids = list(dict.fromkeys(member_ids + [int(row[0]) for row in historical]))
-        except sqlite3.Error:
-            pass
-        stat_rows = self._team_stat_rows(ctx.guild.id, team)
-        fielding = self._team_fielding_totals(ctx.guild.id, team)
-
-        team_rows = [r for uid in member_ids for r in stat_rows.get(uid, [])]
-        t = _totals(team_rows)
-        bat_summary = (
-            f"**Team total:** `{t['runs']}` runs • avg `{t['bat_avg']:.2f}` • SR `{t['strike_rate']:.1f}`"
-        )
-        bowl_summary = (
-            f"**Team total:** `{t['wickets']}` wkts • econ `{t['economy']:.2f}` • "
-            f"`{t['balls_bowled'] // 6}.{t['balls_bowled'] % 6}` ov"
-        )
-        caught = sum(fielding.get(uid, (0, 0))[0] for uid in member_ids)
-        dropped = sum(fielding.get(uid, (0, 0))[1] for uid in member_ids)
-        eff = caught / (caught + dropped) * 100 if caught + dropped else 0.0
-        field_summary = (
-            f"**Team total:** `{caught}` caught • `{dropped}` dropped • eff `{eff:.1f}%`"
-        )
-
-        return [
-            self._comparison_page(ctx, team, "🏏 Batting comparison", _bat_entry, stat_rows,
-                                  member_ids, bat_summary, "No batting records for this team yet."),
-            self._comparison_page(ctx, team, "🎯 Bowling comparison", _bowl_entry, stat_rows,
-                                  member_ids, bowl_summary, "No bowling records for this team yet."),
-            self._comparison_page(ctx, team, "🧤 Fielding comparison", _field_entry, fielding,
-                                  member_ids, field_summary, "No fielding records for this team yet."),
-        ]
 
     @commands.command(name="kickplayer")
     @commands.guild_only()

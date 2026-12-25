@@ -289,11 +289,6 @@ class Publisher:
     def schedule_jobs(self,guild,season,stage,rnd,manual=False):
         return self.store.enqueue(guild,season,"schedule",f"{stage['id']}:{rnd}",{"stage":stage["id"],"round":rnd},manual)
 
-    def result_jobs(self,gid,season,revision,plan,fixture):
-        stage,f=planner.find_match(plan,fixture)
-        self.store.enqueue(gid,season,"results",f"{fixture}:{revision}",{"fixture":fixture,"winner":f["winner"]})
-        self.store.enqueue(gid,season,"points",f"{stage['id']}:{revision}",{"stage":stage["id"]})
-
     async def run(self,guild,season,plan,job):
         feature=job["feature"]
         payload=json.loads(job["payload"])

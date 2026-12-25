@@ -67,11 +67,6 @@ def is_real_bot_owner(bot, user_id):
     return bool(utility and utility.is_bot_owner(user_id))
 
 
-def is_owner_or_manager(bot, user_id, guild_id):
-    """For button clicks, where there is no command context: owner, or a manager of this server."""
-    return is_real_bot_owner(bot, user_id) or bool(guild_id and is_server_manager(bot, guild_id, user_id))
-
-
 def _normalise_command_name(name):
     return str(name or "").strip().lower().lstrip("+!/").replace(" ", "")
 
@@ -102,19 +97,6 @@ def user_may_use(bot, guild_id, user_id, name):
     if not grants or name in NEVER_GRANTABLE:
         return False
     return name in grants or (ALL_COMMANDS in grants and name not in NOT_IN_ALL)
-
-
-def has_any_whitelisted_role(bot, guild_id, member):
-    if not guild_id or member is None:
-        return False
-    if user_grants(bot, guild_id, getattr(member, "id", 0)):
-        return True
-    rows = bot.db.execute(
-        "SELECT DISTINCT role_id FROM command_whitelist WHERE guild_id=?",
-        (int(guild_id),),
-    ).fetchall()
-    allowed = {int(row[0]) for row in rows}
-    return bool(role_ids(member) & allowed)
 
 
 def has_command_whitelist(bot, guild_id, member, command_name):
@@ -383,10 +365,6 @@ class Utility(commands.Cog):
         path = Path("backups")
         path.mkdir(parents=True, exist_ok=True)
         return path
-
-    def _database_paths(self):
-        from cogs.storage.storage_safety import inventory
-        return [Path(name) for name in inventory(Path.cwd()) if Path(name).suffix in {".db", ".sqlite", ".sqlite3"}]
 
     @commands.command(name="botservers", aliases=["serverslist", "guildlist"])
     async def botservers(self, ctx):
