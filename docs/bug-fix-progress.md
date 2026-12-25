@@ -102,3 +102,34 @@ Phase 5 resolved the three points Phase 4 left open (below).
 
 - 457 tests passed on Python 3.13 and 3.12. Startup loaded 50 extensions and 328 commands; the registry is identical to the previous release.
 - Inspected renderer output from synthetic data at full size, and a sample at 414 px wide.
+
+## Phase 6: functional audit, performance and cleanup
+
+Scope: non-wager cricket management and statistics. Prediction, wagering and financial features were not changed.
+The audit followed the command and data paths below; it was targeted, not a line-by-line read of every module.
+
+### Fixed (regression tests in `tests/test_audit_*.py`)
+
+- A points result the table rejected could be reported, and its post edited, as applied.
+- Server stats reset left fielding rows behind, so re-importing the same match failed.
+- Approving a team could put one captain in two teams; promoting the vice-captain to captain left them in both posts.
+- One failing match stopped the match scheduler for good; an unexpected error did the same to website sync.
+- `+result` could not select a team whose full name starts another team's name.
+- `+autoresult` / `+rebuildresults` previews were cut off before the confirmation.
+- The automation worker woke every second while a step was blocked by an unfinished dependency.
+- A recorded score could not be corrected after `+rs` removed its linked import.
+- `+qualify` simulated recorded ties and no-results as still unplayed.
+
+### Performance and cleanup
+
+- Report background cache reduced from 8 to 3: idle RSS after a 17-renderer pass plus 8 team colours went from about 145 MB to 118 MB; render time unchanged within noise (about 3 s for the pass).
+- Blocked automation steps: from one wake-up per second to one per 5 minutes (staff actions still wake it at once).
+- Removed: five unused renderers, other never-called helpers, and the unused `openpyxl` dependency (with `et-xmlfile`).
+- `+qualify` uses taller cards and two-line results when few fixtures remain.
+
+### Open notes
+
+- `+setteamname` (`cogs/teams/administration.py`) renames only the registration. Group assignments, points and match history are keyed by the old name. Moving them needs a decision on historical records.
+- `+disbandteam` (`cogs/teams/membership.py`) does not remove the team's Discord role from members; possibly intended.
+- Win probability (`cogs/teams/compareteams.py`, `predict`) still weighs recorded fielding when catches are off; left alone as prediction logic.
+- Unreferenced helpers in the auction modules and `storage_safety._sync_file` were kept (money-adjacent and storage safety code).
