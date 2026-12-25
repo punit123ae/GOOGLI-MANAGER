@@ -133,3 +133,8 @@ The audit followed the command and data paths below; it was targeted, not a line
 - `+disbandteam` (`cogs/teams/membership.py`) does not remove the team's Discord role from members; possibly intended.
 - Win probability (`cogs/teams/compareteams.py`, `predict`) still weighs recorded fielding when catches are off; left alone as prediction logic.
 - Unreferenced helpers in the auction modules and `storage_safety._sync_file` were kept (money-adjacent and storage safety code).
+
+### Verification
+
+- Rebased on the reply-style commits (through 7772b2b). 472 tests passed on Python 3.13 and 3.12; startup loaded 50 extensions and 328 commands with an identical registry.
+- Re-rendered the report image sets from synthetic data (long names, missing avatars, catches on/off) and inspected them at 414 px wide. Leaderboard and fielding renderers were not re-rendered; their drawing code did not change.
