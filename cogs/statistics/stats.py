@@ -955,126 +955,6 @@ def load_stats_display_font(size, bold=False):
     return ImageFont.load_default()
 
 
-def make_stats_image_new_design(member, rows, design, avatar=None):
-    """Three distinct 16:9 stats dashboards: collectible, broadcast, analytics."""
-    W, H = 1600, 900
-    t = totals(rows)
-    bat_impact, bowl_impact = design2_impact_scores(rows, t)
-    bat_pts, bowl_pts, fantasy = fantasy_raw_points(rows, t)
-    rating = overall_rating(bat_impact, bowl_impact)
-    username = getattr(member, "name", 'PLAYER')
-    team = get_player_team_name(member).upper() or 'NO TEAM'
-    guild = getattr(getattr(member, 'guild', None), 'name', 'PLAYER STATS').upper()
-    # Give each new design its own full canvas and visual language. These must
-    # not reuse Design 2's blue stadium artwork.
-    image = Image.new('RGBA', (W, H), (0, 0, 0, 255))
-    bg = ImageDraw.Draw(image)
-    if design == 4:
-        # Collectible / Ultimate Team: deep plum-to-bronze gradient with a
-        # restrained geometric foil pattern.
-        top, bottom = (24, 15, 38), (83, 48, 37)
-        for y in range(H):
-            p = y / max(H - 1, 1)
-            color = tuple(int(top[i] * (1 - p) + bottom[i] * p) for i in range(3))
-            bg.line((0, y, W, y), fill=(*color, 255))
-        for x in range(-900, 1900, 180):
-            bg.line((x, 0, x + 900, H), fill=(204, 151, 83, 34), width=3)
-        bg.ellipse((1120, -260, 1770, 390), outline=(222, 174, 105, 55), width=5)
-        bg.ellipse((1190, -190, 1700, 320), outline=(222, 174, 105, 35), width=2)
-        white=(255,246,226,255); muted=(205,183,164,255)
-        panel=(35,25,39,248); edge=(177,132,76,255)
-        lime=(235,190,104,255); cyan=(227,166,115,255)
-        gold=(255,213,139,255); violet=(210,164,190,255)
-    elif design == 5:
-        # Broadcast scorecard: near-black broadcast navy with red arena
-        # lighting and horizontal scan-line accents.
-        top, bottom = (7, 13, 25), (30, 19, 35)
-        for y in range(H):
-            p = y / max(H - 1, 1)
-            color = tuple(int(top[i] * (1 - p) + bottom[i] * p) for i in range(3))
-            bg.line((0, y, W, y), fill=(*color, 255))
-        bg.polygon([(0, 0), (520, 0), (230, 900), (0, 900)], fill=(130, 24, 43, 45))
-        bg.polygon([(1600, 0), (1300, 0), (1510, 900), (1600, 900)], fill=(24, 90, 122, 40))
-        for y in range(0, H, 7):
-            bg.line((0, y, W, y), fill=(180, 205, 230, 9), width=1)
-        white=(248,250,255,255); muted=(167,181,199,255)
-        panel=(8,17,31,248); edge=(91,111,139,255)
-        lime=(255,91,105,255); cyan=(75,211,245,255)
-        gold=(255,190,104,255); violet=(178,151,255,255)
-    else:
-        # Modern Analytics: bright ice-grey canvas, subtle grid and pale
-        # blue geometry, with white cards and dark readable typography.
-        top, bottom = (244, 248, 253), (218, 230, 242)
-        for y in range(H):
-            p = y / max(H - 1, 1)
-            color = tuple(int(top[i] * (1 - p) + bottom[i] * p) for i in range(3))
-            bg.line((0, y, W, y), fill=(*color, 255))
-        for x in range(40, W, 80):
-            bg.line((x, 0, x, H), fill=(72, 112, 157, 18), width=1)
-        for y in range(40, H, 80):
-            bg.line((0, y, W, y), fill=(72, 112, 157, 18), width=1)
-        bg.ellipse((1160, -300, 1780, 320), fill=(90, 155, 220, 22))
-        bg.ellipse((-260, 650, 300, 1210), fill=(115, 170, 210, 18))
-        white=(24,39,59,255); muted=(91,109,130,255)
-        panel=(250,252,255,248); edge=(174,193,214,255)
-        lime=(15,151,126,255); cyan=(34,119,190,255)
-        gold=(204,132,36,255); violet=(111,92,190,255)
-    d = ImageDraw.Draw(image)
-    def box(x1,y1,x2,y2,fill=panel,outline=edge,r=18): d.rounded_rectangle((x1,y1,x2,y2),radius=r,fill=fill,outline=outline,width=2)
-    def text(x,y,v,size=18,color=white,anchor=None): d.text((x,y),str(v),font=load_stats_display_font(size,True),fill=color,anchor=anchor)
-    def av(x,y,size):
-        d.ellipse((x-5,y-5,x+size+5,y+size+5),fill=panel,outline=gold,width=4)
-        if avatar:
-            try:
-                im=Image.open(io.BytesIO(avatar)).convert('RGB').resize((size,size),Image.Resampling.LANCZOS)
-                mask=Image.new('L',(size,size),0); ImageDraw.Draw(mask).ellipse((0,0,size-1,size-1),fill=255); image.paste(im,(x,y),mask); return
-            except Exception: pass
-        text(x+size//2,y+size//2,username[:1].upper(),40,gold,'mm')
-    batting=[('MATCHES',t['matches']),('RUNS',t['runs']),('AVERAGE',fmt(t['bat_avg'])),('STRIKE RATE',fmt(t['strike_rate'])),('BALLS',t['balls_faced']),('NOT OUTS',t['not_outs']),('50s',sum(50<=r['runs']<100 for r in rows)),('100s',sum(r['runs']>=100 for r in rows)),('DUCKS',sum(r['runs']==0 and not r['not_out'] for r in rows)),('HIGH SCORE',max((r['runs'] for r in rows),default=0))]
-    bowling=[('INNINGS',sum(r['balls_bowled']>0 for r in rows)),('WICKETS',t['wickets']),('OVERS',fmt(t['overs'])),('ECONOMY',fmt(t['economy'])),('AVERAGE',fmt(t['bowl_avg'])),('STRIKE RATE',fmt(t['bowl_sr'])),('3W HAULS',sum(3<=r['wickets']<5 for r in rows)),('5W HAULS',sum(r['wickets']>=5 for r in rows))]
-    if design == 4:
-        d.rectangle((0,0,W,9),fill=gold); text(55,28,guild,19,lime); text(1545,28,'ULTIMATE PLAYER CARD',18,gold,'ra')
-        box(55,85,1545,330,(3,15,30,245),(163,127,62,255),26); av(90,120,170)
-        text(315,112,'OVERALL',17,gold); text(305,137,rating,88,gold); text(430,210,'/ 99',22,muted)
-        text(575,125,username,42,white); text(580,183,team,19,cyan); text(580,225,classify_player(t,rows),19,lime); text(580,270,str(t['matches'])+' MATCHES  •  '+str(round(fantasy,1))+' FANTASY PTS',17,muted)
-        attrs=[('RUNS',t['runs'],lime),('WICKETS',t['wickets'],cyan),('BAT IMPACT',bat_impact,lime),('BOWL IMPACT',bowl_impact,cyan),('AVERAGE',fmt(t['bat_avg']),gold),('ECONOMY',fmt(t['economy']),violet)]
-        for i,(name,val,col) in enumerate(attrs):
-            x=55+i*250; box(x,355,x+225,480,(5,23,41,245)); text(x+16,376,name,14,col); text(x+16,414,val,40,white)
-        for x,title,data,col in [(55,'BATTING',batting,lime),(825,'BOWLING',bowling,cyan)]:
-            box(x,510,x+720,840); text(x+24,530,title,22,col)
-            for i,(name,val) in enumerate(data[:8]):
-                xx=x+25+(i%4)*172; yy=585+(i//4)*105; text(xx,yy,name,13,muted); text(xx,yy+25,val,27,white)
-    elif design == 5:
-        d.rectangle((0,0,W,10),fill=cyan); text(55,27,guild,18,white); text(1545,27,'PLAYER MATCH CENTRE / SEASON REPORT',17,cyan,'ra')
-        box(55,75,1545,235,(2,14,28,245),edge,14); av(85,100,110)
-        text(235,103,username,37,white); text(238,155,team,17,cyan); text(238,190,classify_player(t,rows),15,lime)
-        text(1050,99,'OVERALL',14,muted); text(1045,126,str(rating)+'/99',48,gold); text(1295,99,'FANTASY POINTS',14,muted); text(1295,130,round(fantasy,1),36,white)
-        for x,title,data,col,impact in [(55,'BATTING SCOREBOARD',batting,lime,bat_impact),(825,'BOWLING SCOREBOARD',bowling,cyan,bowl_impact)]:
-            box(x,265,x+720,675,(2,15,29,245),edge,12); d.rectangle((x,265,x+720,325),fill=(9,38,58,245)); text(x+22,282,title,22,col); text(x+680,278,impact,32,col,'ra')
-            for i,(name,val) in enumerate(data):
-                xx=x+25+(i%2)*340; yy=350+(i//2)*61; text(xx,yy,name,13,muted); text(xx+300,yy-5,val,25,white,'ra')
-        box(55,705,1545,840,(2,14,27,245),edge,12); text(82,724,'SEASON SUMMARY',18,gold)
-        for i,(name,val,col) in enumerate([('MATCHES',t['matches'],white),('RUNS',t['runs'],lime),('WICKETS',t['wickets'],cyan),('BAT PTS',round(bat_pts,1),lime),('BOWL PTS',round(bowl_pts,1),cyan)]):
-            x=90+i*290; text(x,770,name,13,muted); text(x,795,val,28,col)
-    else:
-        d.rectangle((0,0,W,8),fill=violet); text(55,25,guild,18,white); text(1545,25,'PLAYER ANALYTICS',18,violet,'ra')
-        box(55,70,1545,195,(3,15,30,245)); av(82,88,88); text(205,98,username,34,white); text(208,145,team+' • '+classify_player(t,rows),15,cyan)
-        text(1080,90,'OVERALL RATING',13,muted); text(1080,115,str(rating)+'/99',43,gold); text(1320,90,'FANTASY PTS',13,muted); text(1320,120,round(fantasy,1),32,white)
-        kpis=[('MATCHES',t['matches'],gold),('RUNS',t['runs'],lime),('WICKETS',t['wickets'],cyan),('BAT AVG',fmt(t['bat_avg']),lime),('STRIKE RATE',fmt(t['strike_rate']),gold),('ECONOMY',fmt(t['economy']),cyan)]
-        for i,(name,val,col) in enumerate(kpis):
-            x=55+i*250; box(x,220,x+225,325,(5,22,40,245),edge,13); text(x+15,237,name,13,col); text(x+15,270,val,32,white)
-        box(55,345,1545,475,(3,15,29,245)); text(80,360,'IMPACT INDEX',17,violet)
-        for yy,name,val,col in [(392,'BATTING',bat_impact,lime),(435,'BOWLING',bowl_impact,cyan)]:
-            text(82,yy-8,name,13,muted); text(330,yy-13,val,25,col); d.rounded_rectangle((440,yy,1490,yy+15),radius=7,fill=(37,54,71,255)); d.rounded_rectangle((440,yy,440+int(1050*max(0,min(99,val))/99),yy+15),radius=7,fill=col)
-        for x,title,data,col,pts in [(55,'BATTING',batting,lime,bat_pts),(825,'BOWLING',bowling,cyan,bowl_pts)]:
-            box(x,500,x+720,840,(3,15,29,245)); text(x+22,518,title,21,col)
-            for i,(name,val) in enumerate(data):
-                xx=x+25+(i%2)*340; yy=565+(i//2)*48; text(xx,yy,name,12,muted); text(xx+295,yy-4,val,22,white,'ra')
-            text(x+500,800,'FANTASY PTS '+str(round(pts,1)),15,gold)
-    out=io.BytesIO(); image.convert('RGB').save(out,format="PNG",optimize=False,compress_level=1); out.seek(0); return out
-
-
-
 @lru_cache(maxsize=2)
 def _design6_background(W=1600, H=900):
     """Deep-navy backdrop: gradient, soft colour glows, light beams, faint grid and vignette."""
@@ -1967,111 +1847,6 @@ def make_stats_image_design3(
 # EXISTING EMBEDS AND DROPDOWN
 # ============================================================
 
-def build_overview_embed(player_name, rows):
-    t = totals(rows)
-    embed = discord.Embed(
-        title=f"Overall Performance — {player_name}",
-        description=(
-            f"**Matches recorded:** {t['matches']}\n"
-            "Use the dropdown to view overall performance or the player's "
-            "most recent five matches."
-        ),
-        color=discord.Color.from_rgb(24, 47, 82),
-    )
-    embed.add_field(
-        name="Batting",
-        value=(
-            f"Runs: **{t['runs']}**\n"
-            f"Balls: **{t['balls_faced']}**\n"
-            f"Average: **{fmt(t['bat_avg'])}**\n"
-            f"Strike rate: **{fmt(t['strike_rate'])}**\n"
-            f"Not outs: **{t['not_outs']}**"
-        ),
-        inline=True,
-    )
-    embed.add_field(
-        name="Bowling",
-        value=(
-            f"Wickets: **{t['wickets']}**\n"
-            f"Runs conceded: **{t['runs_conceded']}**\n"
-            f"Balls bowled: **{t['balls_bowled']}**\n"
-            f"Economy: **{fmt(t['economy'])}**\n"
-            f"Average: **{fmt(t['bowl_avg'])}**\n"
-            f"Strike rate: **{fmt(t['bowl_sr'])}**"
-        ),
-        inline=True,
-    )
-    embed.set_footer(text="GOOGLI MANAGER • Overall performance")
-    return embed
-
-
-def build_recent_embed(player_name, rows):
-    recent = list(reversed(rows[-5:]))
-    embed = discord.Embed(
-        title=f"Recent 5 Matches — {player_name}",
-        description=(
-            "Most recent imported records first. "
-            "Match names/opponents can be connected later."
-        ),
-        color=discord.Color.from_rgb(24, 47, 82),
-    )
-    for index, row in enumerate(recent, start=1):
-        outs = "not out" if row["not_out"] else "out"
-        embed.add_field(
-            name=f"Recent match {index}",
-            value=(
-                f"**Batting:** {row['runs']} runs off "
-                f"{row['balls_faced']} balls ({outs})\n"
-                f"**Bowling:** {row['wickets']} wickets, "
-                f"{row['runs_conceded']} runs conceded, "
-                f"{row['balls_bowled']} balls bowled"
-            ),
-            inline=False,
-        )
-    embed.set_footer(text=f"Showing {len(recent)} of {len(rows)} recorded matches")
-    return embed
-
-
-def make_recent_matches_image(player_name, rows):
-    """Render recent match records as an image so the command never sends stats text."""
-    width, height = 1600, 900
-    image = _design2_background_for().convert("RGBA")
-    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    od = ImageDraw.Draw(overlay)
-    od.rounded_rectangle((55, 65, 1545, 835), radius=28,
-                         fill=(4, 13, 27, 232), outline=(39, 133, 247, 235), width=3)
-    image = Image.alpha_composite(image, overlay)
-    draw = ImageDraw.Draw(image)
-    white = (245, 249, 255, 255)
-    muted = (232, 242, 253, 255)
-    blue = (61, 151, 255, 255)
-    draw.text((800, 100), "RECENT MATCHES", font=load_font(42, True), fill=white, anchor="mt")
-    draw.text((800, 157), player_name.upper(), font=load_font(23, True), fill=blue, anchor="mt")
-    recent = list(reversed(rows[-5:]))
-    if not recent:
-        draw.text((800, 430), "NO RECENT MATCH DATA", font=load_font(28, True), fill=muted, anchor="mm")
-    else:
-        gap = 16
-        top = 220
-        card_h = min(108, (580 - gap * (len(recent) - 1)) // len(recent))
-        for i, row in enumerate(recent, start=1):
-            y = top + (i - 1) * (card_h + gap)
-            draw.rounded_rectangle((95, y, 1505, y + card_h), radius=17,
-                                   fill=(10, 25, 43, 242), outline=(39, 133, 247, 210), width=2)
-            draw.text((125, y + 18), f"MATCH {i}", font=load_font(22, True), fill=blue)
-            status = "NOT OUT" if row["not_out"] else "OUT"
-            draw.text((125, y + 54), status, font=load_font(16, True), fill=muted)
-            draw.text((520, y + card_h // 2), f"{row['runs']} RUNS  •  {row['balls_faced']} BALLS",
-                      font=load_font(22, True), fill=white, anchor="lm")
-            draw.text((1030, y + card_h // 2),
-                      f"{row['wickets']} WKTS  •  {row['runs_conceded']} RUNS  •  {row['balls_bowled']} BALLS",
-                      font=load_font(19, True), fill=white, anchor="lm")
-    output = io.BytesIO()
-    image.convert("RGB").save(output, format="PNG", optimize=False, compress_level=1)
-    output.seek(0)
-    return output
-
-
 class StatsSelect(discord.ui.Select):
     def __init__(self, has_graph=False):
         options = [
@@ -2764,13 +2539,6 @@ class Stats(commands.Cog):
         await send_section("<:gloves_ios:1564891803067613245> Catch Sync — Fielders", catch_lines)
         await send_section("🏏 Fantasy Points — All Imported Players", point_lines or ["No player rows found."])
 
-    def get_selected_design(self, guild_id):
-        row = self.db.execute(
-            "SELECT design FROM stats_design_settings WHERE guild_id = ?",
-            (guild_id,),
-        ).fetchone()
-        return int(row[0]) if row else 1
-
     def get_fielding_stats(self, guild_id, user_id, competition="MAIN TOURNAMENT"):
         """Return fielding totals for the selected competition."""
         if competition != comps.MAIN:
@@ -3043,7 +2811,9 @@ class Stats(commands.Cog):
                 (source_id, guild_id, imported_by, datetime.now(timezone.utc).timestamp(), competition),
             )
             # The import row is new, so any detail rows for it are leftovers of an earlier reset.
-            for table in ("player_match_fielding", "match_teams"):
+            for (table,) in self.db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' "
+                    "AND name IN ('player_match_fielding','match_teams')").fetchall():
                 self.db.execute(f"DELETE FROM {table} WHERE source_message_id = ?", (source_id,))
             self.db.executemany(
                 """
