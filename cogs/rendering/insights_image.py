@@ -1,4 +1,4 @@
-"""Images for +compareplayers, +form, +awards, +similar, +strengths, +whatif and +streaks.
+"""Images for +compareplayers, +playerform and +scout.
 
 All 1600x900, pure Pillow, built from the same pieces as +cxi / +wp. Data dicts come from
 cogs/statistics/insights.py; players are the rated profiles of cogs/teams/xi_engine.py.
@@ -6,11 +6,11 @@ cogs/statistics/insights.py; players are the rated profiles of cogs/teams/xi_eng
 from cogs.rendering import premium_image as art
 from cogs.rendering.report_frame import ReportCanvas, report_png
 from cogs.rendering.teaminfo_image import (
-    DIM, LOSS, MUTED, W, WHITE, WIN, _clip, _fit, _open, _paste, _pill, _round_image, _tag, _text, font,
+    DIM, MUTED, W, WHITE, _clip, _fit, _pill, _text, font,
 )
 from cogs.rendering.versus_image import (
     BAT_COLOR, BOWL_COLOR, EDGE, FIELD_COLOR, INK, RECORD_COLOR, TRACK, _ComparisonCanvas, _draw_row, _footer,
-    _hero_name, _title, _verdict, fmt_value, pick_sides, stat_row,
+    _hero_name, _title, _verdict, pick_sides, stat_row,
 )
 from cogs.rendering.xi_image import BOX, _badge, _rating_color
 
@@ -287,246 +287,13 @@ def render_form(data):
 
 # =========================================================================== +awards
 
-def render_awards(data):
-    c = _canvas((46, 134, 222), (255, 150, 80))
-    awards = data["awards"][:6]
-    cw, ch, gap = 480, 366, 30
-    boxes = []
-    for i in range(6):
-        x1 = 50 + (i % 3) * (cw + gap + 10)
-        y1 = 130 + (i // 3) * (ch + 20)
-        boxes.append((x1, y1, x1 + cw + 10, y1 + ch))
-    c.card((50, 24, 1550, 106), 24)
-    for b in boxes[:len(awards)]:
-        c.card(b, 24)
-    c.seal()
-    d = c.d
-    _title(d, (80, 38), "SEASON AWARDS", 46, WHITE, "la", "head")
-    _text(d, (1520, 56), f"{data['guild'].upper()}  •  MAIN TOURNAMENT", 15, MUTED, "ra")
-    for a, box in zip(awards, boxes):
-        x1, y1, x2, y2 = box
-        col = a["color"]
-        d.ellipse((x1 + 24, y1 + 25, x1 + 36, y1 + 37), fill=col)
-        _text(d, (x1 + 48, y1 + 20), a["title"], 22, col, "la", "head")
-        _text(d, (x1 + 24, y1 + 58), a["subtitle"].upper(), 13, MUTED)
-        if a.get("who") is None:
-            _text(d, ((x1 + x2) // 2, (y1 + y2) // 2 + 20), "NOT ENOUGH DATA", 18, DIM, "mm")
-            continue
-        who = a["who"]
-        _avatar(c, who, 120, (x1 + 24, y1 + 96), col)
-        _name(d, who["name"], x1 + 164, y1 + 108, x2 - x1 - 188, 34)
-        _team_pill(d, x1 + 164, y1 + 154, who.get("team"), col, size=14)
-        _title(d, (x1 + 24, y1 + 236), a["value"], 66, WHITE, "la", "head")
-        _text(d, (x1 + 24, y1 + 316), a["extra"].upper(), 14, MUTED)
-    _footer(c, "GOOGLI MANAGER  •  SEASON AWARDS", data.get("guild"))
-    return report_png(c.image, "SEASON AWARDS", data.get("guild"), c.a)
-
-
 # =========================================================================== +similar
-
-def render_similar(data):
-    who, p = data["who"], data["who"]["p"]
-    c = _canvas(who.get("color"), None)
-    c.card((50, 40, 560, 848), 26)
-    for i in range(5):
-        c.card((590, 40 + i * 162, 1550, 40 + i * 162 + 148), 22)
-    c.seal()
-    d = c.d
-    _text(d, (80, 66), "PLAYERS LIKE", 16, MUTED)
-    _avatar(c, who, 220, (205, 100), c.a)
-    _name(d, who["name"], 305, 350, 440, 44, "ma")
-    _team_pill(d, 305 - int(d.textlength(_clip(d, (who.get("team") or "FREE AGENT").upper(), 300, 16), font=font(16))) // 2 - 16,
-               402, who.get("team"), c.a)
-    _text(d, (305, 462), f"{_role_text(p)}  •  {p['style'].upper()}", 15, MUTED, "mm")
-    for i, (label, key) in enumerate((("BAT", "bat"), ("BOWL", "bowl"), ("FIELD", "field"))):
-        cx = 120 + i * 185
-        v = p.get(key)
-        if v is None:
-            d.ellipse((cx - 36, 536, cx + 36, 608), fill=(10, 16, 30), outline=EDGE, width=3)
-            _text(d, (cx, 572), "—", 24, DIM, "mm", "head")
-        else:
-            _badge(d, cx, 572, 36, v, 30)
-        _text(d, (cx, 630), label, 13, MUTED, "mm")
-    _text(d, (305, 700), "MATCHED ON", 13, DIM, "mm")
-    _text(d, (305, 724), "batting, bowling, fielding", 15, MUTED, "mm")
-    _text(d, (305, 746), "form and playing style", 15, MUTED, "mm")
-    _text(d, (305, 800), f"{p['matches']} MATCHES PLAYED", 14, DIM, "mm")
-    for i, other in enumerate(data["others"][:5]):
-        y = 40 + i * 162
-        o = other["who"]
-        op = o["p"]
-        _text(d, (622, y + 16), f"#{i + 1}", 22, c.a, "la", "head")
-        _avatar(c, o, 100, (680, y + 24), c.b)
-        _name(d, o["name"], 806, y + 22, 400, 34)
-        _team_pill(d, 806, y + 70, o.get("team"), c.b, size=14)
-        _text(d, (806, y + 112), f"{_role_text(op)}  •  {op['style'].upper()}  •  {op['matches']} MATCHES", 13, MUTED)
-        for j, (label, key) in enumerate((("BAT", "bat"), ("BOWL", "bowl"), ("FIELD", "field"))):
-            cx = 1280 + j * 66
-            v = op.get(key)
-            if v is None:
-                d.ellipse((cx - 24, y + 32, cx + 24, y + 80), fill=(10, 16, 30), outline=EDGE, width=2)
-                _text(d, (cx, y + 56), "—", 18, DIM, "mm", "head")
-            else:
-                _badge(d, cx, y + 56, 24, v, 20)
-            _text(d, (cx, y + 94), label, 11, MUTED, "mm")
-        _text(d, (1524, y + 16), "MATCH", 11, MUTED, "ra")
-        _text(d, (1524, y + 30), f"{other['sim']:.0f}%", 28, GOLD if other["sim"] >= 90 else WHITE, "ra", "head")
-        if other.get("same_team"):
-            _pill(d, 1524 - 120, y + 112, "TEAMMATE", 11, fill=c.b, fg=INK, pad=10, h=22)
-    _footer(c, f"GOOGLI MANAGER  •  SIMILAR PLAYERS  •  {who['name']}"[:90], data.get("guild"))
-    return report_png(c.image, "PLAYER SIMILARITY", data.get("guild"), c.a)
-
 
 # =========================================================================== +strengths
 
-def render_strengths(data):
-    t = data["team"]
-    c = _canvas(t.get("color"), None)
-    c.card((50, 24, 1550, 170), 26)
-    c.card((50, 190, 940, 848), 24)
-    c.card((960, 190, 1550, 500), 24)
-    c.card((960, 520, 1550, 848), 24)
-    c.seal()
-    d = c.d
-    logo = _round_image(_open(t.get("logo")), 110, ring=c.a, ring_w=4, initial=t["name"][:1])
-    _paste(c.image, logo, (76, 42))
-    _name(d, t["name"], 212, 48, 900, 52)
-    _text(d, (212, 118), f"SCOUTING REPORT  •  {data['roster']} PLAYERS  •  XI RATING {t['overall']:.0f}", 16, MUTED)
-    _pill(d, 1550 - 24 - 220, 52, data["verdict"], 18, fill=c.a, fg=INK, pad=20, h=40)
-
-    _text(d, (84, 214), "CATEGORY STRENGTH (XI RATING, RANK IN SERVER)", 15, MUTED)
-    for i, cat in enumerate(data["cats"]):
-        y = 256 + i * 116
-        _text(d, (84, y), cat["label"], 22, cat["color"], "la", "head")
-        _text(d, (84, y + 34), cat["note"].upper(), 12, MUTED)
-        d.rounded_rectangle((300, y + 10, 760, y + 32), radius=11, fill=TRACK)
-        w = int(460 * min(100, cat["value"]) / 100)
-        d.rounded_rectangle((300, y + 10, 300 + max(24, w), y + 32), radius=11, fill=_rating_color(cat["value"]))
-        _text(d, (780, y + 8), f"{cat['value']:.0f}", 34, _rating_color(cat["value"]), "la", "head")
-        tag, fill, fg = cat["tag"]
-        _pill(d, 840, y + 8, tag, 14, fill=fill, fg=fg, outline=None if fill else EDGE, pad=12, h=32)
-        _text(d, (780, y + 56), f"#{cat['rank']} OF {cat['of']}", 13, DIM)
-
-    _text(d, (990, 214), "KEY-PLAYER DEPENDENCE", 15, MUTED)
-    dep = data["dependence"]
-    for i, (label, share, who) in enumerate(dep):
-        y = 250 + i * 80
-        _text(d, (990, y), label, 14, MUTED)
-        col = COLD if share >= 60 else (GOLD if share >= 45 else HOT)
-        _text(d, (990, y + 20), f"{share:.0f}%", 36, col, "la", "head")
-        _text(d, (1100, y + 30), _clip(d, f"from {who}", 420, 15), 15, WHITE)
-    _pill(d, 990, 456, data["risk"][0], 15, fill=data["risk"][1], fg=INK, pad=16, h=32)
-
-    _text(d, (990, 540), "KEY PLAYERS", 15, MUTED)
-    for i, k in enumerate(data["key"][:3]):
-        y = 574 + i * 90
-        _avatar(c, k["who"], 70, (990, y), c.a)
-        _name(d, k["who"]["name"], 1076, y + 4, 330, 26)
-        _text(d, (1076, y + 42), k["line"].upper(), 12, MUTED)
-        _badge(d, 1500, y + 35, 30, k["p"]["value"], 24)
-    _footer(c, f"GOOGLI MANAGER  •  SCOUTING REPORT  •  {t['name']}"[:90], data.get("guild"))
-    return report_png(c.image, "TEAM STRENGTHS", data.get("guild"), c.a)
-
-
 # =========================================================================== +whatif
 
-def render_whatif(data):
-    A, B = data["a"], data["b"]
-    c = ReportCanvas(*pick_sides(A.get("color"), B.get("color")))   # a missing colour gets its own fallback
-    c.card((50, 30, 1550, 290), 26)
-    c.card((50, 310, 790, 700), 24)
-    c.card((810, 310, 1550, 700), 24)
-    c.card((50, 720, 1550, 848), 24)
-    c.seal()
-    d = c.d
-    _text(d, (W // 2, 60), "WHAT IF", 16, MUTED, "mm")
-    _title(d, (W // 2, 112), _clip(d, data["title"].upper(), 1300, 40, "head"), 40, WHITE, "mm", "head")
-    _text(d, (W // 2, 160), data["subtitle"].upper(), 16, MUTED, "mm")
-    for who, x in ((A, 400), (B, 1200)):
-        pass
-    pa0, pa1, pb0, pb1 = data["chance"]
-    _text(d, (W // 2, 214), "WIN CHANCE IF THESE TWO MEET", 13, DIM, "mm")
-    _title(d, (W // 2 - 40, 262), f"{pa0:.0f}% → {pa1:.0f}%", 36, c.a, "rm", "head")
-    _title(d, (W // 2 + 40, 262), f"{pb0:.0f}% → {pb1:.0f}%", 36, c.b, "lm", "head")
-    for team, box, accent, side in ((A, (50, 310, 790, 700), c.a, "a"), (B, (810, 310, 1550, 700), c.b, "b")):
-        x1, y1, x2, y2 = box
-        logo = _round_image(_open(team.get("logo")), 84, ring=accent, ring_w=4, initial=team["name"][:1])
-        _paste(c.image, logo, (x1 + 24, y1 + 20))
-        _name(d, team["name"], x1 + 126, y1 + 28, 400, 34)
-        _text(d, (x1 + 126, y1 + 76), team["change"].upper(), 14, accent, "la", "bold")
-        for i, (label, before, after) in enumerate(team["rows"]):
-            y = y1 + 130 + i * 56
-            _text(d, (x1 + 28, y), label, 16, MUTED, "la", "bold")
-            diff = after - before
-            col = HOT if diff > 0.4 else COLD if diff < -0.4 else WHITE
-            _text(d, (x1 + 250, y - 6), f"{before:.0f}", 30, MUTED, "la", "head")
-            _text(d, (x1 + 318, y - 2), "→", 24, DIM, "la", "head")
-            _text(d, (x1 + 370, y - 6), f"{after:.0f}", 30, col, "la", "head")
-            _text(d, (x1 + 460, y), f"{diff:+.1f}", 18, col, "la", "bold")
-            d.rounded_rectangle((x1 + 540, y + 4, x2 - 28, y + 20), radius=8, fill=TRACK)
-            d.rounded_rectangle((x1 + 540, y + 4, x1 + 540 + max(12, int((x2 - x1 - 568) * min(100, after) / 100)), y + 20),
-                                radius=8, fill=col if col != WHITE else accent)
-    _text(d, (80, 744), "WHAT IT MEANS", 14, MUTED)
-    for i, line in enumerate(data["notes"][:3]):
-        _text(d, (80, 772 + i * 26), "• " + _clip(d, line, 1380, 17), 17, WHITE)
-    _footer(c, "GOOGLI MANAGER  •  WHAT IF  •  XI RATINGS, NOT A GUARANTEE", data.get("guild"))
-    return report_png(c.image, "LINEUP SCENARIO", data.get("guild"), c.a)
-
-
 # =========================================================================== +streaks
-
-def _chip(d, x, y, streak, accent):
-    kind, n = streak
-    if not n:
-        _text(d, (x, y), "—", 18, DIM, "lm")
-        return
-    col = HOT if kind == "W" else COLD
-    _pill(d, x, y - 15, f"{kind}{n}", 16, fill=col, fg=INK, pad=14, h=30)
-
-
-def render_streaks(data):
-    c = _canvas((46, 134, 222), (255, 140, 90))
-    c.card((50, 24, 1550, 100), 24)
-    c.card((50, 116, 1000, 848), 24)
-    c.card((1020, 116, 1550, 848), 24)
-    c.seal()
-    d = c.d
-    _title(d, (80, 36), "STREAKS", 44, WHITE, "la", "head")
-    _text(d, (1520, 56), data["guild"].upper(), 15, MUTED, "ra")
-    heads = (("TEAM", 80), ("NOW", 400), ("BEST W", 520), ("WORST L", 640), ("LAST 5", 790))
-    for label, x in heads:
-        _text(d, (x, 138), label, 13, MUTED)
-    teams = data["teams"][:12]
-    step = min(52, (848 - 170 - 20) // max(1, len(teams)))
-    for i, t in enumerate(teams):
-        y = 186 + i * step
-        if i % 2 == 0:
-            d.rounded_rectangle((60, y - step // 2 + 2, 990, y + step // 2 - 2), radius=10, fill=(255, 255, 255, 14)
-                                if False else BOX)
-        _text(d, (80, y), _clip(d, t["name"].upper(), 290, 17), 17, WHITE, "lm", "bold")
-        _chip(d, 400, y, t["now"], c.a)
-        _text(d, (520, y), str(t["best_w"]) if t["best_w"] else "—", 20, HOT if t["best_w"] else DIM, "lm", "head")
-        _text(d, (640, y), str(t["worst_l"]) if t["worst_l"] else "—", 20, COLD if t["worst_l"] else DIM, "lm", "head")
-        for j, res in enumerate(t["last"][-5:]):
-            cx = 800 + j * 38
-            d.ellipse((cx - 14, y - 14, cx + 14, y + 14), fill=WIN if res == "W" else LOSS)
-            _text(d, (cx, y), res, 14, INK, "mm", "head")
-    if not teams:
-        _text(d, (525, 400), "NO RESULTS YET", 22, DIM, "mm")
-    _text(d, (1050, 138), "PLAYERS ON A RUN", 13, MUTED)
-    _text(d, (1050, 158), "CONSECUTIVE MATCHES WITH 20+ RUNS OR A WICKET", 11, DIM)
-    for i, row in enumerate(data["players"][:6]):
-        y = 190 + i * 104
-        _avatar(c, row["who"], 70, (1050, y), c.a)
-        _name(d, row["who"]["name"], 1136, y + 4, 280, 24)
-        _text(d, (1136, y + 40), _clip(d, (row["who"].get("team") or "").upper(), 280, 12), 12, MUTED)
-        _title(d, (1510, y + 18), str(row["n"]), 50, HOT, "rm", "head")
-        _text(d, (1510, y + 52), "IN A ROW", 11, MUTED, "ra")
-    if not data["players"]:
-        _text(d, (1285, 400), "NO ACTIVE RUNS", 20, DIM, "mm")
-    _footer(c, "GOOGLI MANAGER  •  STREAKS", data.get("guild"))
-    return report_png(c.image, "TEAM & PLAYER STREAKS", data.get("guild"), c.a)
-
 
 # =========================================================================== +scout
 
