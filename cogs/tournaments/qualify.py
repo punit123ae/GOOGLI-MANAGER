@@ -286,32 +286,47 @@ def _page_matches(data):
     swings = sorted(t["swings"], key=lambda s: -(s["win"]["through"] - s["lose"]["through"]))[:5]
     if not swings:
         _text(d, ((x1 + x2) // 2, (y1 + y2) // 2 + 20), "NO REMAINING MATCHES", 24, DIM, "mm", "head")
+    roomy = len(swings) <= 3          # few games left: taller cards with the full opponent name
+    height, step = (228, 242) if roomy else (112, 124)
     for i, s in enumerate(swings):
-        y = y1 + 104 + i * 124
-        d.rounded_rectangle((x1 + 24, y, x2 - 24, y + 112), radius=18, fill=_mix(AMBER, _INK, 0.9),
+        y = y1 + 104 + i * step
+        d.rounded_rectangle((x1 + 24, y, x2 - 24, y + height), radius=18, fill=_mix(AMBER, _INK, 0.9),
                             outline=_mix(AMBER, _INK, 0.6), width=1)
-        _text(d, (x1 + 46, y + 20), f"MATCH {i + 1}", 12, MUTED)
-        _text(d, (x1 + 46, y + 40), _clip(d, "VS " + s["opp"].upper(), 330, 24, "head"), 24, WHITE, "la", "head")
-        _text(d, (x1 + 46, y + 78), f"YOUR WIN CHANCE {s['p'] * 100:.0f}%", 13, MUTED)
+        _text(d, (x1 + 46, y + 20), f"MATCH {i + 1}", 14 if roomy else 12, MUTED)
+        name_size, name_room = (34, 640) if roomy else (24, 330)
+        _text(d, (x1 + 46, y + 40), _clip(d, "VS " + s["opp"].upper(), name_room, name_size, "head"), name_size,
+              WHITE, "la", "head")
+        _text(d, (x1 + 46, y + (150 if roomy else 78)), f"YOUR WIN CHANCE {s['p'] * 100:.0f}%",
+              16 if roomy else 13, MUTED)
         for j, (lab, v, col) in enumerate((("ON A WIN", s["win"], GREEN), ("ON A LOSS", s["lose"], RED))):
             bx = x1 + 400 + j * 160
-            _text(d, (bx, y + 24), lab, 12, col, "la", "bold")
-            _text(d, (bx, y + 44), pct_text(v["through"]), 34, WHITE, "la", "head")
+            top = y + 108 if roomy else y + 24
+            _text(d, (bx, top), lab, 15 if roomy else 12, col, "la", "bold")
+            _text(d, (bx, top + 24 if roomy else y + 44), pct_text(v["through"]), 48 if roomy else 34, WHITE,
+                  "la", "head")
             if v["tied"] >= 0.005:
-                _text(d, (bx, y + 88), f"{pct_text(v['tied'])} tie-break", 11, MUTED)
+                _text(d, (bx, y + 190 if roomy else y + 88), f"{pct_text(v['tied'])} tie-break",
+                      14 if roomy else 11, MUTED)
     x1, y1, x2, y2 = 810, 126, 1550, 856
     _tile_title(c, (x1, y1, x2, y2), BLUE, "OTHER GAMES TO WATCH",
                 "THE RESULTS THAT MOVE YOUR ODDS THE MOST", "bars")
     rows = [e for e in t["elsewhere"] if e["swing"] >= 0.005][:7]
     if not rows:
         _text(d, ((x1 + x2) // 2, (y1 + y2) // 2 + 20), "NOTHING ELSEWHERE CHANGES YOUR CHANCE", 20, DIM, "mm", "head")
+    roomy = len(rows) <= 5            # room to give each result two lines, so names are not cut off
     for i, e in enumerate(rows):
-        y = y1 + 104 + i * 88
-        _text(d, (x1 + 30, y + 6), _clip(d, f"{e['winner']} BEAT {e['loser']}".upper(), 460, 18, "head"), 18, WHITE,
-              "la", "head")
-        _text(d, (x1 + 30, y + 36), f"YOU: {pct_text(e['if_win'])} IF SO  •  {pct_text(e['if_lose'])} IF NOT", 12, MUTED)
+        y = y1 + 104 + i * (132 if roomy else 88)
+        if roomy:
+            for line, part in enumerate((e["winner"], f"BEAT {e['loser']}")):
+                _text(d, (x1 + 30, y + 6 + line * 30), _clip(d, part.upper(), 500, 22, "head"), 22, WHITE, "la", "head")
+        else:
+            _text(d, (x1 + 30, y + 6), _clip(d, f"{e['winner']} BEAT {e['loser']}".upper(), 460, 18, "head"), 18,
+                  WHITE, "la", "head")
+        _text(d, (x1 + 30, y + (74 if roomy else 36)),
+              f"YOU: {pct_text(e['if_win'])} IF SO  •  {pct_text(e['if_lose'])} IF NOT", 15 if roomy else 12, MUTED)
         _chip(d, x2 - 30 - 150, y + 8, f"BOOST +{e['swing'] * 100:.0f}%", GREEN, 14, 34)
-        d.line((x1 + 30, y + 74, x2 - 30, y + 74), fill=_mix(BLUE, _INK, 0.85), width=1)
+        rule = y + (112 if roomy else 74)
+        d.line((x1 + 30, rule, x2 - 30, rule), fill=_mix(BLUE, _INK, 0.85), width=1)
     _footer(c, f"GOOGLI MANAGER  •  QUALIFY  •  {t['name']}"[:90], data.get("guild"))
     return c.image
 
