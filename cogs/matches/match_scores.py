@@ -272,6 +272,10 @@ def record(db, guild_id, competition, scope, match_key, rec, user_id, *, correct
         if old is not None and not correct:
             raise DuplicateScore("This match already has a recorded score. Choose it again to correct it.")
         keep = old[1] if old is not None else None
+        # +rs may have removed the linked import since; a dead link must not block corrections.
+        if keep is not None and source is None and not db.execute(
+                "SELECT 1 FROM stats_imports WHERE source_message_id=?", (int(keep),)).fetchone():
+            keep = None
         link = source if source is not None else keep
         if link is not None:
             _check_source(db, guild_id, competition, scope, match_key, link)
