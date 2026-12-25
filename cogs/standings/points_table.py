@@ -702,10 +702,11 @@ class PointsTable(commands.Cog):
         competition = self._stage_competition(guild_id, group_key, archived=archived)
         if competition is None:
             return {"competition": None, "settings": comp_settings.CompetitionSettings(int(guild_id), ""), "extras": {}}
+        score_stage = self._stage_link(guild_id, str(group_key).split("::", 1)[0])[1]
         return {"competition": competition,
                 "settings": comp_settings.get(self.bot.db, guild_id, competition),
-                "extras": match_scores.legacy_extra_results(self.bot.db, guild_id, competition,
-                    self._stage_link(guild_id, str(group_key).split("::", 1)[0])[1])}
+                "extras": match_scores.legacy_extra_results(self.bot.db, guild_id, competition, score_stage),
+                "drawn": match_scores.legacy_drawn_pairs(self.bot.db, guild_id, competition, score_stage)}
 
     def _group_data(self, guild_id, group_key, method=None, context=None):
         # bot.db is bound to the event-loop thread: worker threads must pass ``method`` and ``context``.

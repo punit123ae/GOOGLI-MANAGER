@@ -368,6 +368,15 @@ def legacy_extra_results(db, guild_id, competition, stage_key=None):
     return counts
 
 
+def legacy_drawn_pairs(db, guild_id, competition, stage_key):
+    """[(team a, team b)] of one stage's ties and no results: played, but stored as nobody's win."""
+    try:
+        recs = records(db, guild_id, competition, legacy_scope(stage_key))
+    except sqlite3.Error:
+        return []
+    return [(rec.team_a, rec.team_b) for _scope, _key, rec, _source in recs if rec.result in (TIE, NR)]
+
+
 def candidate_imports(db, guild_id, competition, team_a, team_b):
     """Unlinked raw-statistics imports of this competition played between exactly these two teams."""
     linked = linked_sources(db, guild_id, competition)

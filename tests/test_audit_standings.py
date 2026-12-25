@@ -8,8 +8,10 @@ from types import SimpleNamespace as NS
 from unittest import mock
 from unittest.mock import AsyncMock
 
+from cogs.matches import match_scores as ms
 from cogs.standings import points_table as pt
 from cogs.tournaments import groups
+from cogs.tournaments.qualify import Qualify
 
 GUILD = 1
 POST = "Match 7\n**Alpha vs Beta**\n**Alpha won by 5 runs**"
@@ -76,3 +78,13 @@ class PointsImportTests(unittest.IsolatedAsyncioTestCase):
             wins = dict(db.execute("SELECT team_name_key, matches_won FROM team_points").fetchall())
         self.assertEqual(wins["stage 1::alpha"], 3)
         self.assertEqual(wins.get("stage 1::beta", 0), 0)
+
+    async def test_recorded_tie_is_not_simulated_as_unplayed(self):
+        self.cog.bot.db = sqlite3.connect(":memory:")
+        self.cog._stage_competition = lambda *a, **k: "CUP"
+        tie = ms.parse_form("Alpha", "Beta", "90/3 10", "90/4 10", "10", "none", "tie")
+        ms.record(self.cog.bot.db, GUILD, "CUP", ms.legacy_scope("stage 1"), "k", tie, 9)
+        context = self.cog._group_context(GUILD, "stage 1::a")
+        qualify = NS(bot=NS(get_cog=lambda name: self.cog))
+        _, _, remaining = Qualify._group(qualify, GUILD, "Alpha", {"stage 1::a": context})
+        self.assertEqual(remaining, [])

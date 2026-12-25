@@ -544,6 +544,9 @@ class Qualify(commands.Cog):
                 continue
             pair = frozenset((winner_name, loser_name))
             played[pair] = played.get(pair, 0) + 1
+        for a, b in (context or {}).get("drawn", ()):      # ties and no results have been played too
+            pair = frozenset((norm(a), norm(b)))
+            played[pair] = played.get(pair, 0) + 1
         remaining, seen = [], {}
         for a, b, day in fixtures:
             pair = frozenset((norm(a), norm(b)))
