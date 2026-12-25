@@ -81,7 +81,7 @@ def spot(image, center, radii, color, opacity):
                 falloff.resize((2 * rx, 2 * ry), Image.Resampling.BICUBIC))
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=3)      # ~6 MB each, about 35 ms to rebuild
 def backdrop(size, accent=None, secondary=None):
     """Visible colour across the page, with darker corners for readable type."""
     w, h = size
