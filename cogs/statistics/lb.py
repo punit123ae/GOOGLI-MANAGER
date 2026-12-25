@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from cogs.shared.prefix_store import prefix_for
 import asyncio
-import hashlib
 import io
 import sqlite3
 import time
