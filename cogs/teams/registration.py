@@ -360,6 +360,11 @@ class TeamCore:
         self.db.commit()
         for row in self.db.execute("SELECT id FROM team_join_requests WHERE status='pending'").fetchall():
             self.bot.add_view(JoinRequestView(self, row["id"]))
+        for row in self.db.execute(
+            "SELECT id, approval_message_id FROM registered_teams "
+            "WHERE status='pending' AND approval_message_id IS NOT NULL"
+        ).fetchall():
+            self.bot.add_view(TeamApprovalView(self, row["id"]), message_id=row["approval_message_id"])
 
     @staticmethod
     def _key(name):
@@ -396,6 +401,21 @@ class TeamCore:
             "UNION SELECT t.* FROM registered_teams t WHERE t.guild_id=? AND t.status='approved' "
             "AND (t.captain_id=? OR t.vice_captain_id=?) LIMIT 1",
             (guild_id, user_id, guild_id, user_id, user_id)
+        ).fetchone()
+
+    def _pending_application(self, guild_id, user_id):
+        return self.db.execute(
+            "SELECT name FROM registered_teams WHERE guild_id=? AND status='pending' "
+            "AND (applicant_id=? OR captain_id=?) ORDER BY id LIMIT 1",
+            (guild_id, user_id, user_id),
+        ).fetchone()
+
+    def _pending_join(self, guild_id, user_id):
+        return self.db.execute(
+            "SELECT t.name FROM team_join_requests r JOIN registered_teams t "
+            "ON t.id=r.team_id AND t.guild_id=r.guild_id "
+            "WHERE r.guild_id=? AND r.user_id=? AND r.status='pending' ORDER BY r.id LIMIT 1",
+            (guild_id, user_id),
         ).fetchone()
 
     def _max_players(self, guild_id):

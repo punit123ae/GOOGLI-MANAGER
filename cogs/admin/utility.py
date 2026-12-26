@@ -103,6 +103,8 @@ def has_command_whitelist(bot, guild_id, member, command_name):
     if not guild_id or member is None or not command_name:
         return False
     name = _normalise_command_name(command_name)
+    if name in NEVER_GRANTABLE:
+        return False
     if user_may_use(bot, guild_id, getattr(member, "id", 0), name):
         return True
     rows = bot.db.execute(
@@ -918,7 +920,7 @@ class Utility(commands.Cog):
             await ctx.reply("Give one command name, without a prefix or arguments.", mention_author=False)
             return
         none = discord.AllowedMentions.none()
-        if (kind == "user" and name in NEVER_GRANTABLE) or name in {"whitelist", "unwhitelist", "toggleall", "untoggleall"}:
+        if name in NEVER_GRANTABLE or name in {"toggleall", "untoggleall"}:
             await ctx.reply(
                 "That command is bot-owner only and cannot be given to anyone else.",
                 mention_author=False,

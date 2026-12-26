@@ -29,6 +29,11 @@ from cogs.rendering import points_table_designs as designs
 NONE = discord.AllowedMentions.none()
 TRUSTED_STATS_AUTHOR = 753191385296928808
 RAW_MARKER = "Raw statistics of the match:"
+RANKING_RECORD_ERRORS = {
+    "Tournament changed; not recorded",
+    "Another source is already recorded for this match; not counted twice",
+    "Could not record (tournament kept changing); import again to retry",
+}
 
 
 def norm(value):
@@ -496,7 +501,7 @@ class Publisher:
             raise planner.PlanError("Stats module unavailable.")
         key=self.stats_competition(guild,stage)
         try:
-            comp_settings.require(self.bot.db, guild.id, key)
+            settings = comp_settings.require(self.bot.db, guild.id, key)
         except comp_settings.NotConfigured as exc:
             raise planner.PlanError(str(exc)) from exc
         _,stadiums=await asyncio.to_thread(team_locations,guild.id)
@@ -521,12 +526,15 @@ class Publisher:
             snapshot=cog._match_team_snapshot(guild.id,[row[0] for row in rows])
             cog.store_import(message.id,guild.id,self.bot.user.id,key,rows,{}, {},snapshot)
         rpwr_note=await self.record_rpwr(guild,season,f,message.id,rows,rosters)
+        if rpwr_note in RANKING_RECORD_ERRORS:
+            raise planner.PlanError(f"Ranking statistics were not recorded. {rpwr_note}.")
         text=(f"**Raw Stats Report — Match {flow.match_no(current[2],f['id'])}**\n"
               f"**Competition:** {comps.label(self.bot.db,guild.id,key)}\n"
               f"**Teams:** {f['a']} vs {f['b']}\n**Players:** {len(rows)} · {'Already imported; no duplicate saved' if prior else 'Imported'}\n"
               f"**Source:** [Raw statistics]({message.jump_url})\n"
-              f"**Ranking statistics (RPWR/NRR):** {rpwr_note}\n"
-              "**Catch scan:** Not included in automatic import.")
+              f"**Ranking statistics (RPWR/NRR):** {rpwr_note}")
+        if settings.fielding_enabled:
+            text += "\nAutomatic imports do not scan for catches."
         from cogs.statistics.stats import fantasy_raw_points
         reports=[text]
         for row in rows:

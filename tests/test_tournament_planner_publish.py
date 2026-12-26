@@ -342,3 +342,41 @@ class PublishTests(unittest.IsolatedAsyncioTestCase):
             self.db.execute("DELETE FROM matchday_negotiations")
             await self.pub.run(self.guild,self.sid,self.plan,payload)
             md._open_one.assert_awaited_once()
+
+    async def test_stats_import_not_marked_done_when_rpwr_cannot_save(self):
+        from cogs.statistics import stats, lb
+        fixture=self.plan["stages"][0]["fixtures"][0]
+        row_a=(1,30,15,20,12,1,True)
+        row_b=(2,20,12,30,15,1,False)
+        self.db.execute("CREATE TABLE stats_imports(source_message_id INTEGER PRIMARY KEY,guild_id INTEGER,competition TEXT,imported_by INTEGER)")
+        stored=[]
+        def store_import(source,guid,author,competition,*args):
+            stored.append(source)
+            self.db.execute("INSERT INTO stats_imports VALUES(?,?,?,?)",(source,guid,competition,author))
+            self.db.commit()
+        cog=SimpleNamespace(db=self.db,store_import=Mock(side_effect=store_import),
+                            _match_team_snapshot=lambda *args:{1:fixture["a"],2:fixture["b"]})
+        self.cogs["Stats"]=cog
+        comp_settings.confirm(self.db,1,"MAIN TOURNAMENT",ranking="nrr",fielding_enabled=True)
+        self.admin.flow.put(1,"channel:stats",55)
+        self.admin.flow.set_mode(1,"stats","automatic")
+        src=SimpleNamespace(guild=self.guild,author=SimpleNamespace(id=publish.TRUSTED_STATS_AUTHOR),
+                            id=321,content=publish.RAW_MARKER,jump_url="https://discord.com/channels/1/55/321")
+        self.channel.fetch_message=AsyncMock(return_value=src)
+        roster={1:{"name":fixture["a"],"members":[1]},2:{"name":fixture["b"],"members":[2]}}
+        payload={"fixture":fixture["id"],"source":321,"channel":55}
+        self.admin.flow.release(1,self.sid,[(fixture["id"],55)])
+        self.admin.flow.enqueue(1,self.sid,"stats",fixture["id"],payload)
+        with patch.object(publish,"team_locations",return_value=(self.team_roles,self.stadiums)), \
+             patch.object(stats,"parse_raw_stats",return_value=[row_a,row_b]), \
+             patch.object(lb,"_team_rosters",return_value=roster), \
+             patch.object(self.pub,"upsert",AsyncMock()) as send, \
+             patch.object(self.admin.store,"save",side_effect=p.PlanError("plan changed")):
+            await self.admin.tick(self.guild)
+        job=next(r for r in self.admin.flow.rows(1,self.sid) if r["feature"]=="stats")
+        self.assertEqual(job["state"],"error",job)
+        self.assertIn("Ranking statistics were not recorded",job["note"])
+        send.assert_not_awaited()
+        saved=p.find_match(self.admin.store.current(1)[2],fixture["id"])[1]
+        self.assertNotIn("stats",saved)
+        self.assertTrue(stored)

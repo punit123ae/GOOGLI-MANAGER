@@ -27,6 +27,35 @@ class Teams(unittest.IsolatedAsyncioTestCase):
         self.core.bot=NS(add_view=Mock())
         self.core.db=self.db
         self.core._init_db()
+
+    async def test_pending_team_approvals_are_restored_by_message_id(self):
+        self.db.executemany(
+            "INSERT INTO registered_teams(id,guild_id,name,name_key,status,approval_message_id) VALUES(?,?,?,?,?,?)",
+            [(4, 1, "Delta", "delta", "pending", 555), (5, 1, "Echo", "echo", "pending", 556),
+             (6, 2, "Foxtrot", "foxtrot", "rejected", 557)],
+        )
+        self.core._init_db()
+        restored = {call.kwargs["message_id"]: call.args[0].team_id for call in self.core.bot.add_view.call_args_list
+                    if isinstance(call.args[0], teams1.TeamApprovalView)}
+        self.assertEqual(restored, {555: 4, 556: 5})
+
+    async def test_team_application_and_join_request_cannot_be_pending_together(self):
+        cog = object.__new__(teams1.TeamRegistration)
+        cog.db = self.db
+        cog._feature_blocked = AsyncMock(return_value=False)
+        ctx = NS(guild=NS(id=1), author=NS(id=42), reply=AsyncMock())
+        self.db.execute(
+            "INSERT INTO registered_teams(guild_id,name,name_key,status,applicant_id) VALUES(1,'Delta','delta','pending',42)"
+        )
+        await cog.join_team.callback(cog, ctx, team_name="Alpha")
+        self.assertIn("application for **Delta**", ctx.reply.call_args.args[0])
+        await cog.create_team.callback(cog, ctx)
+        self.assertIn("application for **Delta**", ctx.reply.call_args.args[0])
+        self.db.execute("UPDATE registered_teams SET status='rejected' WHERE applicant_id=42")
+        self.db.execute("INSERT INTO team_join_requests(guild_id,team_id,user_id,status,created_at) "
+                        "VALUES(1,1,42,'pending','2026-01-03')")
+        await cog.create_team.callback(cog, ctx)
+        self.assertIn("request to join **Alpha**", ctx.reply.call_args.args[0])
     async def test_team_number_migration_idempotent(self):
         rows=lambda: [tuple(r) for r in self.db.execute("SELECT id,team_number,name_key FROM registered_teams ORDER BY id")]
         before=rows()

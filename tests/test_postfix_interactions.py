@@ -2,15 +2,34 @@ import asyncio
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
-from cogs.admin.utility import Utility
+from cogs.admin.utility import Utility, has_command_whitelist
 from cogs.statistics.h2h import ImagePager
 from cogs.teams import registration as teams1  # Load the team entry point before its mixins, as bot.py does.
 from cogs.teams.membership import TestTeamInfoView, TeamInfoMixedView
 
 class Permissions(unittest.IsolatedAsyncioTestCase):
+    async def test_owner_only_commands_cannot_be_granted_to_roles(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE command_whitelist(guild_id, role_id, command_name)")
+            db.execute("INSERT INTO command_whitelist VALUES(1, 20, 'adminlog'), (1, 20, 'points')")
+            role = SimpleNamespace(id=20, name="Mods")
+            member = SimpleNamespace(id=7, roles=[role])
+            bot = SimpleNamespace(db=db, get_command=lambda _: None)
+            self.assertFalse(has_command_whitelist(bot, 1, member, "+adminlog"))
+            self.assertTrue(has_command_whitelist(bot, 1, member, "+points"))
+            cog = object.__new__(Utility)
+            cog.bot, cog.db = bot, db
+            cog.is_bot_owner = Mock(return_value=True)
+            ctx = SimpleNamespace(guild=SimpleNamespace(id=1, get_role=lambda _: role),
+                                  author=member, reply=AsyncMock())
+            await Utility.whitelist.callback(cog, ctx, "<@&20>", command_name="setdesign")
+            self.assertIn("bot-owner only", ctx.reply.call_args.args[0])
+            self.assertEqual(db.execute("SELECT count(*) FROM command_whitelist").fetchone()[0], 2)
+
     async def test_shared_gate(self):
         u=object.__new__(Utility)
         u.is_bot_owner=Mock(return_value=False)

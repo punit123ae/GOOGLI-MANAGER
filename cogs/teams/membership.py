@@ -293,16 +293,16 @@ class TeamCommandsB:
         if current:
             await ctx.reply(f"You're already in **{current['name']}**. Use `{prefix_for(ctx)}leaveteam` before joining another team.", mention_author=False)
             return
+        application = self._pending_application(ctx.guild.id, ctx.author.id)
+        if application:
+            await ctx.reply(f"Your application for **{application['name']}** is still pending. Wait for a decision before joining another team.", mention_author=False)
+            return
         if self._team_player_count(team["id"]) >= self._max_players(ctx.guild.id):
             await ctx.reply(f"**{team['name']}** has reached its maximum roster size.", mention_author=False)
             return
-        pending = self.db.execute(
-            "SELECT * FROM team_join_requests WHERE guild_id=? AND user_id=? AND status='pending'",
-            (ctx.guild.id, ctx.author.id)
-        ).fetchone()
+        pending = self._pending_join(ctx.guild.id, ctx.author.id)
         if pending:
-            pending_team = self.db.execute("SELECT name FROM registered_teams WHERE id=?", (pending["team_id"],)).fetchone()
-            await ctx.reply(f"You already have a pending request for **{pending_team['name']}**.", mention_author=False)
+            await ctx.reply(f"You already have a pending request to join **{pending['name']}**.", mention_author=False)
             return
         cur = self.db.execute(
             "INSERT INTO team_join_requests(guild_id,team_id,user_id,status,created_at) VALUES(?,?,?,'pending',?)",
@@ -457,14 +457,26 @@ class TeamCommandsB:
         self.db.commit()
         await ctx.reply(f"Team approval channel set to {channel.mention}.", mention_author=False)
 
+    def _create_team_blocker(self, ctx):
+        guild_id, user_id = ctx.guild.id, ctx.author.id
+        current = self._membership(guild_id, user_id)
+        if current:
+            return f"You're already in **{current['name']}**. Use `{prefix_for(ctx)}leaveteam` before creating another team."
+        application = self._pending_application(guild_id, user_id)
+        if application:
+            return f"Your application for **{application['name']}** is still pending."
+        pending = self._pending_join(guild_id, user_id)
+        if pending:
+            return f"Your request to join **{pending['name']}** is still pending. Wait for a decision before creating a team."
+        return None
+
     @commands.command(name="createteam")
     @commands.guild_only()
     async def create_team(self, ctx):
         if await self._feature_blocked(ctx, "createteam"):
             return
-        if self._membership(ctx.guild.id, ctx.author.id):
-            current = self._membership(ctx.guild.id, ctx.author.id)
-            await ctx.reply(f"You're already in **{current['name']}**. Use `{prefix_for(ctx)}leaveteam` before creating another team.", mention_author=False)
+        if blocker := self._create_team_blocker(ctx):
+            await ctx.reply(blocker, mention_author=False)
             return
         setting = self.db.execute("SELECT approval_channel_id FROM team_settings WHERE guild_id=?", (ctx.guild.id,)).fetchone()
         if not setting:
@@ -489,7 +501,7 @@ class TeamCommandsB:
                 return
             name = " ".join(name_msg.content.strip().split())
             if not name or len(name) > 50:
-                await name_msg.channel.send("**Invalid team name.** Use 1–50 characters. Run `+createteam` to try again.")
+                await name_msg.channel.send(f"Use a team name with 1–50 characters. Run `{prefix_for(ctx)}createteam` to try again.")
                 return
             if self._team(ctx.guild.id, name):
                 await name_msg.channel.send("A team with that name already exists or is pending approval.")
@@ -510,7 +522,10 @@ class TeamCommandsB:
                 if parsed.scheme in ("http", "https") and parsed.netloc and re.search(r"\.(png|jpe?g|gif|webp)(?:$|\?)", candidate, re.I):
                     logo_url = candidate
             if not logo_url:
-                await logo_msg.channel.send("I couldn't recognize that as an image. Upload an image or send a direct image URL, then run `+createteam` again.")
+                await logo_msg.channel.send(f"Run `{prefix_for(ctx)}createteam` again and upload an image or send a direct image URL.")
+                return
+            if blocker := self._create_team_blocker(ctx):
+                await logo_msg.channel.send(blocker)
                 return
             try:
                 next_team_number = self.db.execute(
@@ -544,7 +559,7 @@ class TeamCommandsB:
                 return
             await logo_msg.channel.send(f"Your application for **{name}** has been submitted. Captain status becomes active after approval.")
         except asyncio.TimeoutError:
-            await self._dm(ctx.author, "**Registration expired.** Run `+createteam` to restart.")
+            await self._dm(ctx.author, f"Registration expired. Run `{prefix_for(ctx)}createteam` to try again.")
 
     @commands.command(name="vc")
     @commands.guild_only()
