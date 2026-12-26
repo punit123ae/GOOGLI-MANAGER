@@ -3066,6 +3066,14 @@ class Stats(commands.Cog):
             mention_author=False,
         )
 
+    @commands.command(name="playercard", aliases=["pc"])
+    @commands.guild_only()
+    async def player_card(self, ctx, *, player: str = None):
+        """Show a collectible competition card for yourself or another player."""
+        from cogs.statistics.player_card import show
+
+        await show(self, ctx, player)
+
     @commands.command(name="stats")
     async def player_stats(self, ctx, *, user_id: str = None):
         if ctx.guild is None:

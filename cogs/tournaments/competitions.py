@@ -98,8 +98,10 @@ def restore(db,gid,key):
         if not db.execute("UPDATE competition_catalog SET archived=0 WHERE guild_id=? AND storage_key=? AND archived=1",(gid,key)).rowcount:
             raise ValueError("Archived competition not found.")
 
-def options(db, gid, selected=None, page=None):
+def options(db, gid, selected=None, page=None, *, allowed=None):
     entries = catalog(db, gid)
+    if allowed is not None:
+        entries = {key: label for key, label in entries.items() if key in allowed}
     keys = list(entries)
     size = 23 if len(keys) > 25 else 25
     pages = max(1, (len(keys) + size - 1) // size)
@@ -117,20 +119,22 @@ def options(db, gid, selected=None, page=None):
 
 class CompetitionMenu(discord.ui.Select):
     """Shared paginated menu; navigation changes options, never selects data."""
-    def __init__(self, db, gid, selected=None, **kwargs):
+    def __init__(self, db, gid, selected=None, *, allowed=None, **kwargs):
         self.db, self.gid, self.selected = db, gid, selected
-        keys = list(catalog(db, gid))
+        self.allowed = allowed
+        keys = [key for key in catalog(db, gid) if allowed is None or key in allowed]
         self.competition_page = keys.index(selected) // (23 if len(keys)>25 else 25) if selected in keys else 0
-        super().__init__(min_values=1, max_values=1, options=options(db,gid,selected,self.competition_page), **kwargs)
+        super().__init__(min_values=1, max_values=1,
+                         options=options(db, gid, selected, self.competition_page, allowed=allowed), **kwargs)
 
     async def navigate(self, interaction):
         value = self.values[0]
         if value not in (PAGE_PREV, PAGE_NEXT):
             return False
-        keys = list(catalog(self.db, self.gid))
+        keys = [key for key in catalog(self.db, self.gid) if self.allowed is None or key in self.allowed]
         size = 23 if len(keys)>25 else 25
         self.competition_page = max(0, min(self.competition_page + (1 if value==PAGE_NEXT else -1), (len(keys)-1)//size))
-        self.options = options(self.db,self.gid,self.selected,self.competition_page)
+        self.options = options(self.db, self.gid, self.selected, self.competition_page, allowed=self.allowed)
         await interaction.response.edit_message(view=self.view)
         return True
 

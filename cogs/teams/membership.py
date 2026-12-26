@@ -1156,16 +1156,16 @@ class TeamCommandsB:
         return None
 
     @staticmethod
-    async def _fetch_avatar(member):
+    async def _fetch_avatar(member, *, size=128):
         """Avatar PNG bytes; retries, then falls back to a larger size and the default avatar."""
         if member is None:
             return None
-        cache_key = (int(member.id), str(getattr(member.display_avatar, "key", "")))
+        cache_key = (int(member.id), str(getattr(member.display_avatar, "key", "")), size)
         cached = _AVATAR_CACHE.get(cache_key)
         if cached:
             return cached
         attempts = (
-            lambda: member.display_avatar.replace(size=128, static_format="png"),
+            lambda: member.display_avatar.replace(size=size, static_format="png"),
             lambda: member.display_avatar.replace(size=256, static_format="png"),
             lambda: member.display_avatar.replace(size=128, format="png"),
             lambda: member.default_avatar.replace(size=128, format="png"),
