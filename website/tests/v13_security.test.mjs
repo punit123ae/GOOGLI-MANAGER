@@ -20,11 +20,12 @@ const detail={version:1,brand:'Club brand',color:'#5599FF',available:features,co
 const enhanced={...data,players:[{...data.players[0],id:pk}],details:detail};
 const loginAs=async(uid)=>{userId=uid;const l=await send('/api/login');eq(l.status,303);const state=new URL(l.headers.get('Location')).searchParams.get('state');const c=await send('/api/callback?state='+state+'&code=valid',{headers:{Cookie:'__Host-gm_state='+state}});eq(c.status,303);return {Cookie:c.headers.getSetCookie().find(x=>x.startsWith('__Host-gm_session=')).split(';')[0]}};
 const headers=await loginAs('999');const get=(path,h=headers)=>send(path,{headers:h});const post=(path,b,h=headers,origin=env.SITE_ORIGIN)=>send(path,{method:'POST',headers:{...h,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(b)});
-eq((await send('/api/sync',signed({...enhanced,details:{...detail,ratings:[{...detail.ratings[0],overall:100}]}}))).status,400);
+eq((await send('/api/sync',signed({...enhanced,details:{...detail,ratings:[{...detail.ratings[0],overall:101}]}}))).status,400);
 eq((await send('/api/sync',signed({...enhanced,details:{...detail,tracked:[{...detail.tracked[0],balls:[['ONE',1,4,0,4,'raw private id','456',false]]}]}}))).status,400);
-eq((await send('/api/sync',signed(enhanced))).status,200);
+eq((await send('/api/sync',signed({...enhanced,details:{...detail,ratings:[{...detail.ratings[0],overall:100,bowl:null,field:null}]}}))).status,200);
 eq((await send('/api/sync',signed({...data,guild:'124'},ts,'b'.repeat(40)))).status,200);
 let snapshot=await (await get('/api/snapshot?guild=123')).json();eq(snapshot.players[0].self,true);eq(snapshot.players[0].player_key,pk);eq(snapshot.players[0].id,undefined);eq(snapshot.details.ratings[0].fantasy,44);eq(JSON.stringify(snapshot).includes('PRIVATE'),false);eq(snapshot.workspace.brand,'Club brand');
+eq(snapshot.details.ratings[0].overall,100);eq(snapshot.details.ratings[0].bowl,null);eq(snapshot.details.ratings[0].field,null);
 eq((await get('/api/snapshot?guild=124')).status,403);eq((await get('/api/preferences?guild=124')).status,403);eq((await get('/api/workspace?guild=124')).status,403);eq((await send('/api/preferences?guild=123')).status,401);
 const pref={guild:'123',theme:'ice',players:[pk],teams:['1']};eq((await post('/api/preferences',pref,headers,'https://bad.invalid')).status,403);eq((await post('/api/preferences',{...pref,guild:'124'})).status,403);eq((await post('/api/preferences',{...pref,theme:'invalid'})).status,400);eq((await post('/api/preferences',pref)).status,200);eq((await (await get('/api/preferences?guild=123')).json()).theme,'ice');
 const other=await loginAs('998');eq((await (await get('/api/preferences?guild=123',other)).json()).theme,'midnight');eq((await (await get('/api/snapshot?guild=123',other)).json()).players[0].self,false);eq((await get('/api/admin/workspace?guild=123',other)).status,403);eq((await post('/api/admin/config',{guild:'123'},other)).status,403);

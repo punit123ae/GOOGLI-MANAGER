@@ -279,9 +279,11 @@ class CompareTeams(commands.Cog):
         Returns {"stats": {team name (casefolded): {user id: [rows]}}, "fielding": {team: {user id: (caught, dropped)}}}.
         """
         fielding_on = self._fielding_enabled(guild_id)
+        db = self.bot.db
+        revision = (db.total_changes, db.execute("PRAGMA data_version").fetchone()[0])
         hit = self._index_cache.get(int(guild_id))
         # A changed catches setting rebuilds the index, so every report cached against it is redrawn.
-        if hit and time.monotonic() - hit[0] < 120 and hit[1].get("fielding_enabled", True) == fielding_on:
+        if hit and time.monotonic() - hit[0] < 120 and hit[1].get("fielding_enabled", True) == fielding_on and hit[1].get("revision") == revision:
             return hit[1]
         core, db = self.core, self.bot.db
         transfers = {}
@@ -323,7 +325,7 @@ class CompareTeams(commands.Cog):
                 name = history[-1][1]   # a stolen player's whole record counts for their current team only
             return name or current.get(uid)
 
-        stats, fielding = {}, {}
+        stats, fielding, players = {}, {}, {}
         try:
             rows = db.execute(
                 """SELECT p.source_message_id, p.user_id, p.runs, p.balls_faced,
@@ -342,14 +344,15 @@ class CompareTeams(commands.Cog):
         for row in rows:
             uid = int(row["user_id"])
             name = team_of(uid, row["source_message_id"], row["imported_at"], row["team_name"])
-            if not name:
-                continue
-            stats.setdefault(name.casefold(), {}).setdefault(uid, []).append({
+            record = {
                 "mid": int(row["source_message_id"]),
                 "runs": int(row["runs"]), "balls_faced": int(row["balls_faced"]),
                 "runs_conceded": int(row["runs_conceded"]), "balls_bowled": int(row["balls_bowled"]),
                 "wickets": int(row["wickets"]), "not_out": int(row["not_out"]),
-            })
+            }
+            players.setdefault(uid, []).append(record)
+            if name:
+                stats.setdefault(name.casefold(), {}).setdefault(uid, []).append(record)
 
         # Fielding: the same rule as +teaminfo (match rows by team at the time; players who were
         # never transferred use their live totals).
@@ -388,15 +391,10 @@ class CompareTeams(commands.Cog):
         except Exception:
             pass
 
-        # The same rows regrouped per player (all teams he has played for), for +xi / +cxi.
-        players, field_players = {}, {}
-        for per_team in stats.values():
-            for uid, rows in per_team.items():
-                players.setdefault(uid, []).extend(rows)
-        for per_team in fielding.values():
-            for uid, (caught, dropped) in per_team.items():
-                c0, d0 = field_players.get(uid, (0, 0))
-                field_players[uid] = (c0 + caught, d0 + dropped)
+        # Individual ratings use the same competition totals as player stats.
+        from cogs.statistics.recorded_fielding import fielding_totals
+        from cogs.tournaments.competitions import MAIN
+        field_players = fielding_totals(db, guild_id, MAIN) if fielding_on else {}
         sizes = []
         try:
             sizes = sorted(int(r[0]) for r in db.execute(
@@ -409,7 +407,8 @@ class CompareTeams(commands.Cog):
         typical = sizes[len(sizes) // 2] if sizes else 0      # usual number of players in a team per match
 
         result = {"stats": stats, "fielding": fielding, "players": players,
-                  "fielding_players": field_players, "typical": typical, "fielding_enabled": fielding_on}
+                  "fielding_players": field_players, "typical": typical, "fielding_enabled": fielding_on,
+                  "revision": revision}
         self._index_cache[int(guild_id)] = (time.monotonic(), result)
         return result
 

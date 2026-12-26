@@ -30,7 +30,9 @@ def text(value, limit=120):
 
 def score_rows(root, gid, keys, pid):
     """Use the actual bot's stats formulas, preserve aggregate vs per-match distinction."""
-    from cogs.statistics.stats import totals, fantasy_raw_points, impact_scores, overall_rating, classify_player
+    from cogs.statistics.stats import totals, fantasy_raw_points
+    from cogs.statistics.player_ratings import rate_player
+    from cogs.statistics.recorded_fielding import fielding_totals
     scores, reports, names = [], [], defaultdict(list)
     with closing(db_open(root / 'matches.db')) as db:
         db.execute('BEGIN')
@@ -45,6 +47,10 @@ def score_rows(root, gid, keys, pid):
           {team_join} {field_join} WHERE i.guild_id=? ORDER BY i.imported_at,p.source_message_id,p.user_id LIMIT 50001''', (gid,)).fetchall()
         if len(rows)>50000: raise ValueError('Detailed history exceeds scan budget')
         main_field={r[0]:(int(r[1] or 0),int(r[2] or 0)) for r in db.execute('SELECT user_id,catches_caught,catches_dropped FROM fielding_stats WHERE guild_id=?',(gid,))} if present(db,'fielding_stats') else {}
+        settings = dict(db.execute(
+            "SELECT competition,fielding_enabled FROM competition_settings WHERE guild_id=?", (gid,)
+        )) if present(db, "competition_settings") else {}
+        rating_catches = {}
         by_player, by_match = defaultdict(list), defaultdict(list)
         for row in rows:
             r=dict(row)
@@ -52,10 +58,14 @@ def score_rows(root, gid, keys, pid):
             by_player[(r['competition'],r['user_id'])].append(r)
             by_match[(r['competition'],r['source_message_id'])].append(r)
         for (comp,uid),rs in by_player.items():
-            t=totals(rs); bat,bowl,total=fantasy_raw_points(rs,t); br,wr=impact_scores(rs,t)
+            t=totals(rs); bat,bowl,total=fantasy_raw_points(rs,t)
             caught,dropped=main_field.get(uid,(0,0)) if comp=='MAIN TOURNAMENT' else (sum(r['catches'] for r in rs),sum(r['dropped'] for r in rs))
-            field=caught*5-dropped*10; role='FIELDER' if field>bat and field>bowl else classify_player(t,rs)
-            scores.append(dict(competition=comp,player=pid(uid),bat=br,bowl=wr,overall=overall_rating(br,wr),role=role,fantasy=round(total+field,2),bat_fantasy=round(bat,2),bowl_fantasy=round(bowl,2),dropped=dropped,best_runs=max(r['runs'] for r in rs),best_wickets=max(r['wickets'] for r in rs),fifties=sum(50<=r['runs']<100 for r in rs),hundreds=sum(r['runs']>=100 for r in rs)))
+            field=caught*5-dropped*10
+            if comp not in rating_catches:
+                rating_catches[comp] = fielding_totals(db, gid, comp)
+            official = rate_player(rs, *rating_catches[comp].get(uid, (0, 0)),
+                                   fielding_enabled=settings.get(comp) != 0)
+            scores.append(dict(competition=comp,player=pid(uid),bat=official.batting,bowl=official.bowling,field=official.fielding,overall=official.overall,role=official.role,fantasy=round(total+field,2),bat_fantasy=round(bat,2),bowl_fantasy=round(bowl,2),dropped=dropped,best_runs=max(r['runs'] for r in rs),best_wickets=max(r['wickets'] for r in rs),fifties=sum(50<=r['runs']<100 for r in rs),hundreds=sum(r['runs']>=100 for r in rs)))
         for (comp,mid),rs in reversed(list(by_match.items())):
             if len(rs)>100: raise ValueError('Imported scorecard exceeds 100 players')
             reports.append(dict(id=pid(mid),competition=comp,imported=float(rs[0]['imported_at']),rows=[[pid(r['user_id']),text(r['team']),r['runs'],r['balls_faced'],r['wickets'],r['balls_bowled'],r['runs_conceded'],r['catches'],r['not_out'],round(fantasy_raw_points([r])[2]+r['catches']*5-r['dropped']*10,2)] for r in rs]))

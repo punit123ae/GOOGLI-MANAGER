@@ -15,6 +15,7 @@ from discord.ext import commands
 
 # Use the exact fantasy-point formula that +stats uses (batting + bowling).
 from cogs.statistics.stats import fantasy_raw_points
+from cogs.statistics.recorded_fielding import fielding_totals
 from cogs.rendering.lb_card import render_card
 from cogs.rendering.lb_compact import render_card as render_compact
 
@@ -442,30 +443,6 @@ def _player_support(category, key, rows):
 
 from cogs.tournaments import competitions as comps, comp_settings
 from cogs.shared.paths import PROJECT_ROOT
-
-
-def fielding_totals(db, guild_id, competition):
-    """Use saved live totals for Main and imported competition totals elsewhere."""
-    if db is None:
-        return {}
-    try:
-        if competition == comps.MAIN:
-            rows = db.execute(
-                "SELECT user_id, catches_caught, catches_dropped FROM fielding_stats WHERE guild_id=?",
-                (guild_id,),
-            )
-        else:
-            rows = db.execute(
-                """SELECT f.user_id, SUM(f.catches_taken), SUM(f.catches_dropped)
-                   FROM player_match_fielding f
-                   JOIN stats_imports i ON i.source_message_id=f.source_message_id
-                   WHERE i.guild_id=? AND i.competition=?
-                   GROUP BY f.user_id""",
-                (guild_id, competition),
-            )
-        return {int(uid): (int(caught or 0), int(dropped or 0)) for uid, caught, dropped in rows}
-    except sqlite3.Error:
-        return {}
 
 
 def competition_title(view):

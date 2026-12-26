@@ -3,6 +3,7 @@
 All 1600x900, pure Pillow, built from the same pieces as +cxi / +wp. Data dicts come from
 cogs/statistics/insights.py; players are the rated profiles of cogs/teams/xi_engine.py.
 """
+from cogs.statistics.player_ratings import label as rating_label
 from cogs.rendering import premium_image as art
 from cogs.rendering.report_frame import ReportCanvas, report_png
 from cogs.rendering.teaminfo_image import (
@@ -79,12 +80,12 @@ def render_compare_players(data):
             stat_row("Catch rate", _f(pa["catch_eff"], 0), _f(pb["catch_eff"], 0), "pct"),
             stat_row("Drops", pa["drops"], pb["drops"], better="low"),
             stat_row("Fantasy pts", fantasy_a, fantasy_b),
-            stat_row("Form rating", pa["form"], pb["form"], "int"),
+            stat_row("Form index", pa["form"], pb["form"], "int"),
         ])
     else:
         rows["FANTASY & FORM"] = (RECORD_COLOR, [
             stat_row("Fantasy pts", fantasy_a, fantasy_b),
-            stat_row("Form rating", pa["form"], pb["form"], "int"),
+            stat_row("Form index", pa["form"], pb["form"], "int"),
         ])
     gap, left, right = 20, 50, 1550
     tw = (right - left - gap * 2) // 3
@@ -106,12 +107,12 @@ def render_compare_players(data):
         _text(d, (tx, 214), f"{who['p']['matches']} MATCHES", 15, DIM, anchor)
     _title(d, (W // 2, 120), "VS", 44, MUTED, "mm", "head")
     big_a, big_b = pa["value"], pb["value"]
-    _title(d, (W // 2 - 70, 188), f"{big_a:.0f}", 70, c.a if round(big_a) >= round(big_b) else MUTED, "rm", "head")
-    _title(d, (W // 2 + 70, 188), f"{big_b:.0f}", 70, c.b if round(big_b) >= round(big_a) else MUTED, "lm", "head")
+    _title(d, (W // 2 - 70, 188), rating_label(big_a), 70, c.a if big_a is not None and (big_b is None or big_a >= big_b) else MUTED, "rm", "head")
+    _title(d, (W // 2 + 70, 188), rating_label(big_b), 70, c.b if big_b is not None and (big_a is None or big_b >= big_a) else MUTED, "lm", "head")
     _text(d, (W // 2, 244), "OVERALL RATING", 13, DIM, "mm")
 
     # rating strip: five columns, both values, winner lit
-    cols = [("BATTING", "bat"), ("BOWLING", "bowl"), ("FIELDING", "field"), ("FORM", "form"), ("FANTASY", "fantasy_rating")]
+    cols = [("BATTING", "bat"), ("BOWLING", "bowl"), ("FIELDING", "field"), ("FORM INDEX", "form"), ("FANTASY INDEX", "fantasy_rating")]
     if not fielding:
         cols = [col for col in cols if col[1] != "field"]
     step = (1500 - 40) / len(cols)
@@ -219,9 +220,9 @@ def render_form(data):
     _ring(c, gx, gy, 64, min(100, p["form"]), _rating_color(p["form"]), width=12)
     _glow_text(c, (gx - d.textlength(f"{p['form']:.0f}", font=font(52, "head")) / 2, gy - 36), f"{p['form']:.0f}", 52,
                _rating_color(p["form"]))
-    _text(d, (gx, gy + 88), "FORM RATING", 12, MUTED, "mm", "bold")
+    _text(d, (gx, gy + 88), "FORM INDEX", 12, MUTED, "mm", "bold")
     _pill(d, 1010, 70, f"{mark} {word}", 24, fill=color, fg=INK, pad=24, h=48)
-    _text(d, (1010, 132), f"{delta:+.0f} VS SEASON RATING", 14, MUTED)
+    _text(d, (1010, 132), f"{delta:+.0f} VS SEASON INDEX", 14, MUTED)
     _text(d, (1010, 158), f"SEASON {base:.0f} PTS / MATCH", 14, DIM)
 
     # ---- trend
@@ -375,7 +376,7 @@ def render_scout_player(data):
     _text(d, (710, 184), f"{p['matches']} MATCHES  •  {p['style'].upper()}", 14, MUTED)
     _text(d, (1480, 70), "OVERALL RATING", 14, MUTED, "ra")
     _scout_rating(d, 1450, 150, p["value"], 62)
-    _text(d, (1480, 224), f"{p['value']:.1f} / 100", 15, WHITE, "ra", "bold")
+    _text(d, (1480, 224), f"{rating_label(p['value'])} / 100", 15, WHITE, "ra", "bold")
 
     # Three skill cards.
     skills = (("BATTING", "bat", BAT_COLOR), ("BOWLING", "bowl", BOWL_COLOR), ("FIELDING", "field", FIELD_COLOR))
@@ -384,7 +385,7 @@ def render_scout_player(data):
         _text(d, (x1 + 28, y1 + 22), label, 19, col, "la", "head")
         value = p.get(key)
         _text(d, (x1 + 28, y1 + 62), "—" if value is None else f"{value:.0f}", 48, DIM if value is None else _rating_color(value), "la", "head")
-        _text(d, (x1 + 28, y1 + 118), "SERVER PERCENTILE RATING", 11, MUTED)
+        _text(d, (x1 + 28, y1 + 118), "PERFORMANCE RATING", 11, MUTED)
         d.rounded_rectangle((x1 + 28, y1 + 150, x2 - 28, y1 + 164), radius=7, fill=TRACK)
         if value is not None:
             d.rounded_rectangle((x1 + 28, y1 + 150, x1 + 28 + int((x2 - x1 - 56) * min(100, value) / 100),

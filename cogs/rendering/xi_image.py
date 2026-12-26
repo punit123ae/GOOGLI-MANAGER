@@ -9,6 +9,7 @@ Players are the dicts built by cogs/teams/xi_engine.py.
 """
 from PIL import ImageDraw
 
+from cogs.statistics.player_ratings import label as rating_label
 from cogs.rendering import premium_image as art
 from cogs.rendering import premium_image as art
 from cogs.rendering.report_frame import ReportCanvas, panel, report_png
@@ -46,6 +47,8 @@ def _theme(side):
 
 
 def _rating_color(value):
+    if value is None:
+        return DIM
     if value >= 82:
         return (255, 205, 70)
     if value >= 66:
@@ -64,7 +67,7 @@ def _badge(d, cx, cy, r, value, size=None):
     """Round rating badge like a player card: the number inside a ring coloured by tier."""
     color = _rating_color(value)
     d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(10, 16, 30), outline=color, width=3)
-    _text(d, (cx, cy + 1), f"{value:.0f}", size or int(r * 1.0), color, "mm", "head")
+    _text(d, (cx, cy + 1), rating_label(value), size or int(r * 1.0), color, "mm", "head")
 
 
 def _stat_values(p):
@@ -150,7 +153,7 @@ def _form_spark(d, right, bottom, p):
 def _xi_card(page, side, box, p, accent):
     x1, y1, x2, y2 = box
     d = page.d
-    color = ROLE_COLOR[p["role"]]
+    color = ROLE_COLOR.get(p["role"], DIM)
     name, avatar = _who(side, p)
     d.rounded_rectangle((x1, y1 + 20, x1 + 6, y2 - 20), radius=3, fill=color)
     _text(d, (x1 + 22, y1 + 14), f"#{p['order']}", 14, DIM, "la", "head")
@@ -227,7 +230,7 @@ def _page_xi(side, theme):
 def _sub_card(page, side, box, p, accent):
     x1, y1, x2, y2 = box
     d = page.d
-    color = ROLE_COLOR[p["role"]]
+    color = ROLE_COLOR.get(p["role"], DIM)
     name, avatar = _who(side, p)
     cx = (x1 + x2) // 2
     d.rounded_rectangle((x1 + 24, y1, x2 - 24, y1 + 6), radius=3, fill=color)
@@ -310,7 +313,7 @@ def _page_bench(side, theme):
         _text(d, (1500, 204), "RATING", 13, MUTED, "ra")
         for i, p in enumerate(bench):
             y = 232 + i * 68
-            color = ROLE_COLOR[p["role"]]
+            color = ROLE_COLOR.get(p["role"], DIM)
             d.rounded_rectangle((70, y, 1530, y + 60), radius=16, fill=BOX if i % 2 == 0 else (14, 24, 46))
             d.rounded_rectangle((70, y + 12, 76, y + 48), radius=3, fill=color)
             name, avatar = _who(side, p)
@@ -352,7 +355,7 @@ def _page_order(side, theme):
     pitch = 50
     for i, p in enumerate(xi[:11]):
         y = y1 + 80 + i * pitch
-        color = ROLE_COLOR[p["role"]]
+        color = ROLE_COLOR.get(p["role"], DIM)
         name, avatar = _who(side, p)
         d.rounded_rectangle((x1 + 16, y, x2 - 16, y + pitch - 6), radius=14,
                             fill=BOX if i % 2 == 0 else (14, 24, 46), outline=accent if i < 2 else None, width=2)
@@ -467,7 +470,7 @@ def _xi_list(c, box, side, color, mirror):
             d.rounded_rectangle((x1 + 14, y, x2 - 14, y + pitch - 6), radius=12, fill=(12, 20, 38))
             continue
         p = xi[i]
-        role_color = ROLE_COLOR[p["role"]]
+        role_color = ROLE_COLOR.get(p["role"], DIM)
         name, avatar = _who(side, p)
         d.rounded_rectangle((x1 + 14, y, x2 - 14, y + pitch - 6), radius=12, fill=BOX if i % 2 == 0 else (14, 24, 46))
         ring = _round_image(avatar, 38, ring=role_color, ring_w=2, initial=name[:1])
@@ -482,7 +485,7 @@ def _xi_list(c, box, side, color, mirror):
                         x2 - x1 - 106 - 150, 18, "head"), 18, WHITE, "lm", "head")
             _pill(d, x2 - 130 - pw, int(y + (pitch - 6) / 2 - 13), pill, 12, fill=None, fg=role_color,
                   outline=role_color, pad=10, h=26)
-            _text(d, (x2 - 40, y + (pitch - 6) / 2), f"{p['value']:.0f}", 22, _rating_color(p["value"]), "rm", "head")
+            _text(d, (x2 - 40, y + (pitch - 6) / 2), rating_label(p["value"]), 22, _rating_color(p["value"]), "rm", "head")
         else:
             _text(d, (x2 - 30, y + (pitch - 6) / 2), num, 13, DIM, "rm", "head")
             _paste(c.image, ring, (x2 - 56 - 38, int(y + (pitch - 6 - 38) / 2)))
@@ -491,7 +494,7 @@ def _xi_list(c, box, side, color, mirror):
                         x2 - x1 - 106 - 150, 18, "head"), 18, WHITE, "rm", "head")
             _pill(d, x1 + 130, int(y + (pitch - 6) / 2 - 13), pill, 12, fill=None, fg=role_color,
                   outline=role_color, pad=10, h=26)
-            _text(d, (x1 + 40, y + (pitch - 6) / 2), f"{p['value']:.0f}", 22, _rating_color(p["value"]), "lm", "head")
+            _text(d, (x1 + 40, y + (pitch - 6) / 2), rating_label(p["value"]), 22, _rating_color(p["value"]), "lm", "head")
 
 
 def _page_cxi_main(a, b):
@@ -520,8 +523,9 @@ def _page_cxi_main(a, b):
 
 
 def _best(side, key_fn, roles=None):
-    pool = [p for p in side["xi"] if roles is None or p["role"] in roles]
-    return max(pool, key=key_fn, default=None)
+    candidates = ((key_fn(p), p) for p in side["xi"] if roles is None or p["role"] in roles)
+    return max((pair for pair in candidates if pair[0] is not None), key=lambda pair: pair[0],
+               default=(None, None))[1]
 
 
 def _page_cxi_key(a, b):
@@ -585,8 +589,8 @@ def _page_cxi_key(a, b):
             _text(d, (tx, y1 + 46), _clip(d, name, 400, _fit(d, name, 400, 30, 18, "head"), "head"),
                   _fit(d, name, 400, 30, 18, "head"), WHITE, anchor, "head")
             _pill(d, tx if anchor == "la" else tx - (int(d.textlength(p["label"].upper(), font=font(12))) + 20),
-                  y1 + 84, p["label"].upper(), 12, fill=None, fg=ROLE_COLOR[p["role"]],
-                  outline=ROLE_COLOR[p["role"]], pad=10, h=26)
+                  y1 + 84, p["label"].upper(), 12, fill=None, fg=ROLE_COLOR.get(p["role"], DIM),
+                  outline=ROLE_COLOR.get(p["role"], DIM), pad=10, h=26)
             _text(d, (tx, y1 + 120), line(p), 14, MUTED, anchor, "bold")
             lead = other is None or score_v > other
             bx = 690 if anchor == "la" else 910
@@ -626,7 +630,7 @@ def _rating_table(c, box, side, color, mirror):
         y = y1 + 82 + i * pitch
         who, avatar = _who(side, p)
         d.rounded_rectangle((x1 + 14, y, x2 - 14, y + pitch - 5), radius=12, fill=BOX if i % 2 == 0 else (14, 24, 46))
-        ring = _round_image(avatar, 30, ring=ROLE_COLOR[p["role"]], ring_w=2, initial=who[:1])
+        ring = _round_image(avatar, 30, ring=ROLE_COLOR.get(p["role"], DIM), ring_w=2, initial=who[:1])
         _paste(c.image, ring, (x1 + 24, y + 4))
         _text(d, (x1 + 64, y + (pitch - 5) / 2), _clip(d, who, 190, 16, "head"), 16, WHITE, "lm", "head")
         values = [p["bat"], p["bowl"], p["field"], p["form"]] if fielding else [p["bat"], p["bowl"], p["form"]]
@@ -656,12 +660,11 @@ def _page_cxi_ratings(a, b):
         ("BOWL", "wickets, wickets per match, bowling average, bowling strike rate and economy"),
         ("FIELD", "catches, catches per match and catch rate (catches vs drops)"),
         ("FORM", "his last 5 matches against everyone else's last 5; it also moves BAT and BOWL a little"),
-        ("RATING", "43% his best skill + 15% his other skill + 15% fantasy + 10% fielding + 12% form + 5% experience"),
+        ("RATING", "Combined batting and bowling, with 15% fielding when catch outcomes are available"),
     ]
     if a["strength"]["fielding"] is None or b["strength"]["fielding"] is None:
         lines = [line for line in lines[:-1] if line[0] != "FIELD"]
-        lines.append(("RATING", "catches are off: best skill, other skill, fantasy (no catches), form and experience, "
-                                "scaled to 100"))
+        lines.append(("RATING", "Batting and bowling use recorded samples, with the strongest skill weighted more"))
     for i, (label, text) in enumerate(lines):
         y = 736 + i * 22
         _text(d, (80, y), label, 12, _rating_color(75), "la", "head")

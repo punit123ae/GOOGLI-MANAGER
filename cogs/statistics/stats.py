@@ -18,6 +18,9 @@ from cogs.tournaments import comp_settings
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 
+from cogs.statistics.player_ratings import label as rating_label, rate_player
+
+
 def parse_raw_stats(content):
     """Parse only the first Python code block after the raw-statistics heading."""
     heading = re.search(r"Raw statistics of the match\s*:", content, re.IGNORECASE)
@@ -98,39 +101,6 @@ def totals(rows):
     }
 
 
-def classify_player(t, rows=None):
-    """Classify using the player's batting and bowling fantasy-point contributions."""
-    if rows is not None:
-        batting_points, bowling_points, _ = fantasy_raw_points(rows, t)
-        # A genuine all-rounder must contribute positively in both disciplines,
-        # with the weaker contribution reaching at least half of the stronger one.
-        if batting_points > 0 and bowling_points > 0:
-            stronger = max(batting_points, bowling_points)
-            weaker = min(batting_points, bowling_points)
-            if weaker >= stronger * 0.5:
-                return "ALL-ROUNDER"
-        return "BATTER" if batting_points >= bowling_points else "BOWLER"
-
-    # Keep the original fallback for callers that only have season totals.
-    bat = (t["runs"] >= 50 or t["balls_faced"] >= 20) and (
-        t["runs"] / max(t["balls_faced"], 1) >= 0.75
-    )
-    bowl = t["wickets"] >= 2 or (
-        t["balls_bowled"] >= 12 and t["economy"] <= 10
-    )
-    if bat and bowl:
-        return "ALL-ROUNDER"
-    if bowl and not bat:
-        return "BOWLER"
-    if bat:
-        return "BATTER"
-    if t["wickets"] > 0 and t["runs"] == 0:
-        return "BOWLER"
-    return "BATTER" if t["runs"] >= t["wickets"] * 10 else "BOWLER"
-
-
-
-
 def fantasy_raw_points(rows, t=None):
     """Return batting raw points, bowling raw points and total fantasy points."""
     batting_raw = 0.0
@@ -193,7 +163,7 @@ def fantasy_raw_points(rows, t=None):
 
 
 def impact_scores(rows, t=None):
-    """Return batting and bowling ratings, each bounded from 0 to 99."""
+    """Legacy fantasy-derived impact indicators, separate from official ratings."""
     batting_raw, bowling_raw, _ = fantasy_raw_points(rows, t)
 
     bat_score = max(0, min(99, round(batting_raw)))
@@ -202,33 +172,18 @@ def impact_scores(rows, t=None):
     return bat_score, bowl_score
 
 
-def overall_rating(bat_score, bowl_score):
-    """Calculate overall rating using the batting and bowling ratings."""
-    if bat_score >= 75 and bowl_score >= 75:
-        rating = (bat_score + bowl_score) / 2
-    else:
-        rating = max(bat_score, bowl_score)
-
-    return max(0, min(99, round(rating)))
-
-
-
-
 # ============================================================
 # DESIGN 1 - ORIGINAL RENDERER
 # Keep this renderer unchanged to preserve the existing design.
 # ============================================================
 
-def make_stats_image(member, rows, guild_icon=None, avatar=None):
+def make_stats_image(member, rows, guild_icon=None, avatar=None, *, catches_caught=0, catches_dropped=0, fielding_enabled=True):
     """Player performance card. Every displayed statistic is computed from imported DB rows."""
     t = totals(rows)
-    role = classify_player(t, rows)
     bat_impact, bowl_impact = impact_scores(rows, t)
-    rating = round(
-        (bat_impact * 0.55 + bowl_impact * 0.45)
-        if role == "ALL-ROUNDER"
-        else (bat_impact if role == "BATSMAN" else bowl_impact)
-    )
+    official = rate_player(rows, catches_caught, catches_dropped, fielding_enabled=fielding_enabled)
+    rating = rating_label(official.overall)
+    role = official.role
     width, height = 1600, 900
     bg = (7, 13, 23)
     panel = (15, 23, 35)
@@ -614,7 +569,7 @@ def _design2_background_for(guild=None):
 
 
 def design2_impact_scores(rows, t=None):
-    """Balanced 0-99 impact ratings based on per-innings output and efficiency.
+    """Legacy 0–99 impact indicators based on per-innings output and efficiency.
 
     Unlike raw fantasy points, these scores are normalized, so long careers do
     not automatically hit 99 and one huge innings cannot dominate the rating.
@@ -694,12 +649,10 @@ def make_stats_image_design2(member, rows, avatar=None, guild_icon=None, fieldin
     divider = (100, 142, 181, 190)
 
     t = totals(rows)
-    batting_points, bowling_points, _ = fantasy_raw_points(rows, t)
     bat_impact, bowl_impact = design2_impact_scores(rows, t)
-    rating = overall_rating(bat_impact, bowl_impact)
-    role = classify_player(t, rows)
-    if float(fielding_points) > batting_points and float(fielding_points) > bowling_points:
-        role = "FIELDER"
+    official = rate_player(rows, catches_caught, catches_dropped, fielding_enabled=fielding_enabled)
+    rating = rating_label(official.overall)
+    role = official.role
     _, _, fantasy_points = fantasy_raw_points(rows, t)
     fantasy_points += float(fielding_points)
     guild = getattr(member, "guild", None)
@@ -947,12 +900,13 @@ def make_stats_image_experience(
     bat_impact, bowl_impact = design2_impact_scores(rows, t)
     bat_pts, bowl_pts, _ = fantasy_raw_points(rows, t)
     fantasy = bat_pts + bowl_pts + float(fielding_points or 0)
-    rating = overall_rating(bat_impact, bowl_impact)
+    official = rate_player(rows, catches_caught, catches_dropped, fielding_enabled=fielding_enabled)
+    rating = rating_label(official.overall)
+    role = official.role
     name = str(getattr(member, "name", "PLAYER"))[:32]
     team = str(get_player_team_name(member) or "NO TEAM CONNECTED").upper()[:38]
     from cogs.shared.brand import display_brand
     guild = display_brand(getattr(member,"guild",None)).upper()[:40]
-    role = classify_player(t, rows)
     ranks = dict(ranks or {})
     recent = list(recent_matches or [])[:10 if design == 6 else 5]
     fifties = sum(50 <= r["runs"] < 100 for r in rows)
@@ -1017,12 +971,12 @@ def make_stats_image_experience(
         txt(342, 595, role, 17, (225, 194, 157), "mt")
         txt(342, 650, "OVERALL", 15, muted, "mt")
         txt(342, 680, rating, 78, gold, "mt")
-        txt(342, 765, "/ 99 RATING", 15, cream, "mt")
+        txt(342, 765, "/ 100 RATING", 15, cream, "mt")
         # Rarity / milestone panel on the right.
         txt(675, 125, "PLAYER ATTRIBUTES", 23, gold)
         attrs = [
-            ("BATTING", bat_impact, (230, 174, 94)),
-            ("BOWLING", bowl_impact, (101, 190, 220)),
+            ("BATTING RATING", official.batting, (230, 174, 94)),
+            ("BOWLING RATING", official.bowling, (101, 190, 220)),
             ("HIGH SCORE", best_bat, (232, 206, 153)),
             ("WICKETS", t["wickets"], (153, 190, 235)),
             ("CONSISTENCY", consistency, (178, 202, 145)),
@@ -1030,10 +984,10 @@ def make_stats_image_experience(
         for i, (label, value, col) in enumerate(attrs):
             yy = 185 + i*83
             txt(680, yy, label, 14, muted)
-            txt(1500, yy-5, value, 23, cream, "ra")
+            txt(1500, yy-5, rating_label(value), 23, cream, "ra")
             d.rounded_rectangle((680, yy+30, 1500, yy+45), radius=7, fill=(61, 48, 55))
             if value:
-                d.rounded_rectangle((680, yy+30, 680+int(820*max(0,min(99,value))/99), yy+45),
+                d.rounded_rectangle((680, yy+30, 680+int(820*max(0,min(100,value))/100), yy+45),
                                     radius=7, fill=col)
         txt(680, 620, "UNLOCKED MILESTONES", 18, gold)
         milestones = []
@@ -1071,7 +1025,7 @@ def make_stats_image_experience(
         txt(248, 158, team, 17, cyan)
         txt(248, 199, role, 15, muted)
         txt(1020, 100, "OVR", 13, muted)
-        txt(1010, 128, f"{rating}/99", 44, gold)
+        txt(1010, 128, f"{rating}/100", 44, gold)
         txt(1250, 100, "FANTASY", 13, muted)
         txt(1245, 132, fmt(fantasy,1), 36, white)
         # Split scoreboards are laid out like a live broadcast graphic.
@@ -1572,12 +1526,11 @@ def make_stats_image_design3(
     fielding_points = fielding_points if fielding_enabled else 0
     t = totals(rows)
     bat_impact, bowl_impact = impact_scores(rows, t)
-    batting_points, bowling_points, fantasy_points = fantasy_raw_points(rows, t)
+    _, _, fantasy_points = fantasy_raw_points(rows, t)
     fantasy_points += float(fielding_points)
-    role = classify_player(t, rows)
-    if float(fielding_points) > batting_points and float(fielding_points) > bowling_points:
-        role = "FIELDER"
-    rating = overall_rating(bat_impact, bowl_impact)
+    official = rate_player(rows, catches_caught, catches_dropped, fielding_enabled=fielding_enabled)
+    rating = rating_label(official.overall)
+    role = official.role
 
     panel, panel2 = (13, 21, 32), (17, 29, 42)
     white, muted = (242, 246, 252), (137, 153, 173)
@@ -1599,7 +1552,7 @@ def make_stats_image_design3(
     draw.rounded_rectangle((55, 138, 61, 227), radius=3, fill=blue)
     draw.text((84, 125), "OVERALL RATING", font=F(11, True), fill=(71, 164, 244))
     draw.text((80, 148), str(rating), font=F(58, True), fill=gold)
-    draw.text((173, 190), "/ 99", font=F(15, True), fill=muted)
+    draw.text((173, 190), "/ 100", font=F(15, True), fill=muted)
     draw.line((255, 126, 255, 238), fill=stroke, width=1)
 
     name_size = 44
@@ -2467,28 +2420,10 @@ class Stats(commands.Cog):
         await send_section("🏏 Fantasy Points — All Imported Players", point_lines or ["No player rows found."])
 
     def get_fielding_stats(self, guild_id, user_id, competition="MAIN TOURNAMENT"):
-        """Return fielding totals for the selected competition."""
-        if competition != comps.MAIN:
-            try:
-                row = self.db.execute(
-                    """SELECT SUM(f.catches_taken), SUM(f.catches_dropped)
-                       FROM player_match_fielding f
-                       JOIN stats_imports i ON i.source_message_id=f.source_message_id
-                       WHERE i.guild_id=? AND i.competition=? AND f.user_id=?""",
-                    (int(guild_id), competition, int(user_id)),
-                ).fetchone()
-            except Exception:
-                return 0, 0, 0
-            caught, dropped = (int(row[0] or 0), int(row[1] or 0)) if row else (0, 0)
-            return caught, dropped, caught * 5 - dropped * 10
-        try:
-            row = self.db.execute(
-                "SELECT catches_caught, catches_dropped FROM fielding_stats WHERE guild_id=? AND user_id=?",
-                (int(guild_id), int(user_id)),
-            ).fetchone()
-        except Exception:
-            return 0, 0, 0
-        caught, dropped = (int(row[0]), int(row[1])) if row else (0, 0)
+        from cogs.statistics.recorded_fielding import fielding_totals
+
+        user_id = int(user_id)
+        caught, dropped = fielding_totals(self.db, guild_id, competition, player=user_id).get(user_id, (0, 0))
         return caught, dropped, caught * 5 - dropped * 10
 
     def _design6_team_context(self, member):
@@ -3368,6 +3303,8 @@ class Stats(commands.Cog):
                     rows,
                     guild_icon=guild_icon,
                     avatar=avatar,
+                    catches_caught=catches_caught, catches_dropped=catches_dropped,
+                    fielding_enabled=fielding_enabled,
                 )
         except Exception as exc:
             print(f"[stats] Stats image generation failed: {type(exc).__name__}: {exc}", flush=True)

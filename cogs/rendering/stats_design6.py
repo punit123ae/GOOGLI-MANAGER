@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 from cogs.rendering import premium_image as art, teaminfo_image as ti
 from cogs.rendering.report_frame import panel
+from cogs.statistics.player_ratings import label as rating_label, rate_player
 
 CORAL, VIOLET, MINT, GOLD = ti.CORAL, ti.VIOLET, ti.MINT, ti.GOLD
 WHITE, MUTED, DIM, STEEL = ti.WHITE, ti.MUTED, ti.DIM, ti.STEEL
@@ -91,7 +92,7 @@ def collect(member, rows, *, fielding_points=0, catches_caught=0, catches_droppe
     """Every number on the card, computed once from the database rows (original fantasy formula)."""
     from cogs.statistics import stats as S
     t = S.totals(rows)
-    bat_impact, bowl_impact = S.design2_impact_scores(rows, t)
+    rating = rate_player(rows, catches_caught, catches_dropped, fielding_enabled=fielding_enabled)
     bat_pts, bowl_pts, _ = S.fantasy_raw_points(rows, t)
     field_pts = float(fielding_points or 0) if fielding_enabled else 0.0
     batted = [r for r in rows if r["balls_faced"] > 0 or r["runs"] > 0]
@@ -100,8 +101,7 @@ def collect(member, rows, *, fielding_points=0, catches_caught=0, catches_droppe
     chances = caught + dropped
     best_bowl = max(((r["wickets"], -r["runs_conceded"]) for r in bowled), default=None)
     return {
-        "t": t, "bat_impact": bat_impact, "bowl_impact": bowl_impact,
-        "rating": S.overall_rating(bat_impact, bowl_impact), "role": S.classify_player(t, rows),
+        "t": t, "ratings": rating, "rating": rating.overall, "role": rating.role,
         "bat_pts": bat_pts, "bowl_pts": bowl_pts, "field_pts": field_pts,
         "fantasy": bat_pts + bowl_pts + field_pts,
         "bat_inn": len(batted), "bowl_inn": len(bowled),
@@ -160,21 +160,22 @@ def _identity(page, name, team, avatar, track, stats):
     ti._text(d, (mx, 188), match_label, 15, MUTED, "lt")
 
     rating = stats["rating"]
-    ring = ti._donut(125, rating / 100 if matches else 0, accent, track, 6)
+    ring = ti._donut(125, (rating or 0) / 100, accent, track, 6)
     ti._paste(page.image, ring, (775, 87))
-    ti._profile_text(d, (837, 149), rating if matches else "—", 98, 53, 31, WHITE if matches else MUTED, "mm")
+    ti._profile_text(d, (837, 149), rating_label(rating), 98, 53, 31, WHITE if rating is not None else MUTED, "mm")
     ti._text(d, (920, 137), "OVERALL RATING", 16, WHITE, "lt")
     ti._text(d, (920, 163), "OUT OF 100", 16, MUTED, "lt")
 
-    for i, (label, value, color) in enumerate([("BATTING IMPACT", stats["bat_impact"], CORAL),
-                                               ("BOWLING IMPACT", stats["bowl_impact"], VIOLET)]):
-        y = 104 + i * 57
+    skills = [("BATTING", stats["ratings"].batting, CORAL), ("BOWLING", stats["ratings"].bowling, VIOLET)]
+    if stats["fielding"]:
+        skills.append(("FIELDING", stats["ratings"].fielding, MINT))
+    for i, (label, value, color) in enumerate(skills):
+        y = (94 if len(skills) == 3 else 108) + i * (40 if len(skills) == 3 else 56)
         ti._text(d, (1134, y), label, 17, MUTED, "lt")
-        ti._text(d, (1525, y - 4), round(value) if matches else "—", 25, WHITE if matches else MUTED, "rt", "head")
-        d.rounded_rectangle((1134, y + 29, 1525, y + 35), radius=3, fill=track)
-        length = max(6, int(391 * min(100, value) / 100)) if value > 0 else 0
-        if matches and length:
-            d.rounded_rectangle((1134, y + 29, 1134 + length, y + 35), radius=3, fill=color)
+        ti._text(d, (1525, y - 4), rating_label(value), 24, WHITE, "rt", "head")
+        d.rounded_rectangle((1134, y + 24, 1525, y + 30), radius=3, fill=track)
+        if value:
+            d.rounded_rectangle((1134, y + 24, 1134 + round(391 * value / 100), y + 30), radius=3, fill=color)
 
 
 def _category_card(page, box, category, ranks, stats, track):

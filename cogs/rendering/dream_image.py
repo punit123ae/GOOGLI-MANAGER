@@ -10,6 +10,7 @@ data = {"guild", "xi": [player dicts from xi_engine], "subs": [...], "strength":
 """
 from PIL import Image, ImageDraw
 
+from cogs.statistics.player_ratings import label as rating_label
 from cogs.rendering.report_frame import ReportCanvas, report_png
 from cogs.statistics.awards import _glow_text, _tile_glass
 from cogs.rendering.teaminfo_image import DIM, GOLD, MUTED, VIOLET, WHITE, _clip, _fit, _mix, _open, _paste, _pill, _round_image, _text, font
@@ -56,7 +57,7 @@ def _node(c, x, y, p, data, big=False):
     d = c.d
     people, teams = data["people"], data["teams"]
     name = people.get(p["uid"], {}).get("name") or f"Player {p['uid']}"
-    color = ROLE_COLOR[p["role"]]
+    color = ROLE_COLOR.get(p["role"], DIM)
     size = 96 if big else 84
     ring = _round_image(_open(people.get(p["uid"], {}).get("avatar")), size, ring=color, ring_w=4, initial=name[:1])
     _paste(c.image, ring, (x - size // 2, y - size // 2))
@@ -139,7 +140,7 @@ def _page_numbers(data):
         info = data["people"].get(p["uid"], {})
         name = info.get("name") or f"Player {p['uid']}"
         team = data["teams"].get(p["uid"], {})
-        color = ROLE_COLOR[p["role"]]
+        color = ROLE_COLOR.get(p["role"], DIM)
         mid = y + step // 2
         _text(d, (x1 + 34, mid), str(p["order"]), 18, GOLD, "lm", "head")
         ring = _round_image(_open(info.get("avatar")), 34, ring=color, ring_w=2, initial=name[:1])
@@ -150,7 +151,7 @@ def _page_numbers(data):
         _pill(d, x1 + 710, mid - 14, p["label"].upper(), 12, fill=None, fg=color, outline=color, pad=10, h=28)
         text = "   ".join(f"{k} {v}" for k, v in _stat_values(p))
         _text(d, (x1 + 880, mid), text, 15, WHITE, "lm", "bold")
-        _text(d, (x2 - 30, mid), f"{p['value']:.0f}", 22, _rating_color(p["value"]), "rm", "head")
+        _text(d, (x2 - 30, mid), rating_label(p["value"]), 22, _rating_color(p["value"]), "rm", "head")
     sy = y1 + 60 + len(xi) * step + 18
     _text(d, (x1 + 34, sy), "NEXT IN LINE", 14, MUTED, "la", "bold")
     for i, p in enumerate(data["subs"][:4]):
@@ -159,11 +160,11 @@ def _page_numbers(data):
         team = data["teams"].get(p["uid"], {})
         bx = x1 + 34 + i * 360
         d.rounded_rectangle((bx, sy + 28, bx + 340, sy + 90), radius=14, fill=(18, 29, 54))
-        ring = _round_image(_open(info.get("avatar")), 40, ring=ROLE_COLOR[p["role"]], ring_w=2, initial=name[:1])
+        ring = _round_image(_open(info.get("avatar")), 40, ring=ROLE_COLOR.get(p["role"], DIM), ring_w=2, initial=name[:1])
         _paste(c.image, ring, (bx + 12, sy + 39))
         _text(d, (bx + 64, sy + 46), _clip(d, name.upper(), 190, 15, "head"), 15, WHITE, "la", "head")
         _text(d, (bx + 64, sy + 68), _clip(d, (team.get("name") or "").upper(), 190, 11), 11, MUTED)
-        _text(d, (bx + 326, sy + 59), f"{p['value']:.0f}", 22, _rating_color(p["value"]), "rm", "head")
+        _text(d, (bx + 326, sy + 59), rating_label(p["value"]), 22, _rating_color(p["value"]), "rm", "head")
     _footer(c, "GOOGLI MANAGER  •  DREAM XI", data.get("guild"))
     return c.image
 
