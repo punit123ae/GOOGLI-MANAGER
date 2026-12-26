@@ -4,7 +4,7 @@ Pure Pillow, no Discord objects: the commands gather the data, this module draws
 Fonts and drawing helpers come from teaminfo_image.py, so the pages match the look of
 +teaminfo and +fdstats (1600x900, glass cards, Agrandir headings).
 
-The shared page background is lit from both sides: the left takes the first side's
+The page background is split diagonally: the left takes the first side's
 colour and the right takes the second side's colour. For teams that
 is each team's Discord role colour (logo colour if there is no role colour); for
 players it is the colour of their team (a default blue / coral when they have none).
@@ -18,14 +18,15 @@ Row helper for the commands:
 """
 import io
 import time
+from functools import lru_cache
 
-from PIL import ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 from cogs.rendering import premium_image as art
-from cogs.rendering.report_frame import ReportCanvas, panel, report_png
+from cogs.rendering.report_frame import ReportCanvas, report_png
 from cogs.rendering.teaminfo_image import (
     CORAL, DEFAULT_ACCENT, DIM, GOLD, H, LOSS, MINT, MUTED, VIOLET, W, WHITE, WIN,
-    _clip, _fit, _open, _paste, _pill, _round_image, _tag, _text,
+    _backdrop_color, _clip, _fit, _open, _paste, _pill, _round_image, _tag, _text,
     _visible_accent, font,
 )
 
@@ -135,13 +136,29 @@ def pick_sides(color_a, color_b):
     return a, b
 
 
+@lru_cache(maxsize=3)
+def _split_background(left, right):
+    """Two role colours meet at a soft diagonal under the scoreboard."""
+    w, h = W // 2, H // 2
+    base = (13, 20, 34)
+    halves = []
+    for x, rgb in ((w // 7, left), (w - w // 7, right)):
+        tint = art.mix(_backdrop_color(rgb), _visible_accent(rgb), .32)
+        half = art.gradient((w, h), [art.mix(base, tint, .32), art.mix(base, tint, .20), (9, 14, 24)])
+        art.spot(half, (x, h // 4), (w, h), art.mix(base, tint, .54), .69)
+        halves.append(half)
+    mask = Image.new("L", (w, h))
+    ImageDraw.Draw(mask).polygon([(0, 0), (w * .57, 0), (w * .43, h), (0, h)], fill=255)
+    return Image.composite(*halves, mask.filter(ImageFilter.GaussianBlur(32))).resize((W, H), Image.Resampling.BICUBIC)
+
+
 class _Canvas:
     """One 1600x900 page. Queue the glass cards, seal them, then draw the content on top."""
 
     def __init__(self, col_a, col_b):
         self.a = _visible_accent(col_a)
         self.b = _visible_accent(col_b)
-        self.image = art.backdrop((W, H), self.a, self.b).copy()
+        self.image = _split_background(col_a, col_b).copy()
         self.cards = []
         self.d = ImageDraw.Draw(self.image)
 
@@ -151,8 +168,16 @@ class _Canvas:
     def seal(self):
         for box, radius, alpha in self.cards:
             balance = (box[0] + box[2]) / (2 * W)
-            panel(self.image, tuple(int(value) for value in box), art.mix(self.a, self.b, balance),
-                  radius=min(radius, 20), featured=alpha >= 200)
+            x1, y1, x2, y2 = (int(value) for value in box)
+            placement = (x1, y1, x2 - x1, y2 - y1)
+            radius = min(radius, 20)
+            tone = art.mix(self.a, self.b, balance)
+            edge = art.mix((41, 51, 70), tone, .31)
+            face = art.gradient(placement[2:], [edge, art.mix(edge, art.INK, .55)])
+            glass = art.gradient(placement[2:], [art.mix(art.INK, tone, .17 if alpha >= 200 else .13),
+                                                  (17, 24, 39), (12, 17, 29)])
+            face.paste(glass, (0, 0), art.rounded(placement[2:], radius - 1, 1))
+            art.place_surface(self.image, placement, face, radius=radius)
         self.cards.clear()
         self.d = ImageDraw.Draw(self.image)
         return self.d
@@ -224,7 +249,7 @@ def _tug(d, x1, x2, y, h, share, col_a, col_b):
     d.rounded_rectangle((min(x2 - h, cut + 3), y, x2, y + h), radius=h // 2, fill=col_b)
 
 
-def _draw_row(d, x1, x2, y, row, col_a, col_b, pad=28, *, quiet=False):
+def _draw_row(d, x1, x2, y, row, col_a, col_b, pad=28, *, quiet=False, height=52):
     """label in the middle, both values at the sides (winner lit up with a marker), tug bar below.
 
     ``quiet`` (comparison cards) dims the losing side's bar and leaves information-only rows
@@ -232,11 +257,11 @@ def _draw_row(d, x1, x2, y, row, col_a, col_b, pad=28, *, quiet=False):
     """
     verdict = _verdict(row)
     cx = (x1 + x2) // 2
-    mid = y + 17
+    mid = y + min(17, height // 2 - 5)
     label = row["label"].upper()
     label_size = 16 if quiet else 14
     _text(d, (cx, mid), label, label_size, MUTED, "mm")
-    room = max(60, (x2 - x1) / 2 - pad - d.textlength(label, font=font(label_size)) / 2 - 16)
+    room = max(48, (x2 - x1) / 2 - pad - d.textlength(label, font=font(label_size)) / 2 - 25)
     for side in ("a", "b"):
         text = row[side + "_text"]
         missing = row[side] is None
@@ -252,7 +277,8 @@ def _draw_row(d, x1, x2, y, row, col_a, col_b, pad=28, *, quiet=False):
         else:
             color = WHITE
         kind = "bold" if missing else "head"
-        size = _fit(d, text, room, 30, 16, kind)
+        size = _fit(d, text, room, min(30, height - 10), 16, kind)
+        text = _clip(d, text, room, size, kind)
         width = d.textlength(text, font=font(size, kind))
         if side == "a":
             _text(d, (x1 + pad, mid), text, size, color, "lm", kind)
@@ -273,7 +299,7 @@ def _draw_row(d, x1, x2, y, row, col_a, col_b, pad=28, *, quiet=False):
             bar_b = art.mix(col_b, TRACK, 0.58)
         elif verdict < 0:
             bar_a = art.mix(col_a, TRACK, 0.58)
-    _tug(d, x1 + pad, x2 - pad, y + 40, 8, share, bar_a, bar_b)
+    _tug(d, x1 + pad, x2 - pad, y + min(40, height - 10), 8, share, bar_a, bar_b)
 
 
 def _draw_tally(d, right, y, a, b, col_a, col_b, size=26):
@@ -294,12 +320,25 @@ def _draw_group(d, box, group, col_a, col_b, won, row_h, first_row=64):
     _text(d, (x1 + 54, y1 + 21), group["title"], 24, color, "la", "head")
     _draw_tally(d, x2 - 28, y1 + 21, won[0], won[1], col_a, col_b)
     for i, row in enumerate(group["rows"]):
-        _draw_row(d, x1, x2, y1 + first_row + i * row_h, row, col_a, col_b, quiet=True)
+        _draw_row(d, x1, x2, y1 + first_row + i * row_h, row, col_a, col_b, quiet=True, height=row_h)
 
 
-def _spread(box, rows, first_row):
-    """Row spacing that lets a card with few rows use its whole height."""
-    return min(160, (box[3] - box[1] - first_row - 66) // max(1, rows - 1))
+def _spread(box, rows, first_row, limit=104):
+    """Reserve the card's bottom edge and keep related rows within reading distance."""
+    return min(limit, (box[3] - box[1] - first_row - 16) // max(1, rows))
+
+
+def _fantasy_group(d, box, group, col_a, col_b, won):
+    """The catches-off player comparison gives total fantasy its own score line."""
+    x1, y1, x2, y2 = box
+    *parts, total = group["rows"]
+    _draw_group(d, box, {**group, "rows": parts}, col_a, col_b, won, row_h=95, first_row=100)
+    mid = (x1 + x2) // 2
+    d.line((x1 + 28, y2 - 219, x2 - 28, y2 - 219), fill=EDGE)
+    art.caption(d, (mid, y2 - 181), "TOTAL FANTASY POINTS", 20, GOLD, "mt")
+    for key, anchor, x, color in (("a", "lm", x1 + 28, col_a), ("b", "rm", x2 - 28, col_b)):
+        art.put(d, (x, y2 - 106), total[f"{key}_text"], 51, color, anchor, "heavy", width=183, minimum=23)
+    _tug(d, x1 + 28, x2 - 28, y2 - 50, 10, _share(total), col_a, col_b)
 
 
 def _scoreboard(c, a_total, b_total, a_name, b_name, caption):
@@ -370,8 +409,11 @@ def _h2h_stats_page(data, col_a, col_b):
     a_total, b_total, per = _tally(groups)
     _scoreboard(c, a_total, b_total, a["name"], b["name"], data.get("caption", "Head to head"))
     for box, group, won in zip(boxes, groups, per):
-        row_h = 62 if len(group["rows"]) > 4 else _spread(box, len(group["rows"]), 70)
-        _draw_group(c.d, box, group, c.a, c.b, won, row_h=row_h, first_row=70)
+        if group["title"].upper() == "FANTASY" and len(group["rows"]) == 3:
+            _fantasy_group(c.d, box, group, c.a, c.b, won)
+        else:
+            row_h = _spread(box, len(group["rows"]), 70)
+            _draw_group(c.d, box, group, c.a, c.b, won, row_h=row_h, first_row=70)
     _footer(c, f"GOOGLI MANAGER  •  HEAD TO HEAD  •  {a['name']} vs {b['name']}"[:90], data.get("guild"))
     return c.image
 
@@ -571,7 +613,7 @@ def _compare_main_page(data, col_a, col_b):
     for box, group, won in zip(boxes, groups, per):
         first_row = 64 if not prob else 60
         _draw_group(c.d, box, group, c.a, c.b, won,
-                    row_h=row_h or _spread(box, len(group["rows"]), first_row), first_row=first_row)
+                    row_h=_spread(box, len(group["rows"]), first_row, limit=row_h or 104), first_row=first_row)
     if prob:
         _win_strip(c, prob, a["name"], b["name"])
     _footer(c, f"GOOGLI MANAGER  •  TEAM COMPARISON  •  {a['name']} vs {b['name']}"[:90], data.get("guild"))

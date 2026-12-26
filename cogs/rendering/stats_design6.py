@@ -8,6 +8,7 @@ Batting and bowling expand into the available space when fielding is disabled.
 """
 import io
 from types import SimpleNamespace
+from functools import lru_cache
 
 from PIL import Image, ImageDraw
 
@@ -22,6 +23,15 @@ TIERS = [(0, (112, 132, 166)), (10, (255, 196, 87)), (30, (255, 140, 80)), (50, 
 def _theme(team_color):
     accent = ti._visible_accent(team_color or art.SLATE)
     return {"accent": accent, "accent2": ti._lighten(accent, 0.35)}
+
+
+@lru_cache(maxsize=3)
+def _background(accent):
+    ink = (13, 18, 31)
+    color = art.mix(ti._backdrop_color(accent), ti._visible_accent(accent), .25)
+    image = art.gradient((ti.W, ti.H), [art.mix(ink, color, .17), ink, (9, 14, 24)])
+    art.spot(image, (220, 205), (1420, 1000), art.mix(ink, color, .52), .70)
+    return image
 
 
 def _tier(runs):
@@ -43,29 +53,34 @@ def _rank_label(ranks, key):
     return f"#{int(position)}" if position.isascii() and position.isdecimal() and int(position) > 0 else None
 
 
-def _competition_rank(page, box, label, color, *, size=190, offset=50, label_right=None):
-    """The leaderboard position, stamped into the card the way +lbh marks a podium rank."""
+def _competition_rank(page, box, label, color, *, size=110, offset=72, label_right=None):
+    """Keep rank marks in the headline area, clear of the data grid."""
     if label is None:
         return
     x1, y1, x2, y2 = box
-    ti._text(page.d, ((label_right or x2) - 24, y1 + 22), f"COMP. {label}", 17, WHITE, "rt")
+    ti._text(page.d, ((label_right or x2) - 24, y1 + 23), f"COMP. {label}", 16, MUTED, "rt")
     if label != "NQ":
-        layer = page.image.crop(box)
-        art.watermark(layer, f"{int(label[1:]):02}", color, size=size,
-                      position=(x2 - x1 - 20, offset), depth=.45)
-        page.image.paste(layer, (x1, y1), art.rounded(layer.size, 19))
+        mark = f"{int(label[1:]):02}"
+        mark_width = min(224, (x2 - x1) // 2)
+        while page.d.textlength(mark, font=art.font(size, "italic")) > mark_width - 15 and size > 20:
+            size -= 1
+        right, top = x2 - 20, y1 + offset
+        layer = page.image.crop((right - mark_width, top, right, top + size))
+        art.watermark(layer, mark, color, size=size, position=(mark_width - 6, 4), depth=.26)
+        page.image.paste(layer, (right - mark_width, top))
 
 
 def _category_surface(image, box, color):
-    """A card that reads as its category: coloured header band and a clear rim."""
+    """A satin category card with one accent edge and a graphite reading surface."""
     x1, y1, x2, y2 = box
     w, h = x2 - x1, y2 - y1
-    face = art.surface((x1, y1, w, h), color, featured=True, radius=19)
-    face.paste(art.gradient((w, 58), [art.mix(art.CARD, color, .46), art.mix(art.CARD, color, .22)]), (0, 0))
-    d = ImageDraw.Draw(face)
-    d.line((0, 58, w, 58), fill=art.mix(art.CARD, color, .80), width=2)
-    d.rounded_rectangle((0, 0, w - 1, h - 1), radius=19, outline=art.mix(art.CARD, color, .72), width=2)
-    art.place_surface(image, (x1, y1, w, h), face, radius=19)
+    top = art.mix((23, 29, 45), color, .15)
+    edge = art.gradient((w, h), [art.mix(top, color, .50), (36, 46, 64), (26, 34, 48)])
+    face = art.gradient((w, h), [top, (22, 28, 42), (14, 20, 32)])
+    art.spot(face, (w * 3 // 4, 34), (w, h * 2), art.mix(top, color, .20), .57)
+    edge.paste(face, (0, 0), art.rounded((w, h), 18, 1))
+    ImageDraw.Draw(edge).line((28, 1, min(102, w - 28), 1), fill=art.mix(top, color, .81), width=2)
+    art.place_surface(image, (x1, y1, w, h), edge, radius=19)
 
 
 def _num(value, digits=1):
@@ -121,7 +136,8 @@ def category_rows(c):
     ]
     if c["fielding"]:
         seen = c["chances"] > 0
-        cats.append(("FIELDING", "CATCHES TAKEN", c["caught"] if seen else "—", f"{c['chances']} CHANCES", [
+        cats.append(("FIELDING", "CATCHES TAKEN", c["caught"] if seen else "—",
+                     f"{c['chances']} CHANCES" if seen else "NO RECORDED CHANCES", [
             ("DROPPED", c["dropped"] if seen else "—"), ("CATCH RATE", f"{c['catch_rate']:.0f}%" if seen else "—"),
             ("CATCHES / MATCH", f"{c['caught'] / t['matches']:.2f}" if seen and t["matches"] else "—")], "fld_caught", MINT))
     return cats
@@ -166,28 +182,30 @@ def _category_card(page, box, category, ranks, stats, track):
     x1, y1, x2, y2 = box
     title, label, value, context, cells, key, color = category
     left = x1 + 27
-    ti._text(d, (left, y1 + 18), title, 27, WHITE, "lt", "head")
+    art.put(d, (left, y1 + 20), title, 24, art.mix(color, WHITE, .34), face="heavy")
     rank = _rank_label(ranks, key)
     metrics = [(k, v, WHITE) for k, v in cells]
     rule = ti._profile_rule(page.theme)
     if not stats["fielding"]:
         # Two categories can place their detail metrics beside the headline instead of stretching rows.
         boundary = x1 + 300
-        _competition_rank(page, (x1, y1, boundary, y2), rank, color, size=150, offset=222, label_right=x2)
-        ti._profile_text(d, (left - 2, y1 + 75), value, 245, 96, 42)
-        ti._text(d, (left, y1 + 162), label, 17, color, "lt")
-        ti._text(d, (left, y1 + 189), context, 16, MUTED, "lt")
-        d.line((boundary, y1 + 63, boundary, y2 - 37), fill=rule)
+        _competition_rank(page, (x1, y1, boundary, y2), rank, color, size=100, offset=226, label_right=x2)
+        art.put(d, (left - 3, y1 + 83), value, 110, art.mix(color, WHITE, .24),
+                face="heavy", width=245, minimum=42)
+        ti._text(d, (left, y1 + 181), label, 18, WHITE, "lt")
+        ti._text(d, (left, y1 + 211), context, 17, MUTED, "lt")
+        d.line((boundary, y1 + 73, boundary, y2 - 40), fill=rule)
         for i, group in enumerate((metrics[:4], metrics[4:])):
             ti._profile_metrics(d, boundary + 28, y1 + 92 + i * 111, x2 - boundary - 48, group, size=36, label_size=16)
         return
 
     _competition_rank(page, box, rank, color)
-    ti._profile_text(d, (left - 2, y1 + 72), value, (x2 - x1) * 0.52, 81, 39)
-    ti._text(d, (left, y1 + 147), label, 16, color, "lt")
-    tx = left + d.textlength(label, font=ti.font(16)) + 15
-    ti._profile_text(d, (tx, y1 + 148), context, x2 - tx - 25, 14, 12, MUTED, kind="bold")
-    d.line((left, y1 + 178, x2 - 27, y1 + 178), fill=rule)
+    art.put(d, (left - 3, y1 + 64), value, 94, art.mix(color, WHITE, .24),
+            face="heavy", width=(x2 - x1) * .54, minimum=39)
+    ti._text(d, (left, y1 + 150), label, 16, WHITE, "lt")
+    tx = left + d.textlength(label, font=ti.font(16)) + 14
+    ti._profile_text(d, (tx, y1 + 151), context, x2 - tx - 25, 15, 12, MUTED, kind="bold")
+    d.line((left, y1 + 183, x2 - 27, y1 + 183), fill=rule)
     width = x2 - x1 - 48
     if title == "FIELDING":
         ti._profile_metrics(d, left, y1 + 207, width, metrics, size=34, label_size=16)
@@ -248,7 +266,7 @@ def _fantasy_card(page, box, stats, ranks, track):
     x1, y1, x2, _ = box
     left, right = x1 + 25, x2 - 25
     ti._text(d, (left, y1 + 24), "FANTASY POINTS", 20, GOLD, "lt", "head")
-    _competition_rank(page, box, _rank_label(ranks, "fantasy"), GOLD, size=128, offset=48)
+    _competition_rank(page, box, _rank_label(ranks, "fantasy"), GOLD, size=91, offset=39)
     ti._profile_text(d, (left - 1, y1 + 58), ti._num(stats["fantasy"]), 265, 64, 31)
     parts = [("BATTING", stats["bat_pts"], CORAL), ("BOWLING", stats["bowl_pts"], VIOLET)]
     if stats["fielding"]:
@@ -292,7 +310,7 @@ def render(member, rows, *, avatar=None, team_logo=None, team_color=None, team_n
     else:
         boxes = [(48, 244, 791, 604), (809, 244, 1552, 604)]
     fantasy_box = (975, 622, 1552, 852)
-    image = ti._background(ti._backdrop_color(team_color or art.SLATE)).copy()
+    image = _background(team_color or art.SLATE).copy()
     page = SimpleNamespace(image=image, theme=theme)
     surfaces = [((48, 70, 1552, 226), None), ((48, 622, 957, 852), None), (fantasy_box, GOLD)]
     for box, accent in surfaces:

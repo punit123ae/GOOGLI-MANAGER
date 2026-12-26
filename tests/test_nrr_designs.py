@@ -267,7 +267,7 @@ class DesignsTest(unittest.TestCase):
     def test_text_stays_inside_cells_and_off_the_rules(self):
         for key, d in designs.DESIGNS.items():
             with self.subTest(key):
-                base = designs.on_shared_background(Image.open(d.background).convert("RGB"))
+                base = Image.open(d.background).convert("RGB")
                 mask = changed(base, Image.open(designs.render(d, "A", self.rows(10, self.logo()))))
                 horizontal, vertical = measure_grid(d.background)
                 body = [y for y in horizontal if y > 300]
@@ -286,7 +286,7 @@ class DesignsTest(unittest.TestCase):
         for key, d in designs.DESIGNS.items():
             with self.subTest(key):
                 blank = Image.open(designs.render(d, "A", [], rank_offset=10)).convert("RGB")
-                original = designs.on_shared_background(Image.open(d.background).convert("RGB"))
+                original = Image.open(d.background).convert("RGB")
                 for top, bottom in zip(d.row_lines, d.row_lines[1:]):
                     cell = (126, int(top) + 5, 232, int(bottom) - 4)
                     self.assertLess(blank.crop(cell).getchannel("G").getextrema()[1], 110, "digits must be gone")

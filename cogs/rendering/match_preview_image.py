@@ -10,6 +10,7 @@ Pure Pillow, no Discord objects. data = {
     "guild": server name,
 }
 """
+from cogs.rendering import premium_image as art
 from cogs.rendering.report_frame import report_png
 from cogs.rendering.teaminfo_image import (
     DIM, LOSS, MUTED, W, WHITE, WIN, _clip, _fit, _open, _paste, _pill, _round_image, _tag, _text,
@@ -69,13 +70,13 @@ def _hero(c, prediction, a, b):
     pa, pb = prediction["a"], prediction["b"]
     la = int(round(pa * 100))
     lb = 100 - la
-    cap = "MATCH PREVIEW  •  WIN PROBABILITY"
+    cap = "WIN PROBABILITY"
     width = int(d.textlength(cap, font=_font(16))) + 40
     _pill(d, cx - width // 2, 52, cap, 16, fill=(10, 16, 32), fg=MUTED, outline=EDGE, pad=20, h=34)
 
     big = 168
-    _title(d, (cx - 26, 188), f"{la}%", big, c.a if pa >= pb else MUTED, "rm", "head")
-    _title(d, (cx + 26, 188), f"{lb}%", big, c.b if pb > pa else MUTED, "lm", "head")
+    _title(d, (cx - 26, 188), f"{la}%", big, c.a if pa >= pb else art.mix(MUTED, c.a, .35), "rm", "head")
+    _title(d, (cx + 26, 188), f"{lb}%", big, c.b if pb >= pa else art.mix(MUTED, c.b, .35), "lm", "head")
     _text(d, (cx, 190), "VS", 28, DIM, "mm", "head")
 
     # wide bar with a marker where the split is
@@ -98,7 +99,7 @@ def _hero(c, prediction, a, b):
         basis = f"BASED ON {names} AND SQUAD BALANCE"
     else:
         basis = "NOT ENOUGH MATCHES PLAYED YET  •  SHOWN AS EVEN"
-    _text(d, (cx, 500), basis, 13, DIM, "mm")
+    _text(d, (cx, 500), basis, 15, MUTED, "mm")
 
 
 TILE_COLORS = {"RECORD": RECORD_COLOR, "BATTING": BAT_COLOR, "BOWLING": BOWL_COLOR, "FIELDING": FIELD_COLOR}

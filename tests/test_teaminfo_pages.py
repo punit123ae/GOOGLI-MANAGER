@@ -8,9 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
-from cogs.rendering import teaminfo_image as ti
+from cogs.rendering import premium_image as art, teaminfo_image as ti
 from tests.teaminfo_fixture import png, team_data
 
 
@@ -20,6 +20,15 @@ def page(renderer, number):
 
 
 class RendererTest(unittest.TestCase):
+    def test_roster_preview_fits_the_configured_maximum(self):
+        data = team_data(players=100, long_names=True)
+        with patch.object(ImageDraw.ImageDraw, "text") as draw:
+            ti._page_roster(data, ti._theme(data), {}, 26)
+        ranks = [call.args[0] for call in draw.call_args_list
+                 if len(call.args) > 1 and str(call.args[1]).isdigit()]
+        self.assertEqual(len(ranks), 100)
+        self.assertTrue(all(50 <= x <= 1550 and 324 <= y <= 852 for x, y in ranks))
+
     def test_all_pages_render_at_standard_size_for_each_ranking_method(self):
         for method in ("tiebreak", "rpwr", "nrr"):
             r = ti.TeamPageRenderer(team_data(method=method))
@@ -130,11 +139,14 @@ class RendererTest(unittest.TestCase):
     def test_overview_renders_competition_ranks_and_only_enabled_leaders(self):
         for fielding in (False, True):
             data = team_data(fielding=fielding)
-            with patch.object(ti, "_text", wraps=ti._text) as draw_text:
+            with patch.object(ti, "_text", wraps=ti._text) as draw_text, \
+                 patch.object(art, "watermark", wraps=art.watermark) as draw_rank:
                 page(ti.TeamPageRenderer(data), 1)
             labels = {call.args[2] for call in draw_text.call_args_list}
             self.assertTrue({"TOP RUN SCORER", "TOP WICKET TAKER", "FANTASY LEADER", "COMP. #8",
-                             "08", "TEAM LEADERS", "CAPTAIN", "VICE-CAPTAIN"} <= labels)
+                             "TEAM LEADERS", "CAPTAIN", "VICE-CAPTAIN"} <= labels)
+            ranks = {call.args[1] for call in draw_rank.call_args_list}
+            self.assertEqual(ranks, {"08", "02", "05", "03"} if fielding else {"08", "02", "05"})
             for label in ("TOP FIELDER", "CATCHES", "COMP. #3"):
                 self.assertEqual(label in labels, fielding)
             self.assertTrue({"HOME", "HOME AREA", "TOURNAMENT SETUP"}.isdisjoint(labels))

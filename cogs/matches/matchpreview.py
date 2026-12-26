@@ -124,7 +124,7 @@ class MatchPreview(commands.Cog):
                 png = await self.build_png(ctx.guild, found[0], found[1])
             except Exception as exc:
                 print(f"[matchpreview] command failed: {type(exc).__name__}: {exc}", flush=True)
-                await ctx.reply("I couldn't draw the win probability card. Check the bot logs.",
+                await ctx.reply("I couldn't create the win probability card. Try the command again.",
                                 mention_author=False)
                 return
         await ctx.reply(file=discord.File(io.BytesIO(png), filename="win_probability.png"),

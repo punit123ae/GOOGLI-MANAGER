@@ -4,7 +4,12 @@ Use the approved `+teaminfo` overview header on new bot images. Keep the officia
 
 Put the recorded competition label on the right. Include a season only when the data supplies one, and show the context once. Put the player, team, or selected statistic in the body title.
 
-The header, background and card are shared across commands. Draw every image on `premium_image.backdrop(size, accent, secondary)`: the dark navy page with soft light in the accent colour, or one colour on each side for two teams. Build cards with `premium_image.surface()` (or `tile()` for a category card) and do not add a per-command gradient, grain or card style. Match the header rule and title accents to the background. For two-team reports, carry each side's colour through its end of the rule.
+Share the header, type hierarchy, result colours and finishing primitives. Choose the background and surfaces to suit the report. `premium_image.backdrop()` and `surface()` are defaults for quieter informational graphics. Match the header rule and title accents to each background. For two-team reports, carry each side's colour through its end of the rule.
+
+- Premium leaderboards use category lighting behind the podium, with subtle arcs confined to that format. The compact leaderboard keeps a cool portrait canvas and gold callouts.
+- Team profiles use role-colour shading and, where space allows, a subdued central team crest. Keep standings and player figures legible on top of it.
+- Comparisons and match previews use a soft diagonal split between the two team colours. Keep the score and comparison bars readable where the colours meet.
+- Player stats use a role-lit header and clear batting, bowling and fielding hierarchy. Keep category rank marks clear of totals, supporting numbers and charts.
 
 Use the registered Discord team role colour for a single-team background and place both role colours on their respective sides in comparisons. Lift very dark colours for text and portrait rims. Keep bright colours below the text contrast ceiling. When team colours match, use the same hue on both sides and vary the accent brightness. Use slate for missing team identity and keep the established batting, bowling, fielding and fantasy colours for competition-wide graphics and statistical values.
 
@@ -14,11 +19,11 @@ Use `premium_image.avatar()` for player portraits. It handles circular cropping,
 
 Use `cogs.rendering.report_frame` for new informational reports. Its header takes the recorded context and leaves the body at native resolution. Reuse its surfaces when they fit the report, group supporting values in open rows, and reserve a colour accent for the values readers compare. Give charts clear units and a readable empty state when recordings are missing.
 
-Inspect new images at full size and Discord mobile width. Include long names, missing assets or stats, and partial pages when applicable. The `+lb` portrait keeps its own layout and lockup on the shared background and cards. The premium landscape leaderboard is available through `+lbh`, `+premiumlb` and `+testlb`.
+Inspect new images at full size and around 414 px wide. Include long names, missing assets or stats, and partial pages when applicable. The `+lb` portrait keeps its own layout and lockup. The premium landscape leaderboard is available through `+lbh`, `+premiumlb` and `+testlb`.
 
 ## Report conventions
 
-- Put the shared header on informational cards with `report_frame.framed`; do not repeat the server name inside the body footer. Points tables keep their supplied lines and lettering over the shared background (`points_table_designs.on_shared_background`).
+- Put the shared header on informational cards with `report_frame.framed`; do not repeat the server name inside the body footer. Points tables keep their original branded templates, including the backdrop, crest and table grid.
 - Form marks: W green, L red, T gold, NR muted. Never treat "not W" as a loss.
 - Team record figures come from `cogs.standings.record.team_record`.
-- With catches off, remove fielding cells, rows, legends, captions and menu text, then reflow; do not show zeros. Fantasy points on those reports leave out catches and drops.
+- With catches off, remove fielding cells, rows, legends, captions and menu text. Rebalance the remaining content, and derive displayed fantasy totals from the categories that remain. Keep recorded catches and drops in storage.

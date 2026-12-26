@@ -375,11 +375,6 @@ def make_table_image(group_name, rows, brand_name=None, *, rank_offset=0):
         f=fit_font(draw,name,max_width=238,start_size=34)
         draw_centered(draw,692,105,name,f,fill=WHITE)
 
-    # Same page background as every other report; table lines and header text stay.
-    from cogs.rendering.points_table_designs import on_shared_background
-    image = on_shared_background(image)
-    draw = ImageDraw.Draw(image)
-
     # Group name under the table.
     draw_centered(
         draw, GROUP_LABEL_POS[0], GROUP_LABEL_POS[1],

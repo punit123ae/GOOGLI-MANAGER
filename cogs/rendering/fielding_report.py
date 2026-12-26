@@ -1,5 +1,6 @@
 """Image reports for the three +fdstats views."""
 
+from functools import lru_cache
 
 from PIL import ImageDraw
 
@@ -11,6 +12,15 @@ MINT, DROP = art.FIELD, (255, 145, 148)
 SERVER = (41, 174, 153)
 TRACK = (45, 59, 76)
 BASE = (12, 19, 33)
+
+
+@lru_cache(maxsize=3)
+def _background(accent):
+    color = art.mix(ti._backdrop_color(accent), ti._visible_accent(accent), .24)
+    image = art.gradient((W, H), [art.mix(BASE, color, .21), BASE, (8, 13, 24)])
+    art.spot(image, (209, 134), (1400, 790), art.mix(BASE, color, .59), .74)
+    art.spot(image, (1340, 770), (1350, 780), art.mix(BASE, color, .45), .56)
+    return image
 
 
 def _panel(image, box, accent, *, featured=False, rank=None):
@@ -257,7 +267,7 @@ def render_report(page, data):
     title, draw_page = {"player": ("PLAYER FIELDING", _player), "team": ("TEAM COMPARISON", _team),
                         "overview": ("SERVER FIELDING", _overview)}[page]
     accent = SERVER if page == "overview" else data.get("team_color") or art.SLATE
-    image = art.backdrop((W, H), accent).copy()
+    image = _background(accent).copy()
     art.header(image, title, data["competition"], accent)
     draw_page(image, data, accent)
     return art.png(image)

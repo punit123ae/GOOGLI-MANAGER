@@ -64,17 +64,24 @@ def _template() -> Image.Image:
     return Image.open(TEMPLATE).convert("RGB")
 
 @lru_cache(maxsize=4)
-def _card_template(accent) -> Image.Image:
-    """The shared page background and cards, laid out for the portrait leaderboard."""
-    image = art.backdrop((1024, 1535), accent).copy()
+def _card_template() -> Image.Image:
+    """The compact board's cool portrait lighting and two gold callouts."""
+    accent = CYAN
+    size = (1024, 1535)
+    image = art.gradient(size, [(16, 27, 48), (12, 25, 53), (12, 16, 30)])
+    art.spot(image, (128, 120), (1024, 1480), (36, 88, 130), .71)
+    art.spot(image, (860, 600), (940, 1280), (91, 50, 42), .47)
     for box, tone, featured in (
             ((35, 35, 989, 365), accent, False), ((38, 395, 986, 548), GOLD, True),
             ((38, 575, 986, 1185), accent, False), ((38, 1210, 986, 1375), GOLD, True),
             ((38, 1384, 986, 1436), accent, False)):
         x1, y1, x2, y2 = box
         placement = (x1, y1, x2 - x1, y2 - y1)
-        art.place_surface(image, placement, art.surface(placement, tone, featured=featured))
-        ImageDraw.Draw(image).rounded_rectangle((x1 + 30, y1, x1 + 102, y1 + 5), radius=2, fill=tone)
+        size = placement[2:]
+        rim = art.gradient(size, [art.mix((29, 46, 73), tone, .60), art.mix((25, 34, 52), tone, .29)])
+        face = art.gradient(size, [art.mix((20, 28, 45), tone, .16), (18, 24, 41), (13, 21, 37)])
+        rim.paste(face, (0, 0), art.rounded(size, 21, 1))
+        art.place_surface(image, placement, rim)
     d = ImageDraw.Draw(image)
     for y in (694, 753, 812, 871, 930, 989, 1048, 1107):
         d.line((66, y, 958, y), fill=(44, 49, 68), width=1)
@@ -260,7 +267,7 @@ TITLE_MAP = {
 
 
 def _draw_title(d: ImageDraw.ImageDraw, stat_label: str, accent) -> None:
-    title = TITLE_MAP.get(stat_label, f"TOP {stat_label.upper()}")
+    title = TITLE_MAP.get(stat_label, stat_label.upper())
     title, f = _fit(d, title, 56, TITLE_W, min_size=26)
     words = title.split(" ")
     if len(words) > 1:                                   # last word in cyan, like the reference
@@ -284,9 +291,9 @@ def render_card(category: str, stat_label: str, top: dict | None, rows: list[dic
     delta: places moved since the last stats update (+ up, - down, 0 unchanged, None no marker)
     avatar / guild_icon are PNG/JPEG bytes or None. Returns JPEG bytes.
     """
-    accent = CATEGORY_COLORS.get(category.rsplit(" • ", 1)[-1], art.SLATE)
-    label_color = art.mix(accent, art.WHITE, .45)
-    img = (_card_template(accent) if modern_background else _template()).copy()
+    accent = CATEGORY_COLORS.get(category.rsplit(" • ", 1)[-1], CYAN)
+    label_color = LABEL
+    img = (_card_template() if modern_background else _template()).copy()
     d = ImageDraw.Draw(img)
 
     # server icon in the top-left ring (the right corner stays clear)
@@ -313,11 +320,12 @@ def render_card(category: str, stat_label: str, top: dict | None, rows: list[dic
     _put(d, category.upper(), 27, CAT_X, CAT_Y, ICE, CAT_W)
     if page_text:
         _put(d, page_text, 24, PAGE_CX, PAGE_Y, label_color, 140, "m")
-    _draw_title(d, stat_label, accent if modern_background else CYAN)
+    _draw_title(d, stat_label, art.mix(CYAN, accent, .22) if modern_background else CYAN)
     _put(d, "STATS", 25, HEADER_STAT[0], HEADER_STAT[1], label_color, 150, "m")
 
     if top:
-        _avatar(img, top.get("avatar"), AV_X, GOLD_CY, GOLD_AV_R)
+        if not _avatar(img, top.get("avatar"), AV_X, GOLD_CY, GOLD_AV_R):
+            _put(d, top["name"][:1].upper(), 42, AV_X, GOLD_CY, GOLD_LIGHT, 75, "m")
         _rank_stack(img, d, top["rank"], top.get("delta"), GOLD_STACK_X, GOLD_CY, 46, GOLD,
                     crown=(top["rank"] == 1))
         _put(d, top["name"], 48, GOLD_NAME_X, GOLD_CY, ICE, GOLD_STAT_RIGHT - 230 - GOLD_NAME_X)
@@ -326,12 +334,14 @@ def render_card(category: str, stat_label: str, top: dict | None, rows: list[dic
     for i, e in enumerate(rows[:ROWS]):
         cy = ROW_CY[i]
         _rank_inline(img, d, e["rank"], e.get("delta"), ROW_RANK_LEFT, cy, 33, ICE)
-        _avatar(img, e.get("avatar"), AV_X, cy, ROW_AV_R)
+        if not _avatar(img, e.get("avatar"), AV_X, cy, ROW_AV_R):
+            _put(d, e["name"][:1].upper(), 21, AV_X, cy, ICE, 35, "m")
         _put(d, e["name"], 32, NAME_X, cy, ICE, STAT_CX - 80 - NAME_X)
         _put(d, e["value"], 32, STAT_CX, cy, ICE, 150, "m")
 
     if you:
-        _avatar(img, you.get("avatar"), AV_X, YOU_CY, YOU_AV_R)
+        if not _avatar(img, you.get("avatar"), AV_X, YOU_CY, YOU_AV_R):
+            _put(d, you["name"][:1].upper(), 36, AV_X, YOU_CY, GOLD_LIGHT, 64, "m")
         _rank_stack(img, d, you.get("rank", "-"), you.get("delta"), YOU_STACK_X, YOU_CY, 36, GOLD)
         _put(d, you["name"], 36, YOU_NAME_X, YOU_CY, ICE, STAT_CX - 80 - YOU_NAME_X)
         _put(d, you["value"], 36, STAT_CX, YOU_CY, GOLD, 150, "m")

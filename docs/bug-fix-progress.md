@@ -159,3 +159,12 @@ The audit followed the command and data paths below; it was targeted, not a line
 - Historical team labels are updated to the new name, but original score audit payloads and already-posted Discord messages are retained. Older name-keyed records cannot distinguish historical reuse of the same team name. Reserve records and draw configuration are outside this migration.
 - `+disbandteam` removes the configured exclusive team role from former roster members when Discord permits it; shared, base, default and managed roles are protected. Unrelated roles are not removed. The reply reports failures instead of claiming success.
 - Added regression coverage for cross-server isolation, collision rollback, score and fixture preservation, and exclusive/shared role handling. Local SQLite tests and isolated disband checks passed; live Discord verification remains outstanding.
+
+## Phase 7A — report-specific graphics and catches layouts
+
+- Compared the 11-file stash at `67ee81a` against `49760b7`. Recovered the owner-only whitelist guard, pending team approval views, application and join-request checks, and the automatic import failure when fixture ranking totals cannot be saved. Main already covered role cleanup, captain approval and the unused insights renderers. The removed “any whitelisted role” helper stayed removed.
+- The stash's broad paused-job resume changes are deferred. Enabling a feature would resume previously stopped jobs across seasons without distinguishing work parked by a mode change. That behavior needs its own review with Phase 7C.
+- Restored the original points-table artwork and the premium leaderboard's podium lighting. The compact leaderboard keeps its portrait treatment. Team profiles, comparisons, player stats and fielding reports use report-specific lighting under the approved header.
+- TeamInfo's roster preview fits larger squads. The overview uses a centre crest and inset competition rank marks. Squad and history pages rebalance their partial pages.
+- Dense comparison rows fit inside their panel. With catches off, the H2H fantasy card separates total fantasy points from batting and bowling points.
+- Design 6 gives runs, wickets and catches the strongest typography and keeps rank watermarks clear of the data. Catches-off profiles, graphs, comparisons and match previews display the remaining categories and their totals. Deep Stats clears the previous image when switching views, counts batting innings from recorded participation and counts seven or more wickets in the five-wicket haul total.

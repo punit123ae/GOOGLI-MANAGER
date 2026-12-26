@@ -1,6 +1,7 @@
 """The 16:9 Googli Manager leaderboard shared by +lbh and +testlb."""
 
 import re
+from functools import lru_cache
 
 from PIL import Image, ImageChops, ImageDraw
 
@@ -19,6 +20,22 @@ TITLES = {
     "Highest Catch Efficiency": "Catch Efficiency", "Total Fantasy Points": "Fantasy Points",
 }
 SUPPORT_LABELS = {"STRIKE RATE": "SR", "AVERAGE": "AVG", "CATCH RATE": "RATE"}
+
+
+@lru_cache(maxsize=3)
+def _leaderboard_backdrop(accent):
+    """Competition-coloured light concentrated behind the podium."""
+    ink = (14, 13, 19)
+    image = art.gradient((W, H), [ink, art.mix(ink, accent, .046), (10, 10, 15)])
+    art.spot(image, (W * 63 // 100, H // 5), (W * 2 // 3, H * 3 // 4), art.mix(ink, accent, .35), .82)
+    art.spot(image, (W // 6, H // 2), (W // 2, H * 4 // 5), art.mix(ink, accent, .25), .35)
+    texture = Image.new("RGBA", (W, H))
+    draw = ImageDraw.Draw(texture)
+    for i in range(8):
+        inset = i * 22
+        draw.arc((W // 2 + inset, -H // 2 + inset, W + W // 6 - inset, H // 2 - inset),
+                 18, 157, fill=accent + (17 - i,), width=1)
+    return art._dither(Image.alpha_composite(image.convert("RGBA"), texture).convert("RGB"))
 
 
 def _split_value(value):
@@ -105,8 +122,8 @@ def _rank_mark(layer, rank, edge):
     """An illuminated imprint on the panel, with a soft lower edge and a thin light catch."""
     w = layer.width
     first = rank == 1
-    art.watermark(layer, f"{rank:02}", edge, size=217 if first else 178,
-                  position=(w - 20, 10 if first else 15), depth=.45 if first else .36)
+    art.watermark(layer, f"{rank:02}", edge, size=205 if first else 165,
+                  position=(w - 24, 12 if first else 17), depth=.41 if first else .31)
 
 
 def _portrait(image, center, diameter, entry, accent):
@@ -272,7 +289,7 @@ def _standings(image, entries, accent, metric, y, you, *, fantasy=False):
 def render_card(competition, category, stat_label, entries, page_number, pages, total, *, server_name="", you=None):
     """Draw competition ranks and the selected metric without reading or changing statistics."""
     accent = CATEGORY_COLORS[category]
-    image = art.backdrop((W, H), accent).copy()
+    image = _leaderboard_backdrop(accent).copy()
     art.header(image, "LEADERBOARD", competition, accent)
     d = ImageDraw.Draw(image)
     title = TITLES.get(stat_label, stat_label)

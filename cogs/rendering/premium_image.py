@@ -82,8 +82,7 @@ def spot(image, center, radii, color, opacity):
                 falloff.resize((2 * rx, 2 * ry), Image.Resampling.BICUBIC))
 
 
-# The one page background used by every image report: deep navy ink with the report's
-# colour lit from the top. Comparisons pass two colours and get one on each side.
+# Restrained navy foundation for reports that do not need a dedicated background.
 PAGE_TOP, PAGE_MIDDLE, PAGE_BOTTOM = (14, 17, 30), (11, 14, 25), (8, 10, 18)
 CARD = (22, 26, 40)
 CARD_FOOT = (15, 18, 29)
@@ -107,25 +106,18 @@ def _dither(image):
 
 @lru_cache(maxsize=4)      # up to ~7 MB each, about 60 ms to rebuild
 def backdrop(size, accent=None, secondary=None):
-    """The shared page background. Callers must copy() before drawing on it."""
+    """A quiet report background. Callers must copy() before drawing on it."""
     w, h = size
     left = ti._visible_accent(accent or SLATE)
     right = ti._visible_accent(secondary or accent or SLATE)
     image = gradient(size, [PAGE_TOP, PAGE_MIDDLE, PAGE_BOTTOM])
     if right != left:
-        spot(image, (w // 10, h // 6), (w * 7 // 10, h), mix(PAGE_MIDDLE, left, .50), .92)
-        spot(image, (w * 9 // 10, h // 6), (w * 7 // 10, h), mix(PAGE_MIDDLE, right, .50), .92)
+        spot(image, (w // 10, h // 3), (w * 7 // 10, h), mix(PAGE_MIDDLE, left, .50), .92)
+        spot(image, (w * 9 // 10, h // 3), (w * 7 // 10, h), mix(PAGE_MIDDLE, right, .50), .92)
     else:
         spot(image, (w * 66 // 100, h // 10), (w * 2 // 3, h * 3 // 4), mix(PAGE_MIDDLE, left, .40), .88)
         spot(image, (w // 12, h * 55 // 100), (w // 2, h * 4 // 5), mix(PAGE_MIDDLE, left, .30), .50)
-    arcs = Image.new("RGBA", size)
-    draw = ImageDraw.Draw(arcs)
-    step = max(12, w // 87)
-    for i in range(8):
-        inset = i * step
-        draw.arc((w // 2 + inset, -h // 2 + inset, w + w // 6 - inset, h // 2 - inset),
-                 18, 157, fill=right + (17 - i,), width=1)
-    return _dither(Image.alpha_composite(image.convert("RGBA"), arcs).convert("RGB"))
+    return _dither(image)
 
 
 @lru_cache(maxsize=30)

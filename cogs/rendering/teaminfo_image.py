@@ -197,9 +197,14 @@ def _donut(size, pct, color, track, width):
 
 @lru_cache(maxsize=3)      # each cached page background is ~4 MB
 def _background(accent):
-    """The shared page background, lit in the team colour."""
-    from cogs.rendering.premium_image import backdrop
-    return backdrop((W, H), tuple(accent))
+    """The team profile's blue-black canvas, with light behind the crest and history."""
+    from cogs.rendering import premium_image as art
+    ink = (8, 13, 25)
+    tone = _mix(accent, _visible_accent(accent), .26)
+    image = art.gradient((W, H), [_mix(ink, tone, .20), (14, 21, 37), (8, 12, 22)])
+    art.spot(image, (1220, 58), (1290, 875), _mix(ink, tone, .65), .76)
+    art.spot(image, (160, 800), (1460, 810), _mix(ink, tone, .40), .57)
+    return image
 
 
 class _Page:
@@ -237,9 +242,11 @@ class _Page:
             return
         src = self.theme.get("_mark")
         if src is None:   # built once per team, reused by every page
-            size = 560
+            size = 620
             src = ImageOps.contain(_clean_mark(logo), (size, size), method=Image.Resampling.LANCZOS)
-            src.putalpha(src.getchannel("A").point(lambda v: int(v*0.13)))
+            opacity = src.getchannel("A").point(lambda value: round(value * .10))
+            src = ImageOps.colorize(src.convert("L"), (12, 15, 27), _lighten(self.theme["accent"], .26))
+            src.putalpha(opacity)
             self.theme["_mark"] = src
         layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         layer.paste(src, ((W-src.width)//2, (H-src.height)//2))
@@ -300,18 +307,9 @@ def _backdrop_color(color):
 
 
 def _theme(data):
-    logo_bytes = data.get("logo")
-    print(
-        f"[teaminfo][logo:6] Renderer received bytes={len(logo_bytes) if logo_bytes else 0}",
-        flush=True,
-    )
-    logo = _open(logo_bytes)
+    logo = _open(data.get("logo"))
     if logo is not None and max(logo.size) > 640:   # nothing on the page is larger than this
         logo = ImageOps.contain(logo, (640, 640), method=Image.Resampling.LANCZOS)
-    if logo is None:
-        print("[teaminfo][logo:ERROR] Renderer could not open logo bytes; using fallback badge", flush=True)
-    else:
-        print(f"[teaminfo][logo:7] Renderer opened logo size={logo.size} mode={logo.mode}", flush=True)
     # Prefer the actual Discord team-role colour; use the logo only when no
     # usable team role colour is configured for this team. Brighten dark colours
     # so text, numbers and decorative accents remain readable on the dark canvas.
@@ -336,22 +334,6 @@ def _num(value, decimals=0):
     return f"{int(round(value))}"
 
 
-def _chrome(page, data, number, total, title):
-    """Header (logo, team name, page chip) and footer shared by pages 2+."""
-    theme, accent = page.theme, page.theme["accent"]
-    page.card((50, 22, 1550, 106), 24)
-    d = page.seal()
-    badge = _round_image(theme["logo"], 58, ring=accent, ring_w=3, initial=data["name"][:1], contain=True)
-    _paste(page.image, badge, (72, 34))
-    _text(d, (150, 29), f"TEAM PROFILE  •  {title}", 15, accent, kind="bold")
-    _hs = _fit(d, data["name"].upper(), 960, 36, 22, "head")
-    _text(d, (150, 53), _clip(d, data["name"].upper(), 960, _hs, "head"), _hs, WHITE, kind="head")
-    label = f"PAGE {number} / {total}"
-    chip_w = int(d.textlength(label, font=font(20))) + 32
-    _pill(d, 1550 - 24 - chip_w, 40, label, 20, fill=accent, fg=(12, 18, 32))
-    return d
-
-
 def _footer(page, data, number, total):
     d = page.d
     _text(d, (60, 872), f"{data.get('guild', '').upper()}  •  TEAM PROFILE", 13, DIM)
@@ -361,49 +343,50 @@ def _footer(page, data, number, total):
 # --------------------------------------------------------------------------- page 1: roster
 
 def _page_roster(data, theme, avatars, total_pages):
+    from cogs.rendering import premium_image as art
+
     page = _Page(theme)
-    accent = theme["accent"]
-    page.card((50, 126, 1550, 852), 26)
-    d = _chrome(page, data, 1, total_pages, "ROSTER")
-    # Leadership cards mirror the roster-first layout of the normal +teaminfo embed.
+    accent, light = theme["accent"], theme["accent2"]
+    players = data.get("players", [])
+    columns = min(4, max(2, (len(players) + 24) // 25))
+    rows = max(1, (len(players) + columns - 1) // columns)
+    row_h = min(61, 504 // rows)
+    slot = 1440 // columns
     leadership = [
-        ((76, 148, 790, 252), data.get("captain"), "CAPTAIN"),
-        ((810, 148, 1524, 252), data.get("vice"), "VICE-CAPTAIN"),
+        ((50, 144, 790, 252), data.get("captain"), "CAPTAIN"),
+        ((810, 144, 1550, 252), data.get("vice"), "VICE-CAPTAIN"),
     ]
-    for box, who, label in leadership:
-        x1, y1, x2, y2 = box
-        d.rounded_rectangle(box, radius=18, fill=(18, 29, 54), outline=(40, 58, 92), width=2)
-        d.rounded_rectangle((x1, y1+14, x1+8, y2-14), radius=4, fill=accent)
-        _text(d, (x1+24, y1+18), label, 13, accent)
+    bottom = max(575, 340 + rows * row_h)
+    _team_surfaces(page, [(box, None) for box, _, _ in leadership] + [((50, 270, 1550, bottom), None)], 19)
+    page._watermark()
+    page.d = d = ImageDraw.Draw(page.image)
+    _team_page_heading(page, data, "TEAM ROSTER", detail=f"{len(players)} PLAYERS")
+    for (x1, y1, x2, _), who, label in leadership:
+        art.caption(d, (x1 + 110, y1 + 19), label, 17, light)
         if who:
-            badge = _round_image(avatars.get(("p", who["uid"])), 58, ring=accent, ring_w=3, initial=who["name"][:1])
-            _paste(page.image, badge, (x1+24, y1+39))
-            _text(d, (x1+98, y1+70), _clip(d, who["name"], x2-x1-125, 25, "head"), 25, WHITE, "lm", "head")
+            art.avatar(page.image, (x1 + 58, y1 + 54), 64, who["name"], accent, avatars.get(("p", who["uid"])))
+            art.put(d, (x1 + 109, y1 + 48), who["name"], 34, face="heavy", width=x2 - x1 - 140)
         else:
-            _text(d, (x1+24, y1+72), "NOT ASSIGNED", 20, DIM, "lm")
-    players = list(data.get("players", []))
-    _text(d, (82, 278), f"PLAYERS  •  {len(players)}", 17, accent, kind="bold")
-    left_x, right_x = 82, 824
-    row_h = 40
-    start_y = 310
-    for index, who in enumerate(players):
-        column = 0 if index < 13 else 1
-        row = index if column == 0 else index - 13
-        x = left_x if column == 0 else right_x
-        y = start_y + row * row_h
-        d.rounded_rectangle((x, y, x+694, y+34), radius=10,
-                            fill=(18, 29, 54) if row % 2 == 0 else (14, 24, 46))
-        _text(d, (x+14, y+17), f"{index+1:02d}", 14, accent, "lm")
-        badge = _round_image(avatars.get(("p", who["uid"])), 28, ring=None, initial=who["name"][:1])
-        _paste(page.image, badge, (x+52, y+3))
-        role = "  •  CAPTAIN" if who.get("role") == "C" else ("  •  VICE-CAPTAIN" if who.get("role") == "VC" else "")
-        _text(d, (x+92, y+17), _clip(d, who["name"] + role, 560, 17), 17,
-              accent if role else WHITE, "lm")
+            art.put(d, (x1 + 110, y1 + 49), "Not assigned", 24, DIM)
+    art.caption(d, (81, 297), "REGISTERED PLAYERS", 20, light)
+    compact = columns > 2
+    for i, who in enumerate(players):
+        col, row = divmod(i, rows)
+        x, cy = 82 + col * slot, 324 + row * row_h + row_h // 2
+        if row:
+            d.line((x, cy - row_h // 2, x + slot - 28, cy - row_h // 2), fill=_profile_rule(theme))
+        art.put(d, (x, cy), f"{i + 1:02d}", min(24, row_h - 3), light, "lm", "heavy")
+        art.avatar(page.image, (x + 55, cy), min(36, row_h - 4), who["name"], accent, avatars.get(("p", who["uid"])))
+        role = {"C": "CAPTAIN", "VC": "VICE-CAPTAIN"}.get(who.get("role"))
+        role_width = 122 if role and not compact else 35 if role else 0
+        art.put(d, (x + 86, cy), who["name"], min(27, row_h - 3), WHITE, "lm", "heavy",
+                width=slot - 122 - role_width, minimum=12)
+        if role:
+            art.caption(d, (x + slot - 30, cy), who["role"] if compact else role, 15, light, "rm")
     if not players:
-        _text(d, (800, 520), "NO PLAYERS IN THIS TEAM YET", 26, DIM, "mm")
+        art.put(d, (800, 455), "No players registered yet", 32, DIM, "mm", "heavy")
     _footer(page, data, 1, total_pages)
     return page.image
-
 
 # --------------------------------------------------------------------------- overview
 
@@ -425,40 +408,40 @@ def _form_dots(d, x, y, results, size=34, gap=10):
         _text(d, (cx0 + size / 2, y + size / 2 + 1), result, 15 if len(result) == 1 else 12, (10, 16, 28), "mm")
 
 
-def _shared_surfaces(page, surfaces, radius):
-    """Place the shared card for every (box, category colour) on this page."""
-    from cogs.rendering.premium_image import place_surface, surface
-    team = page.theme["accent"]
+def _team_surfaces(page, surfaces, radius):
+    """Role-coloured navy faces, with a softer tint on the category cards."""
+    from cogs.rendering import premium_image as art
+    team = _mix(page.theme["bg"], page.theme["accent"], .30)
     for (x1, y1, x2, y2), category in surfaces:
         placement = (x1, y1, x2 - x1 + 1, y2 - y1 + 1)
-        tint = team if category is None else _mix(team, category, 0.62)
-        face = surface(placement, tint, featured=category is None, radius=radius)
-        place_surface(page.image, placement, face, radius=radius)
+        size = placement[2:]
+        tint = team if category is None else _mix(team, _backdrop_color(category), .73)
+        rim = art.gradient(size, [_mix((43, 54, 73), tint, .50), (25, 34, 51)])
+        top = _mix((19, 26, 43), tint, .27 if category is None else .23)
+        face = art.gradient(size, [top, _mix((16, 23, 37), tint, .16), (13, 19, 31)])
+        art.spot(face, (size[0] * 3 // 4, 0), (size[0], size[1] * 2), _mix(top, tint, .27), .52)
+        rim.paste(face, (0, 0), art.rounded(size, radius - 1, 1))
+        art.place_surface(page.image, placement, rim, radius=radius)
     page.d = ImageDraw.Draw(page.image)
 
 
 def _profile_surfaces(page, surfaces):
     """Surfaces for the approved overview."""
-    _shared_surfaces(page, surfaces, 22)
+    _team_surfaces(page, surfaces, 22)
+    page._watermark()
+    page.d = ImageDraw.Draw(page.image)
 
 
 def _refined_surfaces(page, surfaces):
     """Surfaces for the squad, team stats and history pages."""
-    _shared_surfaces(page, surfaces, 19)
+    _team_surfaces(page, surfaces, 19)
 
 
 def _profile_badge(page, xy, source, size, color, initial, *, contain=False):
+    from cogs.rendering.premium_image import avatar
+
     x, y = xy
-    rim = _mix((22, 29, 43), color, 0.52)
-    fill = _mix((11, 16, 25), color, 0.13)
-    badge = _round_image(source, size, ring=rim, ring_w=3, initial=initial, fill=fill, contain=contain)
-    diameter = badge.width
-    page.d.ellipse((x - 3, y, x + diameter + 3, y + diameter + 6), fill=(7, 12, 22))
-    page.d.ellipse((x - 3, y - 3, x + diameter + 2, y + diameter + 2),
-                   outline=_mix((38, 49, 68), color, 0.23))
-    _paste(page.image, badge, (x, y))
-    page.d.arc((x + 1, y + 1, x + diameter - 2, y + diameter - 2), 208, 315,
-               fill=_mix(rim, WHITE, 0.40), width=1)
+    avatar(page.image, (x + size // 2, y + size // 2), size, initial, color, source, team=contain)
 
 
 def _profile_text(d, xy, value, width, size, minimum, color=WHITE, anchor="lt", kind="head"):
@@ -564,11 +547,18 @@ def _overview_leader(page, box, leader, avatars):
     score_width = width
     rank = leader.get("rank")
     if rank is not None:
+        from cogs.rendering import premium_image as art
+
         _text(d, (x2 - 23, y1 + 27), f"COMP. #{rank}", 13, MUTED, "rt")
-        rank_width = int(width * 0.43)
-        rank_ink = _mix(page.image.getpixel((x2 - 43, y1 + 132)), color, 0.17)
-        _profile_text(d, (x2 - 20, y1 + 98), f"{rank:02}", rank_width, 115, 28,
-                      rank_ink, "rt")
+        rank_width = int(width * .43)
+        mark = f"{rank:02}"
+        size = 90
+        while d.textlength(mark, font=art.font(size, "italic")) > rank_width - 10 and size > 19:
+            size -= 1
+        right, top = x2 - 18, y1 + 81
+        layer = page.image.crop((right - rank_width, top, right, top + 101))
+        art.watermark(layer, mark, color, size=size, position=(rank_width - 5, 5), depth=.25)
+        page.image.paste(layer, (right - rank_width, top))
         score_width -= rank_width + 8
     _profile_badge(page, (x1 + 27, y1 + 67), avatars.get(("p", who["uid"])), 83, color, who["name"][:1])
     _profile_text(d, (tx, y1 + 62), who["name"], width, 28, 18)
@@ -810,9 +800,13 @@ def _page_squad(data, theme, avatars, number, total_pages, players, first_rank):
     page = _Page(theme)
     accent = theme["accent"]
     fielding = data.get("fielding_enabled", True)
-    boxes = [(48, 144 + i * 180, 1552, 310 + i * 180) for i in range(len(players))]
+    inset = 38 * (CARDS_PER_SQUAD_PAGE - len(players))
+    boxes = [(48, 144 + inset + i * 180, 1552, 310 + inset + i * 180) for i in range(len(players))]
     surfaces = [(box, None) for box in boxes] if boxes else [((48, 144, 1552, 852), None)]
     _refined_surfaces(page, surfaces)
+    if len(players) < CARDS_PER_SQUAD_PAGE:
+        page._watermark()
+        page.d = ImageDraw.Draw(page.image)
     _team_page_heading(page, data, "SQUAD", detail=f"{data['roster_size']} / {data['roster_max']} PLAYERS")
     for i, (box, who) in enumerate(zip(boxes, players)):
         _squad_card(page, box, who, first_rank + i, accent, avatars.get(("p", who["uid"])), fielding)
@@ -877,9 +871,13 @@ def _history_block(page, box, entry):
 
 def _page_history(data, theme, avatars, number, total_pages, entries):
     page = _Page(theme)
-    boxes = [(96, 144 + i * 242, 1552, 368 + i * 242) for i in range(len(entries))]
+    inset = 43 * max(0, 3 - len(entries))
+    boxes = [(96, 144 + inset + i * 242, 1552, 368 + inset + i * 242) for i in range(len(entries))]
     surfaces = [(box, None) for box in boxes] if entries else [((48, 144, 1552, 852), None)]
     _refined_surfaces(page, surfaces)
+    if len(entries) < 3:
+        page._watermark()
+        page.d = ImageDraw.Draw(page.image)
     _team_page_heading(page, data, "TOURNAMENT HISTORY", competition=False)
     d, accent = page.d, theme["accent"]
     if boxes:

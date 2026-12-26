@@ -662,7 +662,9 @@ def design2_impact_scores(rows, t=None):
     return max(0, min(99, bat_score)), max(0, min(99, bowl_score))
 
 
-def make_stats_image_design2(member, rows, avatar=None, guild_icon=None, fielding_points=0, catches_caught=0, catches_dropped=0, batter_drops=0, batter_taken=0):
+def make_stats_image_design2(member, rows, avatar=None, guild_icon=None, fielding_points=0, catches_caught=0,
+                             catches_dropped=0, batter_drops=0, batter_taken=0, *, fielding_enabled=True):
+    fielding_points = fielding_points if fielding_enabled else 0
     """Render Design 2: batting left, player profile centre, bowling right."""
     width, height = 1600, 900
     # Cached pre-resized background avoids disk I/O and resampling per request.
@@ -932,9 +934,14 @@ def _design6_background(W=1600, H=900):
 
 def make_stats_image_experience(
     member, rows, design, avatar=None, fielding_points=0,
-    catches_caught=0, catches_dropped=0, recent_matches=None, ranks=None,
+    catches_caught=0, catches_dropped=0, recent_matches=None, ranks=None, *, fielding_enabled=True,
 ):
-    """Render three genuinely different player experiences, not recolours of one template."""
+    """Render the legacy player designs and a catches-off fallback."""
+    if not fielding_enabled:
+        if design == 6:
+            return make_stats_image_design3(member, rows, avatar=avatar, recent_matches=recent_matches,
+                                            fielding_enabled=False)
+        fielding_points = 0
     W, H = 1600, 900
     t = totals(rows)
     bat_impact, bowl_impact = design2_impact_scores(rows, t)
@@ -1337,32 +1344,30 @@ def make_stats_image_experience(
     output.seek(0)
     return output
 
-def make_stats_image_plain(member, rows, avatar=None, **_fielding):
-    """Design 1, which has no fielding section: the fallback while catches are off."""
-    return make_stats_image(member, rows, avatar=avatar)
-
-
 def make_stats_image_design6_legacy(member, rows, avatar=None, fielding_points=0, catches_caught=0,
-                                    catches_dropped=0, recent_matches=None, ranks=None):
+                                    catches_dropped=0, recent_matches=None, ranks=None, *, fielding_enabled=True):
     """The previous Design 6 ("analytics") renderer, kept unchanged as the backup.
 
     ``make_stats_image_experience(design=6)`` is the original code path; the premium card in
     ``stats_design6`` replaces it for +stats and falls back to this one if it ever fails."""
     return make_stats_image_experience(
         member, rows, 6, avatar=avatar, fielding_points=fielding_points, catches_caught=catches_caught,
-        catches_dropped=catches_dropped, recent_matches=recent_matches, ranks=ranks)
+        catches_dropped=catches_dropped, recent_matches=recent_matches, ranks=ranks,
+        fielding_enabled=fielding_enabled)
 
 
-def make_form_graph_image(member, graph_rows, avatar=None, *, fielding_enabled=True):
+def make_form_graph_image(member, graph_rows, avatar=None, *, fielding_enabled=True, competition=None):
     """Design 6, page 2: one full-size line graph of fantasy points per match.
 
     graph_rows is oldest -> newest; each item has opponent, bat, bowl, field (points),
     runs, wickets. Batting, bowling and fielding each get their own straight-line series.
     """
-    from PIL import ImageFilter  # noqa: F401  (kept local like the other renderers)
+    from cogs.rendering import premium_image as art
+    from cogs.rendering.report_frame import framed
     W, H = 1600, 900
     F = load_stats_display_font
     image = _stats_background(member, W, H)
+    accent = player_team_color(member) or art.SLATE
     coral, violet, mint, gold = (255, 128, 94), (156, 128, 255), (62, 224, 172), (255, 206, 90)
     red = (255, 96, 128)
     white, muted, edge = (244, 248, 255), (150, 168, 196), (48, 74, 116)
@@ -1377,26 +1382,13 @@ def make_form_graph_image(member, graph_rows, avatar=None, *, fielding_enabled=T
     def txt(x, y, value, size=18, color=white, anchor=None):
         d.text((x, y), str(value), font=F(size, True), fill=color, anchor=anchor)
 
-    name = str(getattr(member, "name", "PLAYER"))[:32]
-    team = str(get_player_team_name(member) or "NO TEAM CONNECTED").upper()[:38]
+    name = str(getattr(member, "name", "PLAYER"))
+    team = str(get_player_team_name(member) or "NO TEAM CONNECTED").upper()
     # --- header ---
     size, ax, ay = 72, 76, 36
-    d.ellipse((ax-5, ay-5, ax+size+5, ay+size+5), fill=gold)
-    d.ellipse((ax-2, ay-2, ax+size+2, ay+size+2), fill=(15, 24, 38))
-    drawn = False
-    if avatar:
-        try:
-            pic = ImageOps.fit(Image.open(io.BytesIO(avatar)).convert("RGB"), (size, size), method=Image.Resampling.LANCZOS)
-            mask = Image.new("L", (size, size), 0)
-            ImageDraw.Draw(mask).ellipse((0, 0, size-1, size-1), fill=255)
-            image.paste(pic, (ax, ay), mask)
-            drawn = True
-        except Exception:
-            pass
-    if not drawn:
-        txt(ax+size/2, ay+size/2, name[:1].upper(), 38, gold, "mm")
-    txt(178, 34, name, 38)
-    txt(180, 84, team, 18, muted)
+    art.avatar(image, (ax + size // 2, ay + size // 2), size, name, accent, avatar)
+    art.put(d, (176, 33), name, 40, face="heavy", width=750, minimum=22)
+    art.caption(d, (180, 84), team, 18, muted, width=750)
     n = len(graph_rows)
     txt(1522, 36, "FORM GRAPH", 40, white, "ra")
     txt(1522, 84, f"FANTASY POINTS PER MATCH  •  LAST {n} MATCHES" if n else "FANTASY POINTS PER MATCH", 17, muted, "ra")
@@ -1415,7 +1407,7 @@ def make_form_graph_image(member, graph_rows, avatar=None, *, fielding_enabled=T
     if n == 0:
         txt(800, 440, "NOT ENOUGH MATCH DATA YET", 30, muted, "mm")
         out = io.BytesIO()
-        image.save(out, format="PNG", optimize=False, compress_level=1)
+        framed(image, "PLAYER FORM", competition, accent).save(out, format="PNG", compress_level=1)
         out.seek(0)
         return out
 
@@ -1525,7 +1517,8 @@ def make_form_graph_image(member, graph_rows, avatar=None, *, fielding_enabled=T
         tag = ("".join(w[0] for w in words[:3]) if len(words) > 1 else opp[:3]).upper()
         txt(xs[i], bottom+18, tag or "—", 15, muted, "mt")
         txt(xs[i], bottom+39, f"M{i+1}", 14, dim, "mt")
-        txt(xs[i], bottom+61, f"FP {float(item.get('total', 0)):.1f}", 12, gold, "mt")
+        total = sum(float(item[key]) for _, key, _ in series)
+        txt(xs[i], bottom+61, f"FP {total:.1f}", 12, gold, "mt")
     txt(right, bottom+91, "OLDEST → NEWEST", 13, dim, "ra")
 
     # --- summary: average, best match and recent form for each category ---
@@ -1562,7 +1555,7 @@ def make_form_graph_image(member, graph_rows, avatar=None, *, fielding_enabled=T
             txt(tri_x+18, tri_y+16, "RECENT TREND", 12, muted)
 
     out = io.BytesIO()
-    image.save(out, format="PNG", optimize=False, compress_level=1)
+    framed(image, "PLAYER FORM", competition, accent).save(out, format="PNG", compress_level=1)
     out.seek(0)
     return out
 
@@ -1573,7 +1566,10 @@ def make_stats_image_design3(
     batter_drops=0, batter_taken=0, recent_matches=None, fielding_enabled=True,
 ):
     """Asymmetric broadcast dashboard with a horizontal player header."""
+    from cogs.rendering import premium_image as art
+
     width, height = 1600, 900
+    fielding_points = fielding_points if fielding_enabled else 0
     t = totals(rows)
     bat_impact, bowl_impact = impact_scores(rows, t)
     batting_points, bowling_points, fantasy_points = fantasy_raw_points(rows, t)
@@ -1589,23 +1585,14 @@ def make_stats_image_design3(
     stroke = (34, 49, 66)
     F = load_stats_display_font
 
-    image = _design2_background_for(getattr(member,"guild",None)).convert("RGB")
+    image = _stats_background(member, width, height)
     if image.size != (width, height):
         image = image.resize((width, height), Image.Resampling.LANCZOS)
     draw = ImageDraw.Draw(image)
-    guild = __import__("cogs.shared.brand",fromlist=["display_brand"]).display_brand(getattr(member,"guild",None)).upper()
     username = getattr(member, "name", "PLAYER")
     team_name = get_player_team_name(member).upper() or "NO TEAM CONNECTED"
 
-    # Reuse Design 2's exact background artwork; only the layout and panels differ.
-    draw.rectangle((0, 0, width, 7), fill=blue)
-    draw.text((55, 22), guild[:42], font=F(23, True), fill=white)
-    draw.text((56, 51), "PLAYER PERFORMANCE  /  SEASON REPORT", font=F(16, True), fill=(71, 164, 244))
-    draw.text((1545, 27), f"{guild[:40]} • PLAYER FILE", font=F(13, True), fill=muted, anchor="ra")
-    draw.text((1545, 48), "SEASON STATISTICS", font=F(30, True), fill=white, anchor="ra")
-    draw.line((55, 83, 1545, 83), fill=stroke, width=2)
-    draw.line((55, 83, 225, 83), fill=blue, width=3)
-    draw.line((225, 83, 275, 83), fill=lime, width=3)
+    art.header(image, "SEASON STATISTICS", None, player_team_color(member) or art.SLATE)
 
     # Full-width identity banner: rating left, identity centered, avatar right.
     draw.rounded_rectangle((55, 105, 1545, 260), radius=22, fill=panel, outline=stroke, width=2)
@@ -1684,18 +1671,19 @@ def make_stats_image_design3(
     draw.rounded_rectangle((80, 424, 122, 431), radius=3, fill=lime)
     draw.text((80, 447), "BATTING", font=F(23, True), fill=lime)
     draw.text((510, 451), "AT THE CREASE", font=F(11, True), fill=muted, anchor="ra")
+    batted = [r for r in rows if r["balls_faced"] or r["runs"]]
     batting = [
-        ("INNINGS", t["matches"]), ("RUNS SCORED", t["runs"]),
+        ("INNINGS", len(batted)), ("RUNS SCORED", t["runs"]),
         ("BALLS FACED", t["balls_faced"]), ("AVERAGE", fmt(t["bat_avg"])),
         ("STRIKE RATE", fmt(t["strike_rate"])), ("NOT OUTS", t["not_outs"]),
         ("FIFTIES", sum(50 <= r["runs"] < 100 for r in rows)),
         ("HUNDREDS", sum(r["runs"] >= 100 for r in rows)),
-        ("DUCKS", sum(r["runs"] == 0 and not r["not_out"] for r in rows)),
+        ("DUCKS", sum(r["runs"] == 0 and not r["not_out"] for r in batted)),
         ("HIGH SCORE", max((r["runs"] for r in rows), default=0)),
     ]
     for i, (label, value) in enumerate(batting):
-        y = 483 + i * 29
-        draw.text((83, y), label, font=F(11, True), fill=muted)
+        y = 483 + i * (29 if fielding_enabled else 35)
+        draw.text((83, y), label, font=F(15, True), fill=muted)
         color = red if label == "DUCKS" and value else (lime if label == "HIGH SCORE" else white)
         draw.text((505, y - 2), str(value), font=F(19, True), fill=color, anchor="ra")
         if i < len(batting) - 1:
@@ -1706,11 +1694,12 @@ def make_stats_image_design3(
     draw.text((585, 447), "RECENT MATCHES", font=F(23, True), fill=white)
     draw.text((1015, 451), "LATEST 5", font=F(9, True), fill=muted, anchor="ra")
     recent_matches = recent_matches or []
-    for i in range(5):
-        y = 480 + i * 57
-        item = recent_matches[i] if i < len(recent_matches) else None
-        accent = blue if item is None else (lime if int(item.get("runs", 0)) >= 20 else cyan)
-        draw.rounded_rectangle((582, y, 1018, y + 49), radius=10,
+    if not recent_matches:
+        draw.text((800, 592), "No recent match records", font=F(19, True), fill=muted, anchor="mm")
+    for i, item in enumerate(recent_matches[:5]):
+        y = 480 + i * (57 if fielding_enabled else 69)
+        accent = lime if int(item.get("runs", 0)) >= 20 else cyan
+        draw.rounded_rectangle((582, y, 1018, y + (49 if fielding_enabled else 58)), radius=10,
                                fill=panel2, outline=(27, 42, 58), width=1)
         draw.rounded_rectangle((582, y + 8, 586, y + 41), radius=2, fill=accent)
         if item:
@@ -1727,8 +1716,6 @@ def make_stats_image_design3(
             bowl = (f'{item.get("wickets", 0)}/{item.get("runs_conceded", 0)}'
                     if int(item.get("balls_bowled", 0)) > 0 else "DNB")
             draw.text((786, y + 23), bowl, font=F(17, True), fill=white)
-        else:
-            draw.text((598, y + 18), "NO MATCH DATA", font=F(9, True), fill=muted)
 
     # Bowling column, same single-column alignment for clean readability.
     draw.rounded_rectangle((1090, 424, 1132, 431), radius=3, fill=cyan)
@@ -1746,10 +1733,10 @@ def make_stats_image_design3(
         ("5-WICKET HAULS", sum(r["wickets"] >= 5 for r in rows)),
     ]
     for i, (label, value) in enumerate(bowling):
-        y = 485 + i * 27
-        draw.text((1093, y), label, font=F(9, True), fill=muted)
+        y = 485 + i * (27 if fielding_enabled else 35)
+        draw.text((1093, y), label, font=F(15, True), fill=muted)
         color = cyan if label in ("WICKETS TAKEN", "BEST FIGURES") else white
-        draw.text((1515, y - 2), str(value), font=F(15, True), fill=color, anchor="ra")
+        draw.text((1515, y - 2), str(value), font=F(19, True), fill=color, anchor="ra")
         if i < len(bowling) - 1:
             draw.line((1092, y + 21, 1518, y + 21), fill=(24, 37, 52), width=1)
 
@@ -1948,13 +1935,13 @@ class StatsView(discord.ui.View):
 
         if selected == "overview":
             await interaction.response.edit_message(
-                content=None, embed=self.overview_embed, view=self
+                content=None, embed=self.overview_embed, attachments=[], view=self
             )
             return
 
         if selected == "deep":
             await interaction.response.edit_message(
-                content=None, embed=self.deep_embed, view=self
+                content=None, embed=self.deep_embed, attachments=[], view=self
             )
             return
 
@@ -1967,13 +1954,15 @@ class StatsView(discord.ui.View):
                     graph_buffer = await render_png(
                         make_form_graph_image, self.graph_member,
                         self.graph_rows, avatar=self.graph_avatar, fielding_enabled=self.fielding,
+                        competition=(comps.label(self.cog.db, self.ctx.guild.id, self.competition)
+                                     if self.cog and self.ctx else None),
                     )
                 except Exception as exc:
                     print(f"[stats] Could not build the form graph: {type(exc).__name__}: {exc}")
                     self._mark_active(previous)       # the graph never opened: keep the old highlight
                     self.current_page = previous
                     await interaction.edit_original_response(view=self)
-                    await interaction.followup.send("❌ Could not build the form graph right now.", ephemeral=True)
+                    await interaction.followup.send("I couldn't build the form graph. Try opening it again.", ephemeral=True)
                     return
                 self.graph_image = graph_buffer.getvalue()
             image = io.BytesIO(self.graph_image)
@@ -3309,11 +3298,12 @@ class Stats(commands.Cog):
                         print(f"[stats] Design 6 premium render failed, using the previous renderer: "
                               f"{type(exc).__name__}: {exc}", flush=True)
                         image = await render_png(
-                            make_stats_image_design6_legacy if fielding_enabled else make_stats_image_plain,
+                            make_stats_image_design6_legacy,
                             member, rows,
                             avatar=avatar, fielding_points=fielding_points,
                             catches_caught=catches_caught, catches_dropped=catches_dropped,
                             recent_matches=recent_match_cards, ranks=ranks,
+                            fielding_enabled=fielding_enabled,
                         )
                 else:
                     from cogs.statistics.h2h import render_png
@@ -3323,6 +3313,7 @@ class Stats(commands.Cog):
                         catches_caught=catches_caught,
                         catches_dropped=catches_dropped,
                         recent_matches=recent_match_cards, ranks=ranks,
+                        fielding_enabled=fielding_enabled,
                     )
             elif design == 3:
                 recent_match_cards = []
@@ -3366,6 +3357,7 @@ class Stats(commands.Cog):
                     catches_dropped=catches_dropped,
                     batter_drops=batter_drops,
                     batter_taken=batter_taken,
+                    fielding_enabled=fielding_enabled,
                 )
             else:
                 # Design 1 continues to use the original renderer.
@@ -3382,8 +3374,7 @@ class Stats(commands.Cog):
             traceback.print_exc()
             await self._drop_loading_message(loading_message)
             await ctx.reply(
-                f"❌ Could not generate the stats image "
-                f"({type(exc).__name__}).",
+                f"I couldn't create the stats image. Run `{prefix_for(ctx)}stats` to try again.",
                 mention_author=False,
             )
             return
@@ -3406,7 +3397,8 @@ class Stats(commands.Cog):
         last_gate_team_name = " / ".join(last_gate_team_names) or None
         fifties = sum(50 <= r["runs"] < 100 for r in rows)
         hundreds = sum(r["runs"] >= 100 for r in rows)
-        ducks = sum(r["runs"] == 0 and not r["not_out"] for r in rows)
+        batting_innings = [r for r in rows if r["balls_faced"] or r["runs"]]
+        ducks = sum(r["runs"] == 0 and not r["not_out"] for r in batting_innings)
         highest = max((r["runs"] for r in rows), default=0)
         bowling_innings = sum(r["balls_bowled"] > 0 for r in rows)
         overs_whole = t["balls_bowled"] // 6
@@ -3428,7 +3420,7 @@ class Stats(commands.Cog):
         embed.add_field(
             name="<:cricketbat:1561294474951393360> **__BATTING__**",
             value=(
-                f"**Innings:** `{t['matches']}`\n"
+                f"**Innings:** `{len(batting_innings)}`\n"
                 f"**Runs:** `{t['runs']}`\n"
                 f"**Average:** `{t['bat_avg']:.2f}`\n"
                 f"**50s:** `{fifties}`\n"
@@ -3447,7 +3439,7 @@ class Stats(commands.Cog):
                 f"**Wickets:** `{t['wickets']}`\n"
                 f"**Average:** `{t['bowl_avg']:.2f}`\n"
                 f"**3W hauls:** `{sum(3 <= r['wickets'] < 5 for r in rows)}`\n"
-                f"**5W hauls:** `{sum(5 <= r['wickets'] < 7 for r in rows)}`\n"
+                f"**5W hauls:** `{sum(r['wickets'] >= 5 for r in rows)}`\n"
                 f"**Economy:** `{t['economy']:.2f}`\n"
                 f"**BBF:** `{overview_best_bowling}`\n"
                 f"**Fantasy points:** `{bowling_points:.2f}`"
@@ -3573,7 +3565,7 @@ class Stats(commands.Cog):
         deep_embed.add_field(
             name="<:cricketbat:1561294474951393360> **__BATTING__**",
             value=(
-                f"**Innings:** `{t['matches']}`\n"
+                f"**Innings:** `{len(batting_innings)}`\n"
                 f"**Runs:** `{t['runs']}`\n"
                 + (f"**Catches dropped (as batter):** `{batter_drops}`\n"
                    f"**Catches taken (as batter):** `{batter_taken}`\n" if fielding_enabled else "")
@@ -3598,7 +3590,7 @@ class Stats(commands.Cog):
                 f"**Strike rate:** `{t['bowl_sr']:.2f}`\n"
                 f"**Economy:** `{t['economy']:.2f}`\n"
                 f"**3W hauls:** `{sum(3 <= r['wickets'] < 5 for r in rows)}`\n"
-                f"**5W hauls:** `{sum(5 <= r['wickets'] < 7 for r in rows)}`\n"
+                f"**5W hauls:** `{sum(r['wickets'] >= 5 for r in rows)}`\n"
                 f"**Runs conceded:** `{t['runs_conceded']}`\n"
                 f"**Best bowling figures:** `{best_bowling_text}`\n"
                 f"**Fantasy points:** `{bowling_points:.2f}`"

@@ -184,20 +184,13 @@ def clean_template(design):
     return Image.open(io.BytesIO(_clean_bytes(design.key))).convert("RGB")
 
 
-def on_shared_background(art_image):
-    """Keep the artwork's lines and lettering; swap its own dark page for the shared one."""
-    from cogs.rendering.premium_image import backdrop
-    red, green, blue = art_image.split()
-    peak = ImageChops.lighter(ImageChops.lighter(red, green), blue)
-    mask = peak.point(lambda v: max(0, min(255, (v - 34) * 4)))
-    return Image.composite(art_image, backdrop(art_image.size, CYAN).copy(), mask)
-
-
 @lru_cache(maxsize=2)
 def _page_template(key, cleaned):
     design = DESIGNS[key]
-    source = clean_template(design) if cleaned else Image.open(design.background).convert("RGB")
-    return on_shared_background(source)
+    if cleaned:
+        return clean_template(design)
+    with Image.open(design.background) as source:
+        return source.convert("RGB")
 
 
 def render(design, group_name, rows, *, rank_offset=0):
