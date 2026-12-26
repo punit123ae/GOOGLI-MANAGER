@@ -129,8 +129,8 @@ The audit followed the command and data paths below; it was targeted, not a line
 
 ### Open notes
 
-- `+setteamname` (`cogs/teams/administration.py`) renames only the registration. Group assignments, points and match history are keyed by the old name. Moving them needs a decision on historical records.
-- `+disbandteam` (`cogs/teams/membership.py`) does not remove the team's Discord role from members; possibly intended.
+- `+setteamname`: addressed in the team identity follow-up below.
+- `+disbandteam`: addressed in the team identity follow-up below.
 - Win probability with catches off: resolved in Phase 7 for the comparison and match preview.
 - Unreferenced helpers in the auction modules and `storage_safety._sync_file` were kept (money-adjacent and storage safety code).
 
@@ -152,3 +152,10 @@ The audit followed the command and data paths below; it was targeted, not a line
 - 474 tests passed on Python 3.13 and 3.12; startup loaded 50 extensions and 328 commands with an identical registry.
 - Images were rendered from synthetic data and inspected, with catches on and off.
 
+
+## Team identity follow-up
+
+- `+setteamname` rekeys the registration, group assignments, standings, fixture labels, imported match team labels, recorded scorecards and saved tournament plans in one rollback-journal transaction. Scores, registration IDs, fixture IDs and source IDs are preserved; name-derived legacy score keys are updated. The rename log retains both names. Conflicting destination records or unsafe database modes abort the operation.
+- Historical team labels are updated to the new name, but original score audit payloads and already-posted Discord messages are retained. Older name-keyed records cannot distinguish historical reuse of the same team name. Reserve records and draw configuration are outside this migration.
+- `+disbandteam` removes the configured exclusive team role from former roster members when Discord permits it; shared, base, default and managed roles are protected. Unrelated roles are not removed. The reply reports failures instead of claiming success.
+- Added regression coverage for cross-server isolation, collision rollback, score and fixture preservation, and exclusive/shared role handling. Local SQLite tests and isolated disband checks passed; live Discord verification remains outstanding.

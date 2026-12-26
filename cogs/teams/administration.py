@@ -268,20 +268,43 @@ class TeamCommandsA:
         if existing and int(existing["id"]) != int(team["id"]):
             await ctx.reply('That team name is taken. Choose another.', mention_author=False)
             return
-        try:
-            self.db.execute(
-                "UPDATE registered_teams SET name=?, name_key=? WHERE id=? AND guild_id=? AND status='approved'",
-                (new_name, new_key, int(team["id"]), ctx.guild.id),
-            )
-            self.db.commit()
-        except sqlite3.IntegrityError:
-            self.db.rollback()
-            await ctx.reply('That team name is taken. Choose another.', mention_author=False)
-            return
+        from cogs.teams.team_rename import RenameError, database_path, rename_team
+        from cogs.tournaments.groups import GROUP_DB
+        from cogs.standings.points_table import POINTS_DB
+        from cogs.teams.membership import invalidate_profile_cache
 
         old_name = team["name"]
+        planner = self.bot.get_cog("TournamentAdmin")
+        planner_path = getattr(getattr(planner, "store", None), "path", "tournament_planner.db")
+        try:
+            stats_db = self.bot.db
+            if stats_db.in_transaction:
+                raise RenameError("Stats storage is busy. Try again.")
+            rename_team(self.db, ctx.guild.id, int(team["id"]), old_name, new_name,
+                        paths={"groups": GROUP_DB, "points": POINTS_DB,
+                               "stats": database_path(stats_db), "planner": planner_path})
+        except RenameError as exc:
+            await ctx.reply(f"**Rename cancelled.** {exc}", mention_author=False)
+            return
+        except (sqlite3.Error, OSError, ValueError, KeyError):
+            import logging
+            logging.getLogger(__name__).exception("Team rename failed")
+            await ctx.reply("**Rename failed.** Contact bot staff if it keeps happening.", mention_author=False)
+            return
+        invalidate_profile_cache(ctx.guild.id)
+        points = self.bot.get_cog("PointsTable")
+        cache_failed = False
+        if points and hasattr(points, "_sync_points_images"):
+            try:
+                await points._sync_points_images(ctx.guild.id)
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception("Points image refresh after team rename failed")
+                cache_failed = True
+
         await ctx.reply(
-            f"Renamed **{discord.utils.escape_markdown(old_name)}** to **{discord.utils.escape_markdown(new_name)}**.",
+            f"Renamed **{discord.utils.escape_markdown(old_name)}** to **{discord.utils.escape_markdown(new_name)}**."
+            + ("\nPoints images could not refresh; contact bot staff if they show the old name." if cache_failed else ""),
             mention_author=False,
         )
         await self._dm_captain(

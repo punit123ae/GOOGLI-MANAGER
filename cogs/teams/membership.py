@@ -385,25 +385,63 @@ class TeamCommandsB:
             return
         name, captain_id, team_id = team["name"], team["captain_id"], team["id"]
         affected_ids = self._team_player_ids(team_id)
+        role_setting = self.db.execute(
+            "SELECT role_id FROM team_role_settings WHERE team_id=?", (team_id,)).fetchone()
+        original_role_id = int(role_setting[0]) if role_setting else None
         self.db.execute("DELETE FROM team_join_requests WHERE team_id=?", (team_id,))
         self.db.execute("DELETE FROM team_players WHERE team_id=?", (team_id,))
         self.db.execute("DELETE FROM registered_teams WHERE id=?", (team_id,))
         self.db.commit()
+        invalidate_profile_cache(ctx.guild.id)
+        from cogs.teams.disband_roles import role_is_protected
+        role = ctx.guild.get_role(original_role_id) if original_role_id else None
+        base_setting = self.db.execute("SELECT role_id FROM team_base_role_settings WHERE guild_id=?",
+                                       (ctx.guild.id,)).fetchone()
+        same_base_role = bool(role and base_setting and int(base_setting[0]) == role.id)
+        removed = failed = retained = 0
         for user_id in affected_ids:
             member = ctx.guild.get_member(int(user_id))
             if member is None:
                 try:
                     member = await ctx.guild.fetch_member(int(user_id))
-                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                    member = None
-            if member is not None:
+                except discord.NotFound:
+                    continue
+                except (discord.Forbidden, discord.HTTPException):
+                    if role is not None:
+                        failed += 1
+                    continue
+            if member is None:
+                continue
+            if role is not None and role in member.roles:
+                # Re-check after fetching members: another team may have acquired
+                # this role while the Discord request was in flight.
+                if role_is_protected(self.db, ctx.guild.id, role.id, team_id) or role.managed or role.is_default():
+                    retained += 1
+                elif not ctx.guild.me or not ctx.guild.me.guild_permissions.manage_roles or role >= ctx.guild.me.top_role:
+                    failed += 1
+                else:
+                    try:
+                        await member.remove_roles(role, reason="Team disbanded")
+                        removed += 1
+                    except (discord.Forbidden, discord.HTTPException):
+                        failed += 1
+            # The role configured as both the disbanded team's role and the
+            # server base role is intentionally protected from this cleanup.
+            if not same_base_role:
                 await self._sync_base_role_member(ctx.guild, member)
         try:
             captain = self.bot.get_user(captain_id) or await self.bot.fetch_user(captain_id)
             await self._dm(captain, f"Your team **{name}** has been disbanded by a server administrator.")
         except discord.HTTPException:
             pass
-        await ctx.reply(f"Team **{name}** has been disbanded and removed from the database.", mention_author=False)
+        summary = f"**{discord.utils.escape_markdown(name)}** disbanded."
+        if removed:
+            summary += f"\nTeam role removed from **{removed}** member(s)."
+        if retained:
+            summary += f"\nKept the shared or protected role for **{retained}** member(s)."
+        if failed:
+            summary += f"\nCouldn't check or remove the role for **{failed}** member(s). Check role permissions."
+        await ctx.reply(summary, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
 
     @commands.command(name="setteamapproval")
     @commands.guild_only()
