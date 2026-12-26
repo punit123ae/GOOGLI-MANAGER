@@ -184,13 +184,29 @@ def clean_template(design):
     return Image.open(io.BytesIO(_clean_bytes(design.key))).convert("RGB")
 
 
+def on_shared_background(art_image):
+    """Keep the artwork's lines and lettering; swap its own dark page for the shared one."""
+    from cogs.rendering.premium_image import backdrop
+    red, green, blue = art_image.split()
+    peak = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    mask = peak.point(lambda v: max(0, min(255, (v - 34) * 4)))
+    return Image.composite(art_image, backdrop(art_image.size, CYAN).copy(), mask)
+
+
+@lru_cache(maxsize=2)
+def _page_template(key, cleaned):
+    design = DESIGNS[key]
+    source = clean_template(design) if cleaned else Image.open(design.background).convert("RGB")
+    return on_shared_background(source)
+
+
 def render(design, group_name, rows, *, rank_offset=0):
     """One page. ``rows``: team_name, matches_won, matches_lost, points, history,
     optional ``logo`` bytes and, for RPWR/NRR designs, the metric value under its key."""
     if len(rows) > ROWS_PER_PAGE:
         raise ValueError(f"This design holds {ROWS_PER_PAGE} teams per page.")
     # Page 1 keeps the printed digits; later pages draw their own on a cleaned background.
-    image = clean_template(design) if rank_offset else Image.open(design.background).convert("RGB")
+    image = _page_template(design.key, bool(rank_offset)).copy()
     draw = ImageDraw.Draw(image)
     centres = design.row_centres
     for index, row in enumerate(rows):

@@ -4,8 +4,8 @@ Pure Pillow, no Discord objects: the commands gather the data, this module draws
 Fonts and drawing helpers come from teaminfo_image.py, so the pages match the look of
 +teaminfo and +fdstats (1600x900, glass cards, Agrandir headings).
 
-The background is split down the middle on a diagonal seam: the left side takes the
-first side's colour and the right side takes the second side's colour. For teams that
+The shared page background is lit from both sides: the left takes the first side's
+colour and the right takes the second side's colour. For teams that
 is each team's Discord role colour (logo colour if there is no role colour); for
 players it is the colour of their team (a default blue / coral when they have none).
 
@@ -18,15 +18,14 @@ Row helper for the commands:
 """
 import io
 import time
-from functools import lru_cache
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import ImageDraw
 
 from cogs.rendering import premium_image as art
-from cogs.rendering.report_frame import ReportCanvas, report_png
+from cogs.rendering.report_frame import ReportCanvas, panel, report_png
 from cogs.rendering.teaminfo_image import (
     CORAL, DEFAULT_ACCENT, DIM, GOLD, H, LOSS, MINT, MUTED, VIOLET, W, WHITE, WIN,
-    _backdrop_color, _clip, _fit, _open, _paste, _pill, _round_image, _tag, _text,
+    _clip, _fit, _open, _paste, _pill, _round_image, _tag, _text,
     _visible_accent, font,
 )
 
@@ -136,84 +135,13 @@ def pick_sides(color_a, color_b):
     return a, b
 
 
-SEAM_TOP, SEAM_BOTTOM = 880, 720      # the diagonal that separates the two colours
-
-
-@lru_cache(maxsize=3)      # each cached background is ~4 MB
-def _split_background(bg_a, bg_b):
-    """Dark page, left half in colour A, right half in colour B, with glows, beams, grid, vignette.
-
-    The soft parts (colour fields, glows, beams) are blurred at HALF size and scaled up: they are
-    blurry anyway, and this makes the expensive blurs about 4x cheaper. The result is cached.
-    """
-    k = 0.5
-    sw, sh = int(W * k), int(H * k)
-    base = Image.composite(
-        Image.new("RGB", (sw, sh), (12, 20, 42)),
-        Image.new("RGB", (sw, sh), (4, 8, 18)),
-        Image.linear_gradient("L").resize((sw, sh)),
-    ).convert("RGBA")
-
-    def pts(points):
-        return [(int(x * k), int(y * k)) for x, y in points]
-
-    def poly(points, color, alpha, blur):
-        layer = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
-        ImageDraw.Draw(layer).polygon(pts(points), fill=color + (alpha,))
-        return layer.filter(ImageFilter.GaussianBlur(blur * k))
-
-    def glow(cx, cy, rx, ry, color, alpha, blur):
-        layer = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
-        ImageDraw.Draw(layer).ellipse(
-            (int((cx - rx) * k), int((cy - ry) * k), int((cx + rx) * k), int((cy + ry) * k)), fill=color + (alpha,))
-        return layer.filter(ImageFilter.GaussianBlur(blur * k))
-
-    base = Image.alpha_composite(base, poly([(-300, -300), (SEAM_TOP, -300), (SEAM_BOTTOM, H + 300), (-300, H + 300)], bg_a, 120, 80))
-    base = Image.alpha_composite(base, poly([(SEAM_TOP, -300), (W + 300, -300), (W + 300, H + 300), (SEAM_BOTTOM, H + 300)], bg_b, 120, 80))
-    base = Image.alpha_composite(base, glow(240, 170, 560, 360, bg_a, 150, 130))
-    base = Image.alpha_composite(base, glow(1360, 170, 560, 360, bg_b, 150, 130))
-    base = Image.alpha_composite(base, glow(120, 880, 520, 260, bg_a, 70, 120))
-    base = Image.alpha_composite(base, glow(1480, 880, 520, 260, bg_b, 70, 120))
-
-    beams = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
-    bd = ImageDraw.Draw(beams)
-    bd.polygon(pts([(0, 0), (190, 0), (50, H), (0, H)]), fill=bg_a + (34,))
-    bd.polygon(pts([(W, 0), (W - 190, 0), (W - 50, H), (W, H)]), fill=bg_b + (34,))
-    bd.polygon(pts([(SEAM_TOP - 4, 0), (SEAM_TOP + 4, 0), (SEAM_BOTTOM + 4, H), (SEAM_BOTTOM - 4, H)]), fill=(255, 255, 255, 40))
-    base = Image.alpha_composite(base, beams.filter(ImageFilter.GaussianBlur(7 * k)))
-
-    full = base.resize((W, H), Image.Resampling.BICUBIC)
-    grid = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(grid)
-    for gx in range(0, W, 60):
-        gd.line((gx, 0, gx, H), fill=(255, 255, 255, 6))
-    for gy in range(0, H, 60):
-        gd.line((0, gy, W, gy), fill=(255, 255, 255, 6))
-    full = Image.alpha_composite(full, grid)
-    full = Image.alpha_composite(full, _vignette())
-    return full.convert("RGB")
-
-
-@lru_cache(maxsize=1)
-def _vignette():
-    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    layer.putalpha(Image.radial_gradient("L").resize((W, H)).point(lambda v: int(max(0, v - 120) * 1.1)))
-    return layer
-
-
-@lru_cache(maxsize=1)
-def _sweep():
-    """Black-to-white left-to-right gradient used for the colour wash inside cards."""
-    return Image.linear_gradient("L").rotate(90, expand=True).resize((W, H))
-
-
 class _Canvas:
     """One 1600x900 page. Queue the glass cards, seal them, then draw the content on top."""
 
     def __init__(self, col_a, col_b):
         self.a = _visible_accent(col_a)
         self.b = _visible_accent(col_b)
-        self.image = _split_background(_backdrop_color(col_a), _backdrop_color(col_b)).copy()
+        self.image = art.backdrop((W, H), self.a, self.b).copy()
         self.cards = []
         self.d = ImageDraw.Draw(self.image)
 
@@ -221,28 +149,12 @@ class _Canvas:
         self.cards.append((box, radius, alpha))
 
     def seal(self):
-        glass = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        gd = ImageDraw.Draw(glass)
-        mask = Image.new("L", (W, H), 0)
-        md = ImageDraw.Draw(mask)
         for box, radius, alpha in self.cards:
-            gd.rounded_rectangle(box, radius=radius, fill=(8, 14, 30, alpha))
-            md.rounded_rectangle(box, radius=radius, fill=255)
-        # a faint left-to-right wash of the two side colours inside every card
-        sweep = _sweep()     # black left, white right
-        wash = Image.composite(
-            Image.new("RGBA", (W, H), self.b + (44,)),
-            Image.new("RGBA", (W, H), self.a + (44,)),
-            sweep,
-        )
-        wash.putalpha(ImageChops.multiply(wash.getchannel("A"), mask))
-        glass = Image.alpha_composite(glass, wash)
-        gd = ImageDraw.Draw(glass)
-        for box, radius, _alpha in self.cards:
-            gd.rounded_rectangle(box, radius=radius, outline=EDGE + (190,), width=1)
-        self.image = Image.alpha_composite(self.image.convert("RGBA"), glass).convert("RGB")
+            balance = (box[0] + box[2]) / (2 * W)
+            panel(self.image, tuple(int(value) for value in box), art.mix(self.a, self.b, balance),
+                  radius=min(radius, 20), featured=alpha >= 200)
+        self.cards.clear()
         self.d = ImageDraw.Draw(self.image)
-        self.cards = []
         return self.d
 
 
@@ -385,6 +297,11 @@ def _draw_group(d, box, group, col_a, col_b, won, row_h, first_row=64):
         _draw_row(d, x1, x2, y1 + first_row + i * row_h, row, col_a, col_b, quiet=True)
 
 
+def _spread(box, rows, first_row):
+    """Row spacing that lets a card with few rows use its whole height."""
+    return min(160, (box[3] - box[1] - first_row - 66) // max(1, rows - 1))
+
+
 def _scoreboard(c, a_total, b_total, a_name, b_name, caption):
     """Centre of the hero: caption chip, big 'A : B' score, who leads."""
     d = c.d
@@ -453,7 +370,7 @@ def _h2h_stats_page(data, col_a, col_b):
     a_total, b_total, per = _tally(groups)
     _scoreboard(c, a_total, b_total, a["name"], b["name"], data.get("caption", "Head to head"))
     for box, group, won in zip(boxes, groups, per):
-        row_h = 62 if len(group["rows"]) > 4 else 110      # short cards use their height
+        row_h = 62 if len(group["rows"]) > 4 else _spread(box, len(group["rows"]), 70)
         _draw_group(c.d, box, group, c.a, c.b, won, row_h=row_h, first_row=70)
     _footer(c, f"GOOGLI MANAGER  •  HEAD TO HEAD  •  {a['name']} vs {b['name']}"[:90], data.get("guild"))
     return c.image
@@ -609,7 +526,8 @@ def _win_strip(c, prob, a_name, b_name):
     if la + lb != 100:
         lb = 100 - la
     if prob.get("known", True):
-        basis = "BASED ON RECORD, BATTING, BOWLING, FIELDING AND SQUAD BALANCE"
+        names = [factor["label"] for factor in prob.get("factors", ())] or ["RECORD", "BATTING", "BOWLING"]
+        basis = f"BASED ON {', '.join(names)} AND SQUAD BALANCE"
     else:
         basis = "NOT ENOUGH MATCHES YET  •  EVEN"
     _text(d, (W // 2, 261), f"WIN PROBABILITY  •  {basis}", 13, MUTED, "mm")
@@ -635,7 +553,7 @@ def _compare_main_page(data, col_a, col_b):
     if len(groups) == 3:      # catches off: no fielding card, three taller columns
         top = 296 if prob else 268
         boxes = [(x, top, x + 480, 856 if prob else 852) for x in (50, 560, 1070)]
-        row_h = 92
+        row_h = None          # spread per card below
     elif prob:      # room for the win probability bar: the four cards start lower and are a little tighter
         boxes = [(50, 296, 790, 570), (810, 296, 1550, 570), (50, 582, 790, 856), (810, 582, 1550, 856)]
         row_h = 50
@@ -651,7 +569,9 @@ def _compare_main_page(data, col_a, col_b):
     a_total, b_total, per = _tally(groups)
     _scoreboard(c, a_total, b_total, a["name"], b["name"], data.get("caption", "Team comparison"))
     for box, group, won in zip(boxes, groups, per):
-        _draw_group(c.d, box, group, c.a, c.b, won, row_h=row_h, first_row=64 if not prob else 60)
+        first_row = 64 if not prob else 60
+        _draw_group(c.d, box, group, c.a, c.b, won,
+                    row_h=row_h or _spread(box, len(group["rows"]), first_row), first_row=first_row)
     if prob:
         _win_strip(c, prob, a["name"], b["name"])
     _footer(c, f"GOOGLI MANAGER  •  TEAM COMPARISON  •  {a['name']} vs {b['name']}"[:90], data.get("guild"))

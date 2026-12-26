@@ -131,10 +131,24 @@ The audit followed the command and data paths below; it was targeted, not a line
 
 - `+setteamname` (`cogs/teams/administration.py`) renames only the registration. Group assignments, points and match history are keyed by the old name. Moving them needs a decision on historical records.
 - `+disbandteam` (`cogs/teams/membership.py`) does not remove the team's Discord role from members; possibly intended.
-- Win probability (`cogs/teams/compareteams.py`, `predict`) still weighs recorded fielding when catches are off; left alone as prediction logic.
+- Win probability with catches off: resolved in Phase 7 for the comparison and match preview.
 - Unreferenced helpers in the auction modules and `storage_safety._sync_file` were kept (money-adjacent and storage safety code).
 
 ### Verification
 
 - Rebased on the reply-style commits (through 7772b2b). 472 tests passed on Python 3.13 and 3.12; startup loaded 50 extensions and 328 commands with an identical registry.
 - Re-rendered the report image sets from synthetic data (long names, missing avatars, catches on/off) and inspected them at 414 px wide. Leaderboard and fielding renderers were not re-rendered; their drawing code did not change.
+
+## Phase 7: one look for images, catches off
+
+- Every report now uses one background (`premium_image.backdrop`) and one card style, including `+lb`, `+lbh`, stats designs, team profiles, comparisons, fielding, brackets and points tables.
+- `+stats` Design 6: coloured category header bands and rims; rank watermarks drawn like `+lbh`.
+- With catches off: removed fielding from `+stats` (graph, menu text, designs 3 and 6, deep stats), comparisons, match previews and import summaries. `+compareteams` and match previews use three cards, and their win chance leaves out fielding.
+- `+setdesign 2` no longer needs `cogs/assets/stats_design2_bg.png`; the file is now unused.
+- Prediction odds (`cogs/predictions.py`) still count fielding with catches off (wagering left unchanged), so they can differ from the win chance shown on images.
+
+### Verification
+
+- 474 tests passed on Python 3.13 and 3.12; startup loaded 50 extensions and 328 commands with an identical registry.
+- Images were rendered from synthetic data and inspected, with catches on and off.
+

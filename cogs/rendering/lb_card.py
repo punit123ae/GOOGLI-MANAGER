@@ -1,7 +1,6 @@
 """The 16:9 Googli Manager leaderboard shared by +lbh and +testlb."""
 
 import re
-from functools import lru_cache
 
 from PIL import Image, ImageChops, ImageDraw
 
@@ -20,25 +19,6 @@ TITLES = {
     "Highest Catch Efficiency": "Catch Efficiency", "Total Fantasy Points": "Fantasy Points",
 }
 SUPPORT_LABELS = {"STRIKE RATE": "SR", "AVERAGE": "AVG", "CATCH RATE": "RATE"}
-
-
-@lru_cache(maxsize=4)
-def _leaderboard_backdrop(accent):
-    """The approved competition palette, with light concentrated behind the podium."""
-    ink = (14, 13, 19)
-    size = W, H
-    image = art.gradient(size, [ink, art.mix(ink, accent, .046), (10, 10, 15)])
-    art.spot(image, (W * 63 // 100, H // 5), (W * 2 // 3, H * 3 // 4), art.mix(ink, accent, .35), .82)
-    art.spot(image, (W // 6, H // 2), (W // 2, H * 4 // 5), art.mix(ink, accent, .25), .35)
-    noise = Image.effect_noise(size, 13).convert("RGB")
-    image = Image.blend(image, ImageChops.soft_light(image, noise), .42)
-    texture = Image.new("RGBA", size)
-    draw = ImageDraw.Draw(texture)
-    for i in range(8):
-        inset = i * 22
-        draw.arc((W // 2 + inset, -H // 2 + inset, W + W // 6 - inset, H // 2 - inset),
-                 18, 157, fill=accent + (17 - i,), width=1)
-    return Image.alpha_composite(image.convert("RGBA"), texture).convert("RGB")
 
 
 def _split_value(value):
@@ -292,7 +272,7 @@ def _standings(image, entries, accent, metric, y, you, *, fantasy=False):
 def render_card(competition, category, stat_label, entries, page_number, pages, total, *, server_name="", you=None):
     """Draw competition ranks and the selected metric without reading or changing statistics."""
     accent = CATEGORY_COLORS[category]
-    image = _leaderboard_backdrop(accent).copy()
+    image = art.backdrop((W, H), accent).copy()
     art.header(image, "LEADERBOARD", competition, accent)
     d = ImageDraw.Draw(image)
     title = TITLES.get(stat_label, stat_label)

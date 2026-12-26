@@ -1,6 +1,7 @@
 """Shared surfaces and approved team-profile branding for new image reports."""
 
 import io
+import random
 from functools import lru_cache
 from types import SimpleNamespace
 
@@ -81,21 +82,50 @@ def spot(image, center, radii, color, opacity):
                 falloff.resize((2 * rx, 2 * ry), Image.Resampling.BICUBIC))
 
 
-@lru_cache(maxsize=3)      # ~6 MB each, about 35 ms to rebuild
+# The one page background used by every image report: deep navy ink with the report's
+# colour lit from the top. Comparisons pass two colours and get one on each side.
+PAGE_TOP, PAGE_MIDDLE, PAGE_BOTTOM = (14, 17, 30), (11, 14, 25), (8, 10, 18)
+CARD = (22, 26, 40)
+CARD_FOOT = (15, 18, 29)
+
+
+@lru_cache(maxsize=1)
+def _dither_tile():
+    """A fixed -1/0/+1 grain that stops gradients banding without looking textured."""
+    values = random.Random(7).choices((127, 128, 129), k=256 * 256)
+    return Image.frombytes("L", (256, 256), bytes(values)).convert("RGB")
+
+
+def _dither(image):
+    tile = _dither_tile()
+    noise = Image.new("RGB", image.size)
+    for x in range(0, image.width, tile.width):
+        for y in range(0, image.height, tile.height):
+            noise.paste(tile, (x, y))
+    return ImageChops.add(image, noise, 1, -128)
+
+
+@lru_cache(maxsize=4)      # up to ~7 MB each, about 60 ms to rebuild
 def backdrop(size, accent=None, secondary=None):
-    """Visible colour across the page, with darker corners for readable type."""
+    """The shared page background. Callers must copy() before drawing on it."""
     w, h = size
     left = ti._visible_accent(accent or SLATE)
     right = ti._visible_accent(secondary or accent or SLATE)
-    def field(color):
-        return gradient(size, [mix(INK, color, .30), mix(INK, color, .18), mix(INK, color, .12)])
-    image = field(left)
+    image = gradient(size, [PAGE_TOP, PAGE_MIDDLE, PAGE_BOTTOM])
     if right != left:
-        sweep = Image.linear_gradient("L").transpose(Image.Transpose.ROTATE_90)
-        image = Image.composite(field(right), image, sweep.resize(size, Image.Resampling.BILINEAR))
-    spot(image, (w // 6, h // 3), (w * 3 // 4, h), mix(INK, left, .54), .77)
-    spot(image, (w * 5 // 6, h // 2), (w * 2 // 3, h), mix(INK, right, .48), .70)
-    return image
+        spot(image, (w // 10, h // 6), (w * 7 // 10, h), mix(PAGE_MIDDLE, left, .50), .92)
+        spot(image, (w * 9 // 10, h // 6), (w * 7 // 10, h), mix(PAGE_MIDDLE, right, .50), .92)
+    else:
+        spot(image, (w * 66 // 100, h // 10), (w * 2 // 3, h * 3 // 4), mix(PAGE_MIDDLE, left, .40), .88)
+        spot(image, (w // 12, h * 55 // 100), (w // 2, h * 4 // 5), mix(PAGE_MIDDLE, left, .30), .50)
+    arcs = Image.new("RGBA", size)
+    draw = ImageDraw.Draw(arcs)
+    step = max(12, w // 87)
+    for i in range(8):
+        inset = i * step
+        draw.arc((w // 2 + inset, -h // 2 + inset, w + w // 6 - inset, h // 2 - inset),
+                 18, 157, fill=right + (17 - i,), width=1)
+    return _dither(Image.alpha_composite(image.convert("RGBA"), arcs).convert("RGB"))
 
 
 @lru_cache(maxsize=30)
@@ -109,18 +139,16 @@ def rounded(size, radius, inset=0):
 
 
 def surface(box, edge, *, featured=False, radius=22):
-    """Satin face with a fine light-facing rim and fading lower edge."""
+    """The shared card: a quiet navy face, colour lit from the top right, and a fine rim."""
     _, _, w, h = box
     size = w, h
-    shade = mix((31, 41, 59), edge, .17)
-    top = mix(shade, edge, .25 if featured else .14)
-    body = gradient(size, [top, shade, mix(INK, edge, .11)])
-    # The rim tapers into the surface instead of drawing a full-strength outline.
-    layer = gradient(size, [mix(top, edge, .59), mix(shade, edge, .29), mix(INK, edge, .24)])
-    layer.paste(body, (0, 0), rounded(size, radius - 1, 1))
-    d = ImageDraw.Draw(layer)
+    face = gradient(size, [mix(CARD, edge, .18 if featured else .12), CARD, CARD_FOOT])
+    spot(face, (w * 86 // 100, 0), (max(1, w * 3 // 4), max(1, h * 5 // 4)),
+         mix(CARD, edge, .28 if featured else .20), .72)
+    layer = gradient(size, [mix(CARD, edge, .60), mix(CARD, edge, .32), (33, 37, 52)])
+    layer.paste(face, (0, 0), rounded(size, max(1, radius - 1), 1))
     if w > 74:
-        d.line((37, 1, w - 37, 1), fill=mix(top, edge, .45 if featured else .27))
+        ImageDraw.Draw(layer).line((37, 1, w - 37, 1), fill=mix(CARD, edge, .74 if featured else .58))
     return layer
 
 
@@ -134,6 +162,14 @@ def place_surface(image, box, layer, *, shadow=True, radius=22):
         soft = shade.filter(ImageFilter.GaussianBlur(13)).point(lambda a: round(a * .38))
         image.paste((0, 0, 4), (x - pad, y - pad), soft)
     image.paste(layer, (x, y), mask)
+
+
+def tile(image, box, color, *, radius=22):
+    """The shared card for an (x1, y1, x2, y2) box, marked with its category tab."""
+    x1, y1, x2, y2 = (int(value) for value in box)
+    placement = (x1, y1, x2 - x1, y2 - y1)
+    place_surface(image, placement, surface(placement, color, radius=radius), radius=radius)
+    ImageDraw.Draw(image).rounded_rectangle((x1 + 28, y1, x1 + 100, y1 + 5), radius=2, fill=color)
 
 
 def watermark(layer, value, accent, *, size, position, depth=0.32):

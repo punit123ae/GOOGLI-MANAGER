@@ -24,10 +24,11 @@ import math
 from statistics import quantiles
 
 import discord
+from cogs.rendering.premium_image import tile as shared_tile
 from cogs.rendering.report_frame import framed
 from cogs.shared.brand import display_brand
 from discord.ext import commands
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 from cogs.teams import xi_engine
 from cogs.statistics.h2h import fetch_avatar, on_cooldown, render_png, team_role_color
@@ -234,19 +235,8 @@ def _blur_ellipse(size, box, color, alpha, blur):
 
 
 def _tile_glass(c, box, color):
-    """Glow in the tile colour, coloured edge, glossy top line and an accent tab."""
-    x1, y1, x2, y2 = box
-    w, h = x2 - x1, y2 - y1
-    glow = Image.alpha_composite(
-        _blur_ellipse((w, h), (-w * 0.25, -h * 0.65, w * 0.65, h * 0.55), color, 100, 70),
-        _blur_ellipse((w, h), (w * 0.55, h * 0.55, w * 1.3, h * 1.4), color, 50, 80))
-    glow.putalpha(ImageChops.multiply(glow.getchannel("A"), _rounded_mask((w, h), 26)))
-    c.image.paste(glow, (x1, y1), glow)
-    d = c.d
-    d.rounded_rectangle(box, radius=26, outline=_mix(color, _INK, 0.35), width=2)
-    d.rounded_rectangle((x1 + 3, y1 + 3, x2 - 3, y2 - 3), radius=23, outline=_mix(color, _INK, 0.8), width=1)
-    d.line((x1 + 30, y1 + 2, x2 - 30, y1 + 2), fill=_mix(color, WHITE, 0.55), width=1)
-    d.rounded_rectangle((x1 + 28, y1 - 1, x1 + 150, y1 + 4), radius=2, fill=color)
+    """The shared report card."""
+    shared_tile(c.image, box, color)
 
 
 def _halo(c, cx, cy, radius, color):

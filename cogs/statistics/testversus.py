@@ -14,6 +14,7 @@ import time
 import discord
 from discord.ext import commands
 
+from cogs.tournaments import comp_settings
 from cogs.rendering import versus_cards as vi
 from cogs.statistics.lb import _totals
 from cogs.admin.utility import is_bot_owner_id
@@ -301,8 +302,10 @@ class TestVersus(commands.Cog):
             ]
             rows = [{"label": l, "a": a, "b": b, "fa": n(a, d, s), "fb": n(b, d, s), "better": better, "group": g}
                     for l, a, b, better, d, s, g in specs]
+            if not comp_settings.fielding_enabled(self.bot.db, guild.id, "MAIN TOURNAMENT"):
+                rows = [r for r in rows if r["group"] != "FIELDING"]
             edges = []
-            for group in ("BATTING", "BOWLING", "FIELDING"):
+            for group in dict.fromkeys(r["group"] for r in rows):
                 lw, rw = vi.tally([r for r in rows if r["group"] == group])
                 winner = 1 if lw > rw else 2 if rw > lw else 0
                 who = first.name if winner == 1 else second.name if winner == 2 else "LEVEL"

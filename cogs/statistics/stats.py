@@ -240,18 +240,10 @@ def make_stats_image(member, rows, guild_icon=None, avatar=None):
         (194, 255, 51),
         (81, 218, 238),
     )
-    image = Image.new("RGB", (width, height), bg)
+    from cogs.rendering.premium_image import backdrop
+    image = backdrop((width, height)).copy()
     draw = ImageDraw.Draw(image)
 
-    # Original background accents.
-    draw.polygon(
-        [(1190, 0), (1600, 0), (1600, 900), (1440, 900)],
-        fill=(8, 26, 48),
-    )
-    draw.polygon(
-        [(0, 0), (42, 0), (220, 900), (158, 900)],
-        fill=(12, 49, 91),
-    )
     draw.line((55, 118, 1545, 118), fill=(39, 53, 70), width=2)
     draw.text(
         (58, 32),
@@ -615,34 +607,10 @@ def _stats_background(member, W=1600, H=900):
     return _design6_background(W, H).copy()
 
 
-@lru_cache(maxsize=1)
-def _cached_design2_background():
-    """Load and resize the static Design 2 background once per process."""
-    from PIL import ImageOps
-
-    background_path = (ASSETS_DIR / "stats_design2_bg.png")
-    if not background_path.is_file():
-        raise FileNotFoundError(
-            f"Design 2 background image is missing: {background_path}"
-        )
-    with Image.open(background_path) as source:
-        return ImageOps.fit(
-            source.convert("RGB"), (1600, 900),
-            method=Image.Resampling.LANCZOS, centering=(0.5, 0.5),
-        )
-
-
 def _design2_background_for(guild=None):
-    from cogs.shared.brand import display_brand, current_brand, legacy_artwork
-    image = _cached_design2_background().copy()
-    name = display_brand(guild) if guild is not None else current_brand()
-    if not legacy_artwork(name):
-        # The two logo squares are baked into the original 1672×941 background.
-        # Cover only those squares on the request-local copy.
-        d=ImageDraw.Draw(image)
-        for x in (480,1037):
-            d.rectangle((x-3,17,x+79,99),fill=(5,20,42))
-    return image
+    """Designs 2 and 3 sit on the same page background as every other report."""
+    from cogs.rendering.premium_image import backdrop
+    return backdrop((1600, 900)).copy()
 
 
 def design2_impact_scores(rows, t=None):
@@ -957,40 +925,9 @@ def load_stats_display_font(size, bold=False):
 
 @lru_cache(maxsize=2)
 def _design6_background(W=1600, H=900):
-    """Deep-navy backdrop: gradient, soft colour glows, light beams, faint grid and vignette."""
-    from PIL import ImageFilter
-    base = Image.composite(
-        Image.new("RGB", (W, H), (9, 24, 52)), Image.new("RGB", (W, H), (4, 9, 20)),
-        Image.linear_gradient("L").resize((W, H)),
-    ).convert("RGBA")
-
-    def glow(cx, cy, rx, ry, color, alpha, blur):
-        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        ImageDraw.Draw(layer).ellipse((cx-rx, cy-ry, cx+rx, cy+ry), fill=color + (alpha,))
-        return layer.filter(ImageFilter.GaussianBlur(blur))
-    for args in [(1380, 90, 380, 220, (40, 110, 255), 120, 120),
-                 (150, 800, 360, 200, (30, 190, 150), 60, 110),
-                 (520, 480, 520, 190, (30, 120, 210), 48, 100)]:
-        base = Image.alpha_composite(base, glow(*args))
-
-    beams = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    bd = ImageDraw.Draw(beams)
-    bd.polygon([(0, 0), (170, 0), (40, H), (0, H)], fill=(80, 150, 255, 46))
-    bd.polygon([(210, 0), (240, 0), (110, H), (80, H)], fill=(190, 242, 60, 30))
-    bd.polygon([(1330, 0), (1600, 0), (1600, 120), (1480, H), (1380, H)], fill=(60, 130, 255, 22))
-    base = Image.alpha_composite(base, beams.filter(ImageFilter.GaussianBlur(7)))
-
-    grid = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(grid)
-    for gx in range(0, W, 50):
-        gd.line((gx, 0, gx, H), fill=(255, 255, 255, 7))
-    for gy in range(0, H, 50):
-        gd.line((0, gy, W, gy), fill=(255, 255, 255, 7))
-    base = Image.alpha_composite(base, grid)
-
-    vignette = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    vignette.putalpha(Image.radial_gradient("L").resize((W, H)).point(lambda v: int(max(0, v-110)*1.1)))
-    return Image.alpha_composite(base, vignette).convert("RGB")
+    """The shared page background (players without a team colour)."""
+    from cogs.rendering.premium_image import backdrop
+    return backdrop((W, H))
 
 
 def make_stats_image_experience(
@@ -1053,16 +990,8 @@ def make_stats_image_experience(
 
     if design == 4:
         # COLLECTIBLE: portrait-led player card with rarity, milestones and attributes.
-        bg = Image.new("RGB", (W, H), (19, 13, 28))
-        bd = ImageDraw.Draw(bg)
-        top, bottom = (32, 20, 43), (91, 55, 39)
-        for yy in range(H):
-            p = yy / (H - 1)
-            c = tuple(int(top[k]*(1-p) + bottom[k]*p) for k in range(3))
-            bd.line((0, yy, W, yy), fill=c)
-        for xx in range(-700, 1800, 170):
-            bd.line((xx, 0, xx+900, H), fill=(191, 145, 88), width=2)
-        image = bg
+        from cogs.rendering.premium_image import backdrop
+        image = backdrop((W, H), (246, 197, 115)).copy()
         d = ImageDraw.Draw(image)
         gold, cream, muted = (246, 197, 115), (255, 245, 225), (199, 179, 159)
         txt(58, 34, f"{guild}  /  PLAYER COLLECTION", 19, gold)
@@ -1117,13 +1046,9 @@ def make_stats_image_experience(
 
     elif design == 5:
         # BROADCAST: television match-centre with a score strip and recent-form ticker.
-        image = Image.new("RGB", (W, H), (5, 12, 23))
+        from cogs.rendering.premium_image import backdrop
+        image = backdrop((W, H), (65, 211, 238)).copy()
         d = ImageDraw.Draw(image)
-        d.rectangle((0, 0, W, 12), fill=(239, 57, 75))
-        d.polygon([(0, 12), (520, 12), (300, 900), (0, 900)], fill=(23, 35, 55))
-        d.polygon([(1600, 12), (1320, 12), (1510, 900), (1600, 900)], fill=(13, 49, 65))
-        for yy in range(20, H, 8):
-            d.line((0, yy, W, yy), fill=(90, 130, 165), width=1)
         red, cyan, gold = (255, 75, 91), (65, 211, 238), (255, 193, 100)
         white, muted = (247, 250, 255), (151, 169, 191)
         txt(55, 28, f"{guild} SPORTS NETWORK", 18, red)
@@ -1412,6 +1337,11 @@ def make_stats_image_experience(
     output.seek(0)
     return output
 
+def make_stats_image_plain(member, rows, avatar=None, **_fielding):
+    """Design 1, which has no fielding section: the fallback while catches are off."""
+    return make_stats_image(member, rows, avatar=avatar)
+
+
 def make_stats_image_design6_legacy(member, rows, avatar=None, fielding_points=0, catches_caught=0,
                                     catches_dropped=0, recent_matches=None, ranks=None):
     """The previous Design 6 ("analytics") renderer, kept unchanged as the backup.
@@ -1423,7 +1353,7 @@ def make_stats_image_design6_legacy(member, rows, avatar=None, fielding_points=0
         catches_dropped=catches_dropped, recent_matches=recent_matches, ranks=ranks)
 
 
-def make_form_graph_image(member, graph_rows, avatar=None):
+def make_form_graph_image(member, graph_rows, avatar=None, *, fielding_enabled=True):
     """Design 6, page 2: one full-size line graph of fantasy points per match.
 
     graph_rows is oldest -> newest; each item has opponent, bat, bowl, field (points),
@@ -1471,7 +1401,9 @@ def make_form_graph_image(member, graph_rows, avatar=None):
     txt(1522, 36, "FORM GRAPH", 40, white, "ra")
     txt(1522, 84, f"FANTASY POINTS PER MATCH  •  LAST {n} MATCHES" if n else "FANTASY POINTS PER MATCH", 17, muted, "ra")
 
-    series = [("BATTING", "bat", coral), ("BOWLING", "bowl", violet), ("FIELDING", "field", mint)]
+    series = [("BATTING", "bat", coral), ("BOWLING", "bowl", violet)]
+    if fielding_enabled:
+        series.append(("FIELDING", "field", mint))
     # --- legend ---
     lx = 90
     for label, _key, color in series:
@@ -1597,7 +1529,7 @@ def make_form_graph_image(member, graph_rows, avatar=None):
     txt(right, bottom+91, "OLDEST → NEWEST", 13, dim, "ra")
 
     # --- summary: average, best match and recent form for each category ---
-    col_w = 1500/3
+    col_w = 1500/len(series)
     for idx, (label, key, color) in enumerate(series):
         active = [(i, float(item[key])) for i, item in enumerate(graph_rows) if participated(item, key)]
         sv = [value for _i, value in active]
@@ -1638,7 +1570,7 @@ def make_form_graph_image(member, graph_rows, avatar=None):
 def make_stats_image_design3(
     member, rows, avatar=None, fielding_points=0,
     catches_caught=0, catches_dropped=0,
-    batter_drops=0, batter_taken=0, recent_matches=None,
+    batter_drops=0, batter_taken=0, recent_matches=None, fielding_enabled=True,
 ):
     """Asymmetric broadcast dashboard with a horizontal player header."""
     width, height = 1600, 900
@@ -1651,7 +1583,7 @@ def make_stats_image_design3(
         role = "FIELDER"
     rating = overall_rating(bat_impact, bowl_impact)
 
-    bg, panel, panel2 = (7, 13, 22), (13, 21, 32), (17, 29, 42)
+    panel, panel2 = (13, 21, 32), (17, 29, 42)
     white, muted = (242, 246, 252), (137, 153, 173)
     blue, cyan, lime, gold, red = (16, 111, 202), (78, 216, 235), (190, 255, 48), (239, 190, 91), (242, 102, 119)
     stroke = (34, 49, 66)
@@ -1744,7 +1676,7 @@ def make_stats_image_design3(
                                radius=4, fill=accent)
 
     # Three balanced columns: batting, recent matches, bowling.
-    top, bottom = 402, 786
+    top, bottom = 402, (786 if fielding_enabled else 846)
     boxes = [(55, top, 535, bottom), (560, top, 1040, bottom), (1065, top, 1545, bottom)]
     for box in boxes:
         draw.rounded_rectangle(box, radius=19, fill=panel, outline=stroke, width=2)
@@ -1822,21 +1754,22 @@ def make_stats_image_design3(
         if i < len(bowling) - 1:
             draw.line((1092, y + 21, 1518, y + 21), fill=(24, 37, 52), width=1)
 
-    # Fielding footer is full-width and separate from the three columns.
-    draw.rounded_rectangle((55, 805, 1545, 865), radius=13,
-                           fill=panel2, outline=stroke, width=1)
-    draw.text((78, 827), "FIELDING", font=F(15, True), fill=cyan)
-    field_items = [
-        ("CATCHES / DROPS", f"{catches_caught} / {catches_dropped}"),
-        ("FIELDING POINTS", fmt(fielding_points)),
-        ("BATTER DROPS", batter_drops),
-        ("BATTER CATCHES", batter_taken),
-    ]
-    for i, (label, value) in enumerate(field_items):
-        x = 285 + i * 300
-        draw.line((x - 18, 817, x - 18, 853), fill=stroke, width=1)
-        draw.text((x, 815), label, font=F(8, True), fill=muted)
-        draw.text((x, 834), str(value), font=F(15, True), fill=cyan if i == 1 else white)
+    if fielding_enabled:
+        # Fielding footer is full-width and separate from the three columns.
+        draw.rounded_rectangle((55, 805, 1545, 865), radius=13,
+                               fill=panel2, outline=stroke, width=1)
+        draw.text((78, 827), "FIELDING", font=F(15, True), fill=cyan)
+        field_items = [
+            ("CATCHES / DROPS", f"{catches_caught} / {catches_dropped}"),
+            ("FIELDING POINTS", fmt(fielding_points)),
+            ("BATTER DROPS", batter_drops),
+            ("BATTER CATCHES", batter_taken),
+        ]
+        for i, (label, value) in enumerate(field_items):
+            x = 285 + i * 300
+            draw.line((x - 18, 817, x - 18, 853), fill=stroke, width=1)
+            draw.text((x, 815), label, font=F(8, True), fill=muted)
+            draw.text((x, 834), str(value), font=F(15, True), fill=cyan if i == 1 else white)
 
     output = io.BytesIO()
     image.save(output, format="PNG", optimize=False, compress_level=1)
@@ -1848,7 +1781,7 @@ def make_stats_image_design3(
 # ============================================================
 
 class StatsSelect(discord.ui.Select):
-    def __init__(self, has_graph=False):
+    def __init__(self, has_graph=False, fielding=True):
         options = [
             discord.SelectOption(label="Image", description="Show the player stats image", emoji="💎", value="image", default=True),
             discord.SelectOption(label="Overview", description="Show the quick stats overview", emoji="<:overview_:1564906690925830164>", value="overview"),
@@ -1856,7 +1789,9 @@ class StatsSelect(discord.ui.Select):
         ]
         if has_graph:
             options.insert(1, discord.SelectOption(
-                label="Form Graph", description="Batting, bowling and fielding form across matches",
+                label="Form Graph",
+                description=("Batting, bowling and fielding form across matches" if fielding
+                             else "Batting and bowling form across matches"),
                 emoji="📈", value="graph"))
         super().__init__(
             placeholder="Choose a stats view...", min_values=1, max_values=1,
@@ -1875,7 +1810,7 @@ class StatsSelect(discord.ui.Select):
 
 
 from cogs.tournaments import competitions as comps
-from cogs.shared.paths import ASSETS_DIR, PROJECT_ROOT
+from cogs.shared.paths import PROJECT_ROOT
 
 class StatsCompetitionSelect(comps.CompetitionMenu):
     def __init__(self,ctx,cog,competition=None):
@@ -1952,7 +1887,8 @@ class StatsView(discord.ui.View):
         self.competition = competition
         self.settings = settings
         self.has_graph = graph_rows is not None or bool(graph_image)
-        self.add_item(StatsSelect(has_graph=self.has_graph))
+        self.fielding = bool(getattr(settings, "fielding_enabled", True))
+        self.add_item(StatsSelect(has_graph=self.has_graph, fielding=self.fielding))
         if cog is not None and ctx is not None:
             self.add_item(StatsCompetitionSelect(ctx,cog,competition))
         self.page_buttons = {}
@@ -2031,7 +1967,7 @@ class StatsView(discord.ui.View):
                     from cogs.statistics.h2h import render_png
                     graph_buffer = await render_png(
                         make_form_graph_image, self.graph_member,
-                        self.graph_rows, avatar=self.graph_avatar,
+                        self.graph_rows, avatar=self.graph_avatar, fielding_enabled=self.fielding,
                     )
                 except Exception as exc:
                     print(f"[stats] Could not build the form graph: {type(exc).__name__}: {exc}")
@@ -2449,7 +2385,8 @@ class Stats(commands.Cog):
         ).fetchone()
         return int(row[0]) if row else None
 
-    async def send_raw_stats_report(self, ctx, source, rows, catch_counts, catch_points, hours):
+    async def send_raw_stats_report(self, ctx, source, rows, catch_counts, catch_points, hours,
+                                    *, fielding_enabled=True):
         """Post an audit report to the configured raw-stats channel."""
         channel_id = self.get_raw_stats_report_channel_id(ctx.guild.id)
         if not channel_id:
@@ -2501,6 +2438,7 @@ class Stats(commands.Cog):
             point_lines.append(
                 f"• **{name}** — without fielding: `{without_fielding:.2f}`, "
                 f"with fielding: `{with_fielding:.2f}` (fielding `{fielding:+.2f}`)"
+                if fielding_enabled else f"• **{name}** — `{without_fielding:.2f}`"
             )
 
         header = discord.Embed(
@@ -2512,9 +2450,9 @@ class Stats(commands.Cog):
         header.description = (
             f"**Added by:** {ctx.author.mention}\n"
             f"**Raw stats:** [Open original message]({source_link})\n"
-            f"**Catch scan:** {catch_scan}\n"
-            f"**Imported players:** {len(rows)}\n"
-            f"**Catch points:** +5 caught / -10 dropped"
+            + (f"**Catch scan:** {catch_scan}\n" if fielding_enabled else "")
+            + f"**Imported players:** {len(rows)}"
+            + ("\n**Catch points:** +5 caught / -10 dropped" if fielding_enabled else "")
         )
         await channel.send(embed=header, allowed_mentions=discord.AllowedMentions.none())
 
@@ -2536,7 +2474,8 @@ class Stats(commands.Cog):
                 )
                 await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
-        await send_section("<:gloves_ios:1564891803067613245> Catch Sync — Fielders", catch_lines)
+        if fielding_enabled:
+            await send_section("<:gloves_ios:1564891803067613245> Catch Sync — Fielders", catch_lines)
         await send_section("🏏 Fantasy Points — All Imported Players", point_lines or ["No player rows found."])
 
     def get_fielding_stats(self, guild_id, user_id, competition="MAIN TOURNAMENT"):
@@ -3000,7 +2939,8 @@ class Stats(commands.Cog):
                 await ctx.send("Player statistics were saved, but the active fixture could not be updated. Retry +as on the original source; no duplicate import will occur.")
 
         try:
-            await self.send_raw_stats_report(ctx, source, rows, catch_counts, catch_points, hours)
+            await self.send_raw_stats_report(ctx, source, rows, catch_counts, catch_points, hours,
+                                             fielding_enabled=settings.fielding_enabled)
         except (discord.Forbidden, discord.HTTPException) as exc:
             await ctx.send(
                 f"⚠️ Stats imported, but the raw-stats report could not be sent ({type(exc).__name__}). Check the configured channel permissions."
@@ -3184,29 +3124,6 @@ class Stats(commands.Cog):
             return
 
         design = int(design_number)
-
-        # Validate Design 2's background BEFORE changing the saved setting.
-        if design == 2:
-            background_path = ASSETS_DIR / "stats_design2_bg.png"
-
-            if not background_path.is_file():
-                await ctx.reply(
-                    "❌ Design 2 background is missing. Place "
-                    "`stats_design2_bg.png` in `cogs/assets/`.  The saved design was not changed.",
-                    mention_author=False,
-                )
-                return
-
-            try:
-                with Image.open(background_path) as background:
-                    background.verify()
-            except Exception:
-                await ctx.reply(
-                    "❌ `stats_design2_bg.png` exists but is not a "
-                    "readable image. The saved design was not changed.",
-                    mention_author=False,
-                )
-                return
 
         # Store the selection independently for each guild.
         with self.db:
@@ -3393,7 +3310,8 @@ class Stats(commands.Cog):
                         print(f"[stats] Design 6 premium render failed, using the previous renderer: "
                               f"{type(exc).__name__}: {exc}", flush=True)
                         image = await render_png(
-                            make_stats_image_design6_legacy, member, rows,
+                            make_stats_image_design6_legacy if fielding_enabled else make_stats_image_plain,
+                            member, rows,
                             avatar=avatar, fielding_points=fielding_points,
                             catches_caught=catches_caught, catches_dropped=catches_dropped,
                             recent_matches=recent_match_cards, ranks=ranks,
@@ -3428,6 +3346,11 @@ class Stats(commands.Cog):
                     rows,
                     avatar=avatar,
                     fielding_points=fielding_points,
+                    catches_caught=catches_caught,
+                    catches_dropped=catches_dropped,
+                    batter_drops=batter_drops,
+                    batter_taken=batter_taken,
+                    fielding_enabled=fielding_enabled,
                     recent_matches=recent_match_cards,
                 )
             elif design == 2:
@@ -3455,15 +3378,6 @@ class Stats(commands.Cog):
                     guild_icon=guild_icon,
                     avatar=avatar,
                 )
-        except FileNotFoundError:
-            await self._drop_loading_message(loading_message)
-            await ctx.reply(
-                "❌ Design 2 background is missing. Ask a server "
-                "administrator to upload `stats_design2_bg.png` "
-                "in `cogs/assets/`.",
-                mention_author=False,
-            )
-            return
         except Exception as exc:
             print(f"[stats] Stats image generation failed: {type(exc).__name__}: {exc}", flush=True)
             traceback.print_exc()

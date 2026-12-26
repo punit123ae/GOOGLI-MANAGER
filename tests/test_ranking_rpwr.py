@@ -17,6 +17,7 @@ from PIL import Image
 from cogs.standings import ranking
 from cogs.tournaments import tournament_flow as flow, tournament_planner as p
 from cogs.rendering import points_table_rpwr as design
+from cogs.rendering.points_table_designs import on_shared_background
 from tests.imagecheck import changed, empty, measure_grid
 
 HAS_DISCORD = importlib.util.find_spec("discord") is not None
@@ -325,7 +326,7 @@ class DesignTest(unittest.TestCase):
         self.assertEqual([len(r) for _, r in design.paginate(self.rows(23))], [10, 10, 3])
 
     def test_background_unchanged_outside_table_content(self):
-        base = Image.open(design.BACKGROUND).convert("RGB")
+        base = on_shared_background(Image.open(design.BACKGROUND).convert("RGB"))
         mask = changed(base, Image.open(design.make_rpwr_table_image("A", self.rows(10, self.logo()))))
         self.assertTrue(empty(mask, (0, 0, 1672, 262)), "title and logo area must stay untouched")
         self.assertTrue(empty(mask, (0, 0, 112, 941)) and empty(mask, (1560, 0, 1672, 941)))
@@ -335,7 +336,7 @@ class DesignTest(unittest.TestCase):
             self.assertTrue(empty(mask, (x - 1, 340, x + 2, 825)), f"text touches vertical rule at {x}")
 
     def test_every_column_is_populated_inside_its_cell(self):
-        base = Image.open(design.BACKGROUND).convert("RGB")
+        base = on_shared_background(Image.open(design.BACKGROUND).convert("RGB"))
         mask = changed(base, Image.open(design.make_rpwr_table_image("A", self.rows(10, self.logo()))))
         cols = {"team": (245, 665), "p": (672, 778), "w": (785, 891), "l": (898, 1001), "pts": (1008, 1147),
                 "rpwr": (1154, 1318), "form": (1325, 1555)}

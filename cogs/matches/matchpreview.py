@@ -51,7 +51,7 @@ class MatchPreview(commands.Cog):
         ctx = types.SimpleNamespace(guild=guild)
         a = await compare._side(ctx, team_a, avatars=False)
         b = await compare._side(ctx, team_b, avatars=False)
-        prediction = predict(a, b)
+        prediction = predict(a, b, fielding_enabled=compare._fielding_enabled(guild.id))
         data = {
             "a": {k: a[k] for k in ("name", "logo", "color", "standing", "roster")},
             "b": {k: b[k] for k in ("name", "logo", "color", "standing", "roster")},

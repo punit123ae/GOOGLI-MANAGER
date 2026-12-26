@@ -147,14 +147,16 @@ class SetupGateTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(prompt.call_count, int(enabled))
                     self.assertIn("Imported **Configured Cup**", self.ctx.send.call_args.args[0])
                     self.assertEqual("Catch sync (2h)" in self.ctx.send.call_args.args[0], enabled)
-                    self.assertEqual(channel.send.await_count, 3)
+                    self.assertEqual(channel.send.await_count, 3 if enabled else 2)   # no catch section when off
                     header = channel.send.call_args_list[0].kwargs["embed"].description
-                    for expected in ("<@73>", f"/42/{source_id}", "**Imported players:** 1",
-                                     "**Catch scan:** " + ("2 hour(s)" if enabled else "skipped")):
+                    for expected in ("<@73>", f"/42/{source_id}", "**Imported players:** 1"):
                         self.assertIn(expected, header)
+                    # Catch lines only exist while catches are on.
+                    self.assertEqual("**Catch scan:** 2 hour(s)" in header, enabled)
+                    self.assertEqual("Catch" in header, enabled)
                     await Stats.add_stats.callback(cog, self.ctx)
                     self.assertIn("already been imported", self.ctx.reply.call_args.args[0])
-                    self.assertEqual(channel.send.await_count, 3)
+                    self.assertEqual(channel.send.await_count, 3 if enabled else 2)   # no catch section when off
 
         self.assertEqual([tuple(row) for row in self.db.execute(
             "SELECT source_message_id, competition FROM stats_imports ORDER BY source_message_id")],

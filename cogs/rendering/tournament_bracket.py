@@ -93,7 +93,8 @@ class Canvas:
     def __init__(self, width, height, supersample):
         self.ss = supersample
         self.width, self.height = width, height
-        self.image = art.gradient((width * self.ss, height * self.ss), [(15, 23, 36), BG, (8, 13, 23)])
+        self.image = art.backdrop((width, height), CYAN).resize(
+            (width * self.ss, height * self.ss), Image.Resampling.BILINEAR)
         self.draw = ImageDraw.Draw(self.image, "RGBA")
 
     def s(self, value):

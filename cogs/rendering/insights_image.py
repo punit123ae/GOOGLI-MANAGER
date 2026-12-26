@@ -133,7 +133,8 @@ def render_compare_players(data):
         d.ellipse((x1 + 24, y1 + 25, x1 + 36, y1 + 37), fill=color)
         _text(d, (x1 + 48, y1 + 20), label, 22, color, "la", "head")
         for i, row in enumerate(rws):
-            _draw_row(d, x1, x2, y1 + 62 + i * (70 if len(rws) > 2 else 120), row, c.a, c.b, pad=24, quiet=True)
+            step = 70 if len(rws) > 4 else min(170, (y2 - y1 - 62 - 70) // max(1, len(rws) - 1))
+            _draw_row(d, x1, x2, y1 + 62 + i * step, row, c.a, c.b, pad=24, quiet=True)
             v = _verdict(row)
             wins_a += v > 0
             wins_b += v < 0

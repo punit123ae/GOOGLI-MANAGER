@@ -12,15 +12,16 @@ from __future__ import annotations
 import io
 import math
 from functools import lru_cache
-from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw
 from cogs.shared.paths import ASSETS_DIR
+
+from cogs.rendering import premium_image as art
+from cogs.rendering.lb_card import CATEGORY_COLORS
 
 HERE = ASSETS_DIR
 TEMPLATE = HERE / "lb_card_template.png"
 BADGE = HERE / "lb_card_badge.png"
-FONT_PATHS = [HERE / "Agrandir-TextBold.otf", HERE / "Bangers-Regular.ttf"]
 
 ICE = (232, 243, 255)
 LABEL = (150, 205, 245)
@@ -62,166 +63,34 @@ def _template() -> Image.Image:
     """Decoded once and reused; each card is drawn on a copy."""
     return Image.open(TEMPLATE).convert("RGB")
 
-@lru_cache(maxsize=1)
-def _modern_template() -> Image.Image:
-    """Portrait glass-and-glow background matching the teaminfo / stats image family."""
-    w, h = 1024, 1535
-    top, bottom = (11, 24, 48), (3, 8, 20)
-    image = Image.new("RGB", (w, h))
-    gradient = ImageDraw.Draw(image)
-    for y in range(h):
-        t = y / max(1, h - 1)
-        col = tuple(int(top[k] * (1 - t) + bottom[k] * t) for k in range(3))
-        gradient.line((0, y, w, y), fill=col)
-    image = image.convert("RGBA")
-
-    def glow(cx, cy, rx, ry, color, alpha, blur):
-        layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        ImageDraw.Draw(layer).ellipse((cx-rx, cy-ry, cx+rx, cy+ry), fill=color + (alpha,))
-        return layer.filter(ImageFilter.GaussianBlur(blur))
-
-    image = Image.alpha_composite(image, glow(930, 130, 420, 360, (35, 125, 255), 105, 145))
-    image = Image.alpha_composite(image, glow(90, 1330, 420, 360, (30, 190, 165), 62, 150))
-    image = Image.alpha_composite(image, glow(510, 760, 500, 260, (45, 95, 190), 30, 150))
-
-    beams = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    bd = ImageDraw.Draw(beams)
-    bd.polygon([(0, 0), (105, 0), (25, h), (0, h)], fill=(80, 150, 255, 25))
-    bd.polygon([(130, 0), (151, 0), (76, h), (55, h)], fill=(85, 210, 220, 16))
-    bd.polygon([(850, 0), (1024, 0), (1024, 230), (925, 650), (880, 650)], fill=(65, 145, 255, 17))
-    image = Image.alpha_composite(image, beams.filter(ImageFilter.GaussianBlur(9)))
-
-    grid = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(grid)
-    for gx in range(0, w, 52):
-        gd.line((gx, 0, gx, h), fill=(220, 238, 255, 5))
-    for gy in range(0, h, 52):
-        gd.line((0, gy, w, gy), fill=(220, 238, 255, 5))
-    image = Image.alpha_composite(image, grid)
-
-    # Glass panels follow the existing leaderboard layout, keeping content positions unchanged.
-    panels = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    pd = ImageDraw.Draw(panels)
-    panel = (5, 15, 32, 188)
-    edge = (72, 137, 205, 105)
-    pd.rounded_rectangle((35, 35, 989, 365), radius=34, fill=(7, 17, 34, 95),
-                         outline=(75, 145, 220, 95), width=2)
-    pd.rounded_rectangle((38, 395, 986, 548), radius=27, fill=(12, 23, 41, 215),
-                         outline=(255, 200, 50, 180), width=2)
-    pd.rounded_rectangle((38, 575, 986, 1185), radius=27, fill=panel, outline=edge, width=2)
-    for y in (694, 753, 812, 871, 930, 989, 1048, 1107):
-        pd.line((62, y, 962, y), fill=(130, 165, 205, 35), width=1)
-    pd.rounded_rectangle((38, 1210, 986, 1375), radius=27, fill=panel, outline=edge, width=2)
-    pd.rounded_rectangle((38, 1382, 986, 1475), radius=24, fill=(8, 19, 37, 220),
-                         outline=(80, 155, 220, 115), width=2)
-    pd.rounded_rectangle((38, 575, 986, 583), radius=4, fill=(65, 175, 235, 150))
-    pd.rounded_rectangle((38, 1210, 986, 1217), radius=4, fill=(65, 175, 235, 125))
-    pd.rounded_rectangle((48, 207, 505, 257), radius=18, fill=(5, 15, 31, 155),
-                         outline=(80, 150, 215, 95), width=1)
-    pd.rounded_rectangle((770, 207, 950, 257), radius=18, fill=(5, 15, 31, 155),
-                         outline=(80, 150, 215, 95), width=1)
-
-    # Avatar wells and rings (the original template used to provide these).
-    lx, ly, lr = LOGO
-    pd.ellipse((lx-lr-7, ly-lr-7, lx+lr+7, ly+lr+7), fill=(5, 15, 31, 230),
-               outline=(95, 195, 235, 220), width=4)
-    pd.ellipse((AV_X-GOLD_AV_R-6, GOLD_CY-GOLD_AV_R-6,
-                AV_X+GOLD_AV_R+6, GOLD_CY+GOLD_AV_R+6),
-               fill=(7, 17, 34, 255), outline=(255, 200, 50, 235), width=5)
-    for row_y in ROW_CY:
-        pd.ellipse((AV_X-ROW_AV_R-4, row_y-ROW_AV_R-4,
-                    AV_X+ROW_AV_R+4, row_y+ROW_AV_R+4),
-                   fill=(7, 17, 34, 255), outline=(95, 175, 225, 190), width=3)
-    pd.ellipse((AV_X-YOU_AV_R-6, YOU_CY-YOU_AV_R-6,
-                AV_X+YOU_AV_R+6, YOU_CY+YOU_AV_R+6),
-               fill=(7, 17, 34, 255), outline=(255, 200, 50, 220), width=4)
-    image = Image.alpha_composite(image, panels)
-
-    vignette = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    vignette.putalpha(Image.radial_gradient("L").resize((w, h)).point(
-        lambda v: int(max(0, v - 112) * 0.82)
-    ))
-    return Image.alpha_composite(image, vignette).convert("RGB")
-
-
-@lru_cache(maxsize=1)
-def _glow_template() -> Image.Image:
-    """Blue-to-warm split background with glowing glass tiles (same family as awards / strengths / teaminfo)."""
-    def _rounded_mask(size, radius):
-        mask = Image.new("L", size, 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=255)
-        return mask
-
-    def _blur_ellipse(size, box, color, alpha, blur):
-        sw, sh = size
-        small = Image.new("RGBA", (sw // 2, sh // 2), (0, 0, 0, 0))
-        ImageDraw.Draw(small).ellipse([v / 2 for v in box], fill=color + (alpha,))
-        small = small.filter(ImageFilter.GaussianBlur(blur / 2))
-        return small.resize((sw, sh), Image.Resampling.BILINEAR)
-
-    w, h = 1024, 1535
-    left, right = (22, 52, 125), (128, 56, 40)
-    base = Image.new("RGB", (w, h))
-    bd = ImageDraw.Draw(base)
-    for x in range(w):
-        t = min(1.0, max(0.0, (x - 150) / 720))
-        t = t * t * (3 - 2 * t)
-        col = tuple(int(left[k] * (1 - t) + right[k] * t) for k in range(3))
-        bd.line((x, 0, x, h), fill=col)
-    # darken towards the bottom so the tiles stay readable
-    shade = Image.new("L", (w, h))
-    sd = ImageDraw.Draw(shade)
-    for y in range(h):
-        sd.line((0, y, w, y), fill=int(95 + 90 * y / h))
-    base = Image.composite(Image.new("RGB", (w, h), (5, 9, 20)), base, shade)
-    image = base.convert("RGBA")
-
-    def tile(box, color, radius=30, alpha=200, glow=1.0):
-        nonlocal image
+@lru_cache(maxsize=4)
+def _card_template(accent) -> Image.Image:
+    """The shared page background and cards, laid out for the portrait leaderboard."""
+    image = art.backdrop((1024, 1535), accent).copy()
+    for box, tone, featured in (
+            ((35, 35, 989, 365), accent, False), ((38, 395, 986, 548), GOLD, True),
+            ((38, 575, 986, 1185), accent, False), ((38, 1210, 986, 1375), GOLD, True),
+            ((38, 1384, 986, 1436), accent, False)):
         x1, y1, x2, y2 = box
-        tw, th = x2 - x1, y2 - y1
-        layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        ImageDraw.Draw(layer).rounded_rectangle(box, radius=radius, fill=(8, 14, 30, alpha))
-        image = Image.alpha_composite(image, layer)
-        mask = _rounded_mask((tw, th), radius)
-        g = _blur_ellipse((tw, th), (-tw * 0.25, -th * 0.7, tw * 0.65, th * 0.5), color, int(105 * glow), 70)
-        g2 = _blur_ellipse((tw, th), (tw * 0.55, th * 0.6, tw * 1.3, th * 1.5), color, int(50 * glow), 80)
-        g = Image.alpha_composite(g, g2)
-        g.putalpha(Image.composite(g.getchannel("A"), Image.new("L", (tw, th), 0), mask))
-        image.alpha_composite(g, (x1, y1))
-        dd = ImageDraw.Draw(image)
-        mix = lambda a, b, t: tuple(int(a[i] * (1 - t) + b[i] * t) for i in range(3))
-        dd.rounded_rectangle(box, radius=radius, outline=mix(color, (12, 18, 32), 0.3) + (255,), width=2)
-        dd.rounded_rectangle((x1 + 3, y1 + 3, x2 - 3, y2 - 3), radius=radius - 3,
-                             outline=mix(color, (12, 18, 32), 0.8) + (255,), width=1)
-        dd.line((x1 + 36, y1 + 2, x2 - 36, y1 + 2), fill=mix(color, (255, 255, 255), 0.55) + (255,), width=1)
-        dd.rounded_rectangle((x1 + 30, y1 - 1, x1 + 150, y1 + 4), radius=2, fill=color + (255,))
-
-    CY, VI, WARM = (80, 200, 235), (170, 130, 255), (255, 150, 70)
-    tile((35, 35, 989, 365), CY, 34, 175)
-    tile((38, 395, 986, 548), GOLD, 28, 215, 1.25)
-    tile((38, 575, 986, 1185), (95, 160, 255), 28, 205, 0.8)
-    tile((38, 1210, 986, 1375), GOLD, 28, 210, 0.9)
-    tile((38, 1384, 986, 1436), WARM, 24, 215, 0.8)
-    dd = ImageDraw.Draw(image)
+        placement = (x1, y1, x2 - x1, y2 - y1)
+        art.place_surface(image, placement, art.surface(placement, tone, featured=featured))
+        ImageDraw.Draw(image).rounded_rectangle((x1 + 30, y1, x1 + 102, y1 + 5), radius=2, fill=tone)
+    d = ImageDraw.Draw(image)
     for y in (694, 753, 812, 871, 930, 989, 1048, 1107):
-        dd.line((66, y, 958, y), fill=(150, 175, 215, 40), width=1)
-    pills = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    pd = ImageDraw.Draw(pills)
+        d.line((66, y, 958, y), fill=(44, 49, 68), width=1)
     for box in ((48, 207, 505, 257), (770, 207, 950, 257)):
-        pd.rounded_rectangle(box, radius=22, fill=(6, 12, 26, 200), outline=(90, 175, 230, 150), width=1)
-    pd.rounded_rectangle((60, 590, 200, 626), radius=16, fill=(6, 12, 26, 0))
+        d.rounded_rectangle(box, radius=22, fill=(14, 18, 31), outline=art.mix(art.CARD, accent, .55))
+    well = art.CARD_FOOT
     lx, ly, lr = LOGO
-    pd.ellipse((lx - lr - 7, ly - lr - 7, lx + lr + 7, ly + lr + 7), fill=(6, 12, 26, 235), outline=(95, 200, 235, 235), width=4)
-    pd.ellipse((AV_X - GOLD_AV_R - 6, GOLD_CY - GOLD_AV_R - 6, AV_X + GOLD_AV_R + 6, GOLD_CY + GOLD_AV_R + 6),
-               fill=(7, 14, 30, 255), outline=(255, 200, 50, 240), width=5)
+    d.ellipse((lx - lr - 7, ly - lr - 7, lx + lr + 7, ly + lr + 7), fill=well, outline=accent, width=4)
+    d.ellipse((AV_X - GOLD_AV_R - 6, GOLD_CY - GOLD_AV_R - 6, AV_X + GOLD_AV_R + 6, GOLD_CY + GOLD_AV_R + 6),
+              fill=well, outline=GOLD, width=5)
     for row_y in ROW_CY:
-        pd.ellipse((AV_X - ROW_AV_R - 4, row_y - ROW_AV_R - 4, AV_X + ROW_AV_R + 4, row_y + ROW_AV_R + 4),
-                   fill=(7, 14, 30, 255), outline=(110, 180, 240, 200), width=3)
-    pd.ellipse((AV_X - YOU_AV_R - 6, YOU_CY - YOU_AV_R - 6, AV_X + YOU_AV_R + 6, YOU_CY + YOU_AV_R + 6),
-               fill=(7, 14, 30, 255), outline=(255, 200, 50, 230), width=4)
-    image = Image.alpha_composite(image, pills)
-    return image.convert("RGB")
+        d.ellipse((AV_X - ROW_AV_R - 4, row_y - ROW_AV_R - 4, AV_X + ROW_AV_R + 4, row_y + ROW_AV_R + 4),
+                  fill=well, outline=art.mix(art.CARD, accent, .70), width=3)
+    d.ellipse((AV_X - YOU_AV_R - 6, YOU_CY - YOU_AV_R - 6, AV_X + YOU_AV_R + 6, YOU_CY + YOU_AV_R + 6),
+              fill=well, outline=GOLD, width=4)
+    return image
 
 
 @lru_cache(maxsize=None)
@@ -232,14 +101,8 @@ def _badge() -> Image.Image | None:
         return None
 
 
-@lru_cache(maxsize=None)
-def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    for p in FONT_PATHS:
-        try:
-            return ImageFont.truetype(str(p), size)
-        except OSError:
-            continue
-    return ImageFont.load_default()
+def _font(size: int):
+    return art.font(size, "heavy")
 
 
 def _fit(draw: ImageDraw.ImageDraw, text, size: int, max_w: int, min_size: int = 15):
@@ -396,7 +259,7 @@ TITLE_MAP = {
 }
 
 
-def _draw_title(d: ImageDraw.ImageDraw, stat_label: str) -> None:
+def _draw_title(d: ImageDraw.ImageDraw, stat_label: str, accent) -> None:
     title = TITLE_MAP.get(stat_label, f"TOP {stat_label.upper()}")
     title, f = _fit(d, title, 56, TITLE_W, min_size=26)
     words = title.split(" ")
@@ -405,9 +268,9 @@ def _draw_title(d: ImageDraw.ImageDraw, stat_label: str) -> None:
         wh, wt = d.textlength(head, font=f), d.textlength(tail, font=f)
         x = TITLE_CX - (wh + wt) / 2
         d.text((x, TITLE_CY), head, font=f, fill=ICE, anchor="lm")
-        d.text((x + wh, TITLE_CY), tail, font=f, fill=CYAN, anchor="lm")
+        d.text((x + wh, TITLE_CY), tail, font=f, fill=accent, anchor="lm")
     else:
-        d.text((TITLE_CX, TITLE_CY), title, font=f, fill=CYAN, anchor="mm")
+        d.text((TITLE_CX, TITLE_CY), title, font=f, fill=accent, anchor="mm")
 
 
 # ---------------------------------------------------------------- card
@@ -421,7 +284,9 @@ def render_card(category: str, stat_label: str, top: dict | None, rows: list[dic
     delta: places moved since the last stats update (+ up, - down, 0 unchanged, None no marker)
     avatar / guild_icon are PNG/JPEG bytes or None. Returns JPEG bytes.
     """
-    img = (_glow_template() if modern_background else _template()).copy()
+    accent = CATEGORY_COLORS.get(category.rsplit(" • ", 1)[-1], art.SLATE)
+    label_color = art.mix(accent, art.WHITE, .45)
+    img = (_card_template(accent) if modern_background else _template()).copy()
     d = ImageDraw.Draw(img)
 
     # server icon in the top-left ring (the right corner stays clear)
@@ -442,14 +307,14 @@ def render_card(category: str, stat_label: str, top: dict | None, rows: list[dic
 
     if modern_background:      # the glow background has no baked-in text, so the labels are drawn here
         _put(d, (server_name or "LEADERBOARD").upper(), 52, 560, 112, ICE, 640, "m")
-        _put(d, "RANK", 25, 62, HEADER_STAT[1], LABEL, 120)
-        _put(d, "PLAYER", 25, 250, HEADER_STAT[1], LABEL, 200)
+        _put(d, "RANK", 25, 62, HEADER_STAT[1], label_color, 120)
+        _put(d, "PLAYER", 25, 250, HEADER_STAT[1], label_color, 200)
         _put(d, "YOU", 22, 66, YOU_CY - 62, GOLD, 120)
     _put(d, category.upper(), 27, CAT_X, CAT_Y, ICE, CAT_W)
     if page_text:
-        _put(d, page_text, 24, PAGE_CX, PAGE_Y, CYAN, 140, "m")
-    _draw_title(d, stat_label)
-    _put(d, "STATS", 25, HEADER_STAT[0], HEADER_STAT[1], LABEL, 150, "m")
+        _put(d, page_text, 24, PAGE_CX, PAGE_Y, label_color, 140, "m")
+    _draw_title(d, stat_label, accent if modern_background else CYAN)
+    _put(d, "STATS", 25, HEADER_STAT[0], HEADER_STAT[1], label_color, 150, "m")
 
     if top:
         _avatar(img, top.get("avatar"), AV_X, GOLD_CY, GOLD_AV_R)
@@ -476,7 +341,7 @@ def render_card(category: str, stat_label: str, top: dict | None, rows: list[dic
     lw = d.textlength(label, font=_font(27))
     start = BAR_LEFT_CX - (lw + 36) / 2
     _draw_star(img, int(start + 11), BAR_CY, 11, GOLD)
-    _put(d, label, 27, int(start + 36), BAR_CY, LABEL, 330, "l")
+    _put(d, label, 27, int(start + 36), BAR_CY, label_color, 330, "l")
     _put(d, player_to_watch or "—", 30, BAR_RIGHT_CX, BAR_CY, ICE, 320, "m")
 
     out = io.BytesIO()

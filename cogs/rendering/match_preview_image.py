@@ -94,7 +94,8 @@ def _hero(c, prediction, a, b):
     pw = int(d.textlength(label, font=_font(20))) + 44
     _pill(d, cx - pw // 2, 440, label, 20, fill=fill, fg=fg, outline=outline, pad=22, h=40)
     if prediction.get("known", True):
-        basis = "BASED ON RECORD, BATTING, BOWLING, FIELDING AND SQUAD BALANCE"
+        names = ", ".join(factor["label"] for factor in prediction["factors"])
+        basis = f"BASED ON {names} AND SQUAD BALANCE"
     else:
         basis = "NOT ENOUGH MATCHES PLAYED YET  •  SHOWN AS EVEN"
     _text(d, (cx, 500), basis, 13, DIM, "mm")
@@ -133,8 +134,8 @@ def render_match_preview(data):
     prediction = data["prediction"]
     factors = prediction["factors"]
     gap, left, right = 20, 50, 1550
-    tile_w = (right - left - gap * 3) // 4
-    boxes = [(left + i * (tile_w + gap), 560, left + i * (tile_w + gap) + tile_w, 848) for i in range(4)]
+    tile_w = (right - left - gap * (len(factors) - 1)) // len(factors)
+    boxes = [(left + i * (tile_w + gap), 560, left + i * (tile_w + gap) + tile_w, 848) for i in range(len(factors))]
     for box in boxes:
         c.card(box, 24)
     c.seal()

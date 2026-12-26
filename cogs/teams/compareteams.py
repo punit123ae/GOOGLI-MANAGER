@@ -111,7 +111,7 @@ def _gini(values):
     return sum((2 * (i + 1) - n - 1) * x for i, x in enumerate(ordered)) / (n * total)
 
 
-def predict(a, b):
+def predict(a, b, *, fielding_enabled=True):
     """Win chance when side a faces side b, from what each team has actually done.
 
     Each category is the average of several stats, every stat judged by how far apart the two
@@ -124,6 +124,7 @@ def predict(a, b):
     "Balance" is not drawn on the card: a team that leans on one or two players (a big gap
     between its best and its other players) is rated lower than an even squad.
     A category without data drops out and the others share its weight. 5%-95%.
+    With catches off there is no fielding category at all, in the chance or on the card.
     Returns {"a", "b", "known", "factors": [{label, chance, rows}], "balance": chance_a or None}.
     """
     pa, wa, ra, pta = CompareTeams._record(a)
@@ -169,7 +170,7 @@ def predict(a, b):
     ga, gb = a.get("gini"), b.get("gini")
     balance = _edge(gb - ga, 0.25) if (ga is not None and gb is not None) else None
 
-    parts = [(0.30, record), (0.25, batting), (0.25, bowling), (0.10, fielding), (0.10, balance)]
+    parts = [(0.30, record), (0.25, batting), (0.25, bowling), (0.10, fielding if fielding_enabled else None), (0.10, balance)]
     live = [(w, v) for w, v in parts if v is not None]
     base = sum(w * v for w, v in live) / sum(w for w, _ in live) if live else 0.5
     base = min(0.95, max(0.05, base))
@@ -203,6 +204,8 @@ def predict(a, b):
                 f"{ea:.0f}%" if ea is not None else None, f"{eb:.0f}%" if eb is not None else None),
         ]},
     ]
+    if not fielding_enabled:
+        factors = [f for f in factors if f["label"] != "FIELDING"]
     return {"a": base, "b": 1 - base, "known": bool(live), "factors": factors, "balance": balance}
 
 
@@ -874,8 +877,8 @@ class CompareTeams(commands.Cog):
         try:
             a, b = await self._side(ctx, first), await self._side(ctx, second)
             meetings = self._meetings(ctx.guild.id, a["name"], b["name"])
-            prediction = predict(a, b)
             fielding_on = self._fielding_enabled(ctx.guild.id)
+            prediction = predict(a, b, fielding_enabled=fielding_on)
             data = {
                 "a": {k: a[k] for k in ("name", "logo", "color", "standing", "roster")},
                 "b": {k: b[k] for k in ("name", "logo", "color", "standing", "roster")},

@@ -329,8 +329,10 @@ def team_inputs(a, b):
         row("DROPPED", "drops", "FIELDING", better="low", digits=0),
         row("FIELDING EFFICIENCY", "eff", "FIELDING", digits=0, suffix="%"),
     ]
+    if not (a.get("fielding_enabled", True) and b.get("fielding_enabled", True)):   # catches off
+        rows = [r for r in rows if r["group"] != "FIELDING"]
     edges = []
-    for group in ("RECORD", "BATTING", "BOWLING", "FIELDING"):
+    for group in dict.fromkeys(r["group"] for r in rows):
         left_w, right_w = tally([r for r in rows if r["group"] == group])
         winner = 1 if left_w > right_w else 2 if right_w > left_w else 0
         name = a["name"] if winner == 1 else b["name"] if winner == 2 else "LEVEL"

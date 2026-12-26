@@ -224,6 +224,8 @@ class BotServices:
             shim = types.SimpleNamespace(channel=message.channel, guild=guild)
             catch_points, catch_counts, catch_opp = await stats.scan_recent_catches(shim, hours)
             note = f"catch sync {hours}h included"
+        if not settings.fielding_enabled:
+            note = ""
         snapshot = stats._match_team_snapshot(guild.id, [r[0] for r in rows])
         try:
             stats.store_import(int(source), guild.id, self.bot.user.id, competition, rows, catch_counts, catch_opp, snapshot)
@@ -231,7 +233,8 @@ class BotServices:
             raise StepError(str(exc)) from exc
         except sqlite3.IntegrityError:
             return "already imported"
-        return f"{len(rows)} players imported into {comps.label(self.bot.db, guild.id, competition)}; {note}"
+        imported = f"{len(rows)} players imported into {comps.label(self.bot.db, guild.id, competition)}"
+        return f"{imported}; {note}" if note else imported
 
     # ---- fielding
     async def channel_live_tracked(self, channel_id):

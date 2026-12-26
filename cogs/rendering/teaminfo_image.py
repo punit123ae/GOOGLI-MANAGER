@@ -197,40 +197,9 @@ def _donut(size, pct, color, track, width):
 
 @lru_cache(maxsize=3)      # each cached page background is ~4 MB
 def _background(accent):
-    """Dark page tinted with the team colour: gradient, glows, light beams, grid, vignette."""
-    accent2 = _lighten(accent, 0.35)
-    base = Image.composite(
-        Image.new("RGB", (W, H), _mix((10, 20, 44), accent, 0.10)),
-        Image.new("RGB", (W, H), (4, 8, 18)),
-        Image.linear_gradient("L").resize((W, H)),
-    ).convert("RGBA")
-
-    def glow(cx, cy, rx, ry, color, alpha, blur):
-        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        ImageDraw.Draw(layer).ellipse((cx-rx, cy-ry, cx+rx, cy+ry), fill=color + (alpha,))
-        return layer.filter(ImageFilter.GaussianBlur(blur))
-    base = Image.alpha_composite(base, glow(1380, 40, 600, 320, accent, 135, 130))
-    base = Image.alpha_composite(base, glow(80, 880, 480, 280, accent2, 70, 120))
-    base = Image.alpha_composite(base, glow(800, 460, 640, 220, (40, 90, 200), 26, 110))
-
-    beams = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    bd = ImageDraw.Draw(beams)
-    bd.polygon([(0, 0), (190, 0), (50, H), (0, H)], fill=accent + (40,))
-    bd.polygon([(235, 0), (262, 0), (126, H), (98, H)], fill=accent2 + (26,))
-    bd.polygon([(1380, 0), (1600, 0), (1600, 100), (1490, H), (1410, H)], fill=accent + (20,))
-    base = Image.alpha_composite(base, beams.filter(ImageFilter.GaussianBlur(8)))
-
-    grid = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(grid)
-    for gx in range(0, W, 60):
-        gd.line((gx, 0, gx, H), fill=(255, 255, 255, 6))
-    for gy in range(0, H, 60):
-        gd.line((0, gy, W, gy), fill=(255, 255, 255, 6))
-    base = Image.alpha_composite(base, grid)
-
-    vignette = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    vignette.putalpha(Image.radial_gradient("L").resize((W, H)).point(lambda v: int(max(0, v-110)*1.1)))
-    return Image.alpha_composite(base, vignette).convert("RGB")
+    """The shared page background, lit in the team colour."""
+    from cogs.rendering.premium_image import backdrop
+    return backdrop((W, H), tuple(accent))
 
 
 class _Page:
@@ -247,13 +216,12 @@ class _Page:
 
     def seal(self):
         accent = self.theme["accent"]
-        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        ld = ImageDraw.Draw(layer)
-        edge = _mix((44, 66, 104), accent, 0.30)
+        from cogs.rendering.premium_image import place_surface, surface
         for box, radius, tint in self.cards:
-            fill = (9, 16, 32, 216) if tint is None else _mix((9, 16, 32), tint, 0.18) + (222,)
-            ld.rounded_rectangle(box, radius=radius, fill=fill, outline=edge, width=1)
-        self.image = Image.alpha_composite(self.image.convert("RGBA"), layer).convert("RGB")
+            x1, y1, x2, y2 = (int(value) for value in box)
+            placement = (x1, y1, x2 - x1, y2 - y1)
+            edge = accent if tint is None else _mix(accent, tint, 0.62)
+            place_surface(self.image, placement, surface(placement, edge, radius=radius), radius=radius)
         if not self._marked:   # watermark sits above the glass but below all content
             self._marked = True
             self._watermark()
@@ -457,75 +425,26 @@ def _form_dots(d, x, y, results, size=34, gap=10):
         _text(d, (cx0 + size / 2, y + size / 2 + 1), result, 15 if len(result) == 1 else 12, (10, 16, 28), "mm")
 
 
+def _shared_surfaces(page, surfaces, radius):
+    """Place the shared card for every (box, category colour) on this page."""
+    from cogs.rendering.premium_image import place_surface, surface
+    team = page.theme["accent"]
+    for (x1, y1, x2, y2), category in surfaces:
+        placement = (x1, y1, x2 - x1 + 1, y2 - y1 + 1)
+        tint = team if category is None else _mix(team, category, 0.62)
+        face = surface(placement, tint, featured=category is None, radius=radius)
+        place_surface(page.image, placement, face, radius=radius)
+    page.d = ImageDraw.Draw(page.image)
+
+
 def _profile_surfaces(page, surfaces):
     """Surfaces for the approved overview."""
-    team = page.theme["bg"]
-    ambient = _mix((5, 8, 14), team, 0.06)
-    page.image = Image.blend(page.image, Image.new("RGB", (W, H), ambient), 0.40)
-    shadow = Image.new("L", (W, H))
-    sd = ImageDraw.Draw(shadow)
-    for (x1, y1, x2, y2), _ in surfaces:
-        sd.rounded_rectangle((x1, y1 + 8, x2, y2 + 11), radius=25, fill=186)
-    page.image.paste((0, 0, 0), (0, 0, W, H), shadow.filter(ImageFilter.GaussianBlur(11)))
-    for (x1, y1, x2, y2), category in surfaces:
-        tint = team if category is None else _mix(team, _backdrop_color(category), 0.78)
-        size = (x2 - x1 + 1, y2 - y1 + 1)
-        bounds = (0, 0, size[0] - 1, size[1] - 1)
-        gradient = Image.linear_gradient("L")
-        panel = Image.composite(
-            Image.new("RGB", size, _mix((8, 11, 19), tint, 0.09)),
-            Image.new("RGB", size, _mix((16, 20, 29), tint, 0.27)),
-            gradient.resize(size),
-        )
-        panel = Image.composite(
-            Image.new("RGB", size, _mix((8, 12, 21), tint, 0.12)), panel,
-            gradient.rotate(90).resize(size).point(lambda value: value // 4),
-        )
-        mask = Image.new("L", size)
-        ImageDraw.Draw(mask).rounded_rectangle(bounds, radius=24, fill=255)
-        rim = ImageDraw.Draw(panel)
-        rim.rounded_rectangle(bounds, radius=24, outline=(7, 12, 22), width=1)
-        rim.rounded_rectangle((1, 1, bounds[2] - 1, bounds[3] - 1), radius=23,
-                              outline=_mix((32, 39, 54), tint, 0.32))
-        rim.line((25, 2, bounds[2] - 25, 2), fill=_mix((49, 55, 69), tint, 0.37))
-        page.image.paste(panel, (x1, y1), mask)
-    page.d = ImageDraw.Draw(page.image)
+    _shared_surfaces(page, surfaces, 22)
 
 
 def _refined_surfaces(page, surfaces):
-    """A quiet graphite finish with colour near the surface edges."""
-    team = page.theme["bg"]
-    page.image = Image.blend(page.image, Image.new("RGB", (W, H), (6, 9, 16)), 0.59)
-    shadow = Image.new("L", (W, H))
-    sd = ImageDraw.Draw(shadow)
-    for (x1, y1, x2, y2), _ in surfaces:
-        sd.rounded_rectangle((x1, y1 + 6, x2, y2 + 8), radius=19, fill=144)
-    page.image.paste((0, 0, 0), (0, 0, W, H), shadow.filter(ImageFilter.GaussianBlur(14)))
-
-    gradient = Image.linear_gradient("L")
-    across = gradient.rotate(90)
-    for (x1, y1, x2, y2), category in surfaces:
-        tint = team if category is None else _mix(team, category, 0.67)
-        size = (x2 - x1 + 1, y2 - y1 + 1)
-        w, h = size
-        top = Image.composite(
-            Image.new("RGB", size, _mix((21, 27, 39), tint, 0.065)),
-            Image.new("RGB", size, _mix((22, 29, 42), tint, 0.15)), across.resize(size),
-        )
-        panel = Image.composite(Image.new("RGB", size, _mix((10, 15, 24), tint, 0.04)), top,
-                                gradient.resize(size))
-        mask = Image.new("L", size)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), radius=19, fill=255)
-        d = ImageDraw.Draw(panel)
-        edge = _mix((41, 49, 64), tint, 0.20)
-        tip = _mix((63, 72, 88), tint, 0.22)
-        d.rounded_rectangle((0, 0, w - 1, h - 1), radius=19, outline=edge)
-        length = w - 38
-        cap = Image.composite(Image.new("RGB", (length, 1), edge), Image.new("RGB", (length, 1), tip),
-                              across.resize((length, 1)))
-        panel.paste(cap, (19, 0))
-        page.image.paste(panel, (x1, y1), mask)
-    page.d = ImageDraw.Draw(page.image)
+    """Surfaces for the squad, team stats and history pages."""
+    _shared_surfaces(page, surfaces, 19)
 
 
 def _profile_badge(page, xy, source, size, color, initial, *, contain=False):
