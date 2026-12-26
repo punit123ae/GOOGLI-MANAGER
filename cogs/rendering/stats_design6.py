@@ -10,7 +10,7 @@ import io
 from types import SimpleNamespace
 from functools import lru_cache
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 from cogs.rendering import premium_image as art, teaminfo_image as ti
 from cogs.rendering.report_frame import panel
@@ -74,7 +74,7 @@ def _category_surface(image, box, color):
     """A satin category card with one accent edge and a graphite reading surface."""
     x1, y1, x2, y2 = box
     w, h = x2 - x1, y2 - y1
-    top = art.mix((23, 29, 45), color, .15)
+    top = art.mix((21, 28, 46), color, .12)
     edge = art.gradient((w, h), [art.mix(top, color, .50), (36, 46, 64), (26, 34, 48)])
     face = art.gradient((w, h), [top, (22, 28, 42), (14, 20, 32)])
     art.spot(face, (w * 3 // 4, 34), (w, h * 2), art.mix(top, color, .20), .57)
@@ -186,20 +186,7 @@ def _category_card(page, box, category, ranks, stats, track):
     rank = _rank_label(ranks, key)
     metrics = [(k, v, WHITE) for k, v in cells]
     rule = ti._profile_rule(page.theme)
-    if not stats["fielding"]:
-        # Two categories can place their detail metrics beside the headline instead of stretching rows.
-        boundary = x1 + 300
-        _competition_rank(page, (x1, y1, boundary, y2), rank, color, size=100, offset=226, label_right=x2)
-        art.put(d, (left - 3, y1 + 83), value, 110, art.mix(color, WHITE, .24),
-                face="heavy", width=245, minimum=42)
-        ti._text(d, (left, y1 + 181), label, 18, WHITE, "lt")
-        ti._text(d, (left, y1 + 211), context, 17, MUTED, "lt")
-        d.line((boundary, y1 + 73, boundary, y2 - 40), fill=rule)
-        for i, group in enumerate((metrics[:4], metrics[4:])):
-            ti._profile_metrics(d, boundary + 28, y1 + 92 + i * 111, x2 - boundary - 48, group, size=36, label_size=16)
-        return
-
-    _competition_rank(page, box, rank, color)
+    _competition_rank(page, box, rank, color, size=112, offset=61)
     art.put(d, (left - 3, y1 + 64), value, 94, art.mix(color, WHITE, .24),
             face="heavy", width=(x2 - x1) * .54, minimum=39)
     ti._text(d, (left, y1 + 150), label, 16, WHITE, "lt")
@@ -218,7 +205,19 @@ def _category_card(page, box, category, ranks, stats, track):
                 d.rounded_rectangle((left, y, left + max(4, fill), y + 8), radius=4, fill=MINT)
         return
     for i, group in enumerate((metrics[:4], metrics[4:])):
-        ti._profile_metrics(d, left, y1 + 198 + 78 * i, width, group, size=33 if i == 0 else 29, label_size=16)
+        ti._profile_metrics(d, left, y1 + 198 + 78 * i, width, group,
+                            size=(33 if i == 0 else 29) if stats["fielding"] else 37, label_size=16)
+
+
+def _background_portrait(image, avatar, accent):
+    portrait = ti._open(avatar)
+    if portrait is None:
+        return
+    size = (650, 650)
+    crop = ImageOps.fit(portrait, size, centering=(.5, .42)).convert("L")
+    tone = ImageOps.colorize(crop, (15, 21, 34), art.mix(accent, WHITE, .28))
+    fade = Image.radial_gradient("L").resize(size).point(lambda p: round(max(0, (180 - p) / 180) ** 2 * 42))
+    image.paste(tone, (475, 80), fade)
 
 
 def _recent_chart(page, chart, track):
@@ -318,6 +317,7 @@ def render(member, rows, *, avatar=None, team_logo=None, team_color=None, team_n
               radius=19, featured=accent is None)
     for box, category in zip(boxes, cats):
         _category_surface(image, box, category[-1])
+    _background_portrait(image, avatar, theme["accent"])
     page.d = ImageDraw.Draw(image)
     art.header(page.image, "PLAYER PROFILE", competition_label, theme["accent"])
     name = str(getattr(member, "name", "PLAYER"))
