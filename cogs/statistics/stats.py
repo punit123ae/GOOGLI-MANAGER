@@ -1652,7 +1652,6 @@ def make_stats_image_design3(
                   font=F(45, True), fill=white, anchor="mm")
     draw.ellipse((av_x - 4, av_y - 4, av_x + av_size + 4, av_y + av_size + 4),
                  outline=white, width=4)
-    draw.text((1406, 246), "PLAYER AVATAR", font=F(10, True), fill=muted, anchor="mm")
 
     # Compact six-metric ribbon.
     draw.text((57, 281), "SEASON SNAPSHOT", font=F(17, True), fill=white)
