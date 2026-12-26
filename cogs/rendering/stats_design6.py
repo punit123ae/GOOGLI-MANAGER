@@ -10,10 +10,11 @@ import io
 from types import SimpleNamespace
 from functools import lru_cache
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 from cogs.rendering import premium_image as art, teaminfo_image as ti
 from cogs.rendering.report_frame import panel
+from cogs.statistics.player_ratings import label as rating_label, rate_player
 
 CORAL, VIOLET, MINT, GOLD = ti.CORAL, ti.VIOLET, ti.MINT, ti.GOLD
 WHITE, MUTED, DIM, STEEL = ti.WHITE, ti.MUTED, ti.DIM, ti.STEEL
@@ -74,7 +75,7 @@ def _category_surface(image, box, color):
     """A satin category card with one accent edge and a graphite reading surface."""
     x1, y1, x2, y2 = box
     w, h = x2 - x1, y2 - y1
-    top = art.mix((23, 29, 45), color, .15)
+    top = art.mix((21, 28, 46), color, .12)
     edge = art.gradient((w, h), [art.mix(top, color, .50), (36, 46, 64), (26, 34, 48)])
     face = art.gradient((w, h), [top, (22, 28, 42), (14, 20, 32)])
     art.spot(face, (w * 3 // 4, 34), (w, h * 2), art.mix(top, color, .20), .57)
@@ -91,7 +92,7 @@ def collect(member, rows, *, fielding_points=0, catches_caught=0, catches_droppe
     """Every number on the card, computed once from the database rows (original fantasy formula)."""
     from cogs.statistics import stats as S
     t = S.totals(rows)
-    bat_impact, bowl_impact = S.design2_impact_scores(rows, t)
+    rating = rate_player(rows, catches_caught, catches_dropped, fielding_enabled=fielding_enabled)
     bat_pts, bowl_pts, _ = S.fantasy_raw_points(rows, t)
     field_pts = float(fielding_points or 0) if fielding_enabled else 0.0
     batted = [r for r in rows if r["balls_faced"] > 0 or r["runs"] > 0]
@@ -100,8 +101,7 @@ def collect(member, rows, *, fielding_points=0, catches_caught=0, catches_droppe
     chances = caught + dropped
     best_bowl = max(((r["wickets"], -r["runs_conceded"]) for r in bowled), default=None)
     return {
-        "t": t, "bat_impact": bat_impact, "bowl_impact": bowl_impact,
-        "rating": S.overall_rating(bat_impact, bowl_impact), "role": S.classify_player(t, rows),
+        "t": t, "ratings": rating, "rating": rating.overall, "role": rating.role,
         "bat_pts": bat_pts, "bowl_pts": bowl_pts, "field_pts": field_pts,
         "fantasy": bat_pts + bowl_pts + field_pts,
         "bat_inn": len(batted), "bowl_inn": len(bowled),
@@ -160,21 +160,22 @@ def _identity(page, name, team, avatar, track, stats):
     ti._text(d, (mx, 188), match_label, 15, MUTED, "lt")
 
     rating = stats["rating"]
-    ring = ti._donut(125, rating / 100 if matches else 0, accent, track, 6)
+    ring = ti._donut(125, (rating or 0) / 100, accent, track, 6)
     ti._paste(page.image, ring, (775, 87))
-    ti._profile_text(d, (837, 149), rating if matches else "—", 98, 53, 31, WHITE if matches else MUTED, "mm")
+    ti._profile_text(d, (837, 149), rating_label(rating), 98, 53, 31, WHITE if rating is not None else MUTED, "mm")
     ti._text(d, (920, 137), "OVERALL RATING", 16, WHITE, "lt")
     ti._text(d, (920, 163), "OUT OF 100", 16, MUTED, "lt")
 
-    for i, (label, value, color) in enumerate([("BATTING IMPACT", stats["bat_impact"], CORAL),
-                                               ("BOWLING IMPACT", stats["bowl_impact"], VIOLET)]):
-        y = 104 + i * 57
+    skills = [("BATTING", stats["ratings"].batting, CORAL), ("BOWLING", stats["ratings"].bowling, VIOLET)]
+    if stats["fielding"]:
+        skills.append(("FIELDING", stats["ratings"].fielding, MINT))
+    for i, (label, value, color) in enumerate(skills):
+        y = (94 if len(skills) == 3 else 108) + i * (40 if len(skills) == 3 else 56)
         ti._text(d, (1134, y), label, 17, MUTED, "lt")
-        ti._text(d, (1525, y - 4), round(value) if matches else "—", 25, WHITE if matches else MUTED, "rt", "head")
-        d.rounded_rectangle((1134, y + 29, 1525, y + 35), radius=3, fill=track)
-        length = max(6, int(391 * min(100, value) / 100)) if value > 0 else 0
-        if matches and length:
-            d.rounded_rectangle((1134, y + 29, 1134 + length, y + 35), radius=3, fill=color)
+        ti._text(d, (1525, y - 4), rating_label(value), 24, WHITE, "rt", "head")
+        d.rounded_rectangle((1134, y + 24, 1525, y + 30), radius=3, fill=track)
+        if value:
+            d.rounded_rectangle((1134, y + 24, 1134 + round(391 * value / 100), y + 30), radius=3, fill=color)
 
 
 def _category_card(page, box, category, ranks, stats, track):
@@ -186,20 +187,7 @@ def _category_card(page, box, category, ranks, stats, track):
     rank = _rank_label(ranks, key)
     metrics = [(k, v, WHITE) for k, v in cells]
     rule = ti._profile_rule(page.theme)
-    if not stats["fielding"]:
-        # Two categories can place their detail metrics beside the headline instead of stretching rows.
-        boundary = x1 + 300
-        _competition_rank(page, (x1, y1, boundary, y2), rank, color, size=100, offset=226, label_right=x2)
-        art.put(d, (left - 3, y1 + 83), value, 110, art.mix(color, WHITE, .24),
-                face="heavy", width=245, minimum=42)
-        ti._text(d, (left, y1 + 181), label, 18, WHITE, "lt")
-        ti._text(d, (left, y1 + 211), context, 17, MUTED, "lt")
-        d.line((boundary, y1 + 73, boundary, y2 - 40), fill=rule)
-        for i, group in enumerate((metrics[:4], metrics[4:])):
-            ti._profile_metrics(d, boundary + 28, y1 + 92 + i * 111, x2 - boundary - 48, group, size=36, label_size=16)
-        return
-
-    _competition_rank(page, box, rank, color)
+    _competition_rank(page, box, rank, color, size=112, offset=61)
     art.put(d, (left - 3, y1 + 64), value, 94, art.mix(color, WHITE, .24),
             face="heavy", width=(x2 - x1) * .54, minimum=39)
     ti._text(d, (left, y1 + 150), label, 16, WHITE, "lt")
@@ -218,7 +206,19 @@ def _category_card(page, box, category, ranks, stats, track):
                 d.rounded_rectangle((left, y, left + max(4, fill), y + 8), radius=4, fill=MINT)
         return
     for i, group in enumerate((metrics[:4], metrics[4:])):
-        ti._profile_metrics(d, left, y1 + 198 + 78 * i, width, group, size=33 if i == 0 else 29, label_size=16)
+        ti._profile_metrics(d, left, y1 + 198 + 78 * i, width, group,
+                            size=(33 if i == 0 else 29) if stats["fielding"] else 37, label_size=16)
+
+
+def _background_portrait(image, avatar, accent):
+    portrait = ti._open(avatar)
+    if portrait is None:
+        return
+    size = (650, 650)
+    crop = ImageOps.fit(portrait, size, centering=(.5, .42)).convert("L")
+    tone = ImageOps.colorize(crop, (15, 21, 34), art.mix(accent, WHITE, .28))
+    fade = Image.radial_gradient("L").resize(size).point(lambda p: round(max(0, (180 - p) / 180) ** 2 * 42))
+    image.paste(tone, (475, 80), fade)
 
 
 def _recent_chart(page, chart, track):
@@ -318,6 +318,7 @@ def render(member, rows, *, avatar=None, team_logo=None, team_color=None, team_n
               radius=19, featured=accent is None)
     for box, category in zip(boxes, cats):
         _category_surface(image, box, category[-1])
+    _background_portrait(image, avatar, theme["accent"])
     page.d = ImageDraw.Draw(image)
     art.header(page.image, "PLAYER PROFILE", competition_label, theme["accent"])
     name = str(getattr(member, "name", "PLAYER"))

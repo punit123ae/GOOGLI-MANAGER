@@ -64,23 +64,24 @@ def _template() -> Image.Image:
     return Image.open(TEMPLATE).convert("RGB")
 
 @lru_cache(maxsize=4)
-def _card_template() -> Image.Image:
-    """The compact board's cool portrait lighting and two gold callouts."""
-    accent = CYAN
+def _card_template(accent, leader, requester) -> Image.Image:
+    """Category-coloured portrait lighting with distinct rank and requester panels."""
     size = (1024, 1535)
     image = art.gradient(size, [(16, 27, 48), (12, 25, 53), (12, 16, 30)])
     art.spot(image, (128, 120), (1024, 1480), (36, 88, 130), .71)
-    art.spot(image, (860, 600), (940, 1280), (91, 50, 42), .47)
+    art.spot(image, (860, 600), (940, 1280), art.mix((18, 24, 41), accent, .36), .62)
     for box, tone, featured in (
-            ((35, 35, 989, 365), accent, False), ((38, 395, 986, 548), GOLD, True),
-            ((38, 575, 986, 1185), accent, False), ((38, 1210, 986, 1375), GOLD, True),
+            ((35, 35, 989, 365), accent, False), ((38, 395, 986, 548), leader, True),
+            ((38, 575, 986, 1185), accent, False), ((38, 1210, 986, 1375), requester, True),
             ((38, 1384, 986, 1436), accent, False)):
         x1, y1, x2, y2 = box
         placement = (x1, y1, x2 - x1, y2 - y1)
         size = placement[2:]
         rim = art.gradient(size, [art.mix((29, 46, 73), tone, .60), art.mix((25, 34, 52), tone, .29)])
-        face = art.gradient(size, [art.mix((20, 28, 45), tone, .16), (18, 24, 41), (13, 21, 37)])
+        face = art.gradient(size, [art.mix((20, 28, 45), tone, .24 if featured else .17), (18, 24, 41), (13, 21, 37)])
         rim.paste(face, (0, 0), art.rounded(size, 21, 1))
+        if featured:
+            ImageDraw.Draw(rim).line((30, 1, size[0] - 31, 1), fill=art.mix((24, 32, 52), tone, .67))
         art.place_surface(image, placement, rim)
     d = ImageDraw.Draw(image)
     for y in (694, 753, 812, 871, 930, 989, 1048, 1107):
@@ -91,12 +92,12 @@ def _card_template() -> Image.Image:
     lx, ly, lr = LOGO
     d.ellipse((lx - lr - 7, ly - lr - 7, lx + lr + 7, ly + lr + 7), fill=well, outline=accent, width=4)
     d.ellipse((AV_X - GOLD_AV_R - 6, GOLD_CY - GOLD_AV_R - 6, AV_X + GOLD_AV_R + 6, GOLD_CY + GOLD_AV_R + 6),
-              fill=well, outline=GOLD, width=5)
+              fill=well, outline=leader, width=4)
     for row_y in ROW_CY:
         d.ellipse((AV_X - ROW_AV_R - 4, row_y - ROW_AV_R - 4, AV_X + ROW_AV_R + 4, row_y + ROW_AV_R + 4),
                   fill=well, outline=art.mix(art.CARD, accent, .70), width=3)
     d.ellipse((AV_X - YOU_AV_R - 6, YOU_CY - YOU_AV_R - 6, AV_X + YOU_AV_R + 6, YOU_CY + YOU_AV_R + 6),
-              fill=well, outline=GOLD, width=4)
+              fill=well, outline=requester, width=3)
     return image
 
 
@@ -292,8 +293,10 @@ def render_card(category: str, stat_label: str, top: dict | None, rows: list[dic
     avatar / guild_icon are PNG/JPEG bytes or None. Returns JPEG bytes.
     """
     accent = CATEGORY_COLORS.get(category.rsplit(" • ", 1)[-1], CYAN)
-    label_color = LABEL
-    img = (_card_template() if modern_background else _template()).copy()
+    leader = art.mix(accent, art.WHITE, .18) if modern_background else GOLD
+    requester = ((130, 184, 255) if accent[0] > accent[2] else (227, 196, 136)) if modern_background else GOLD
+    label_color = art.mix(accent, art.WHITE, .52) if modern_background else LABEL
+    img = (_card_template(accent, leader, requester) if modern_background else _template()).copy()
     d = ImageDraw.Draw(img)
 
     # server icon in the top-left ring (the right corner stays clear)
@@ -316,7 +319,7 @@ def render_card(category: str, stat_label: str, top: dict | None, rows: list[dic
         _put(d, (server_name or "LEADERBOARD").upper(), 52, 560, 112, ICE, 640, "m")
         _put(d, "RANK", 25, 62, HEADER_STAT[1], label_color, 120)
         _put(d, "PLAYER", 25, 250, HEADER_STAT[1], label_color, 200)
-        _put(d, "YOU", 22, 66, YOU_CY - 62, GOLD, 120)
+        _put(d, "YOU", 22, 66, YOU_CY - 62, requester, 120)
     _put(d, category.upper(), 27, CAT_X, CAT_Y, ICE, CAT_W)
     if page_text:
         _put(d, page_text, 24, PAGE_CX, PAGE_Y, label_color, 140, "m")
@@ -324,12 +327,15 @@ def render_card(category: str, stat_label: str, top: dict | None, rows: list[dic
     _put(d, "STATS", 25, HEADER_STAT[0], HEADER_STAT[1], label_color, 150, "m")
 
     if top:
+        champion = top["rank"] == 1
+        if champion and modern_background:
+            _put(d, "LEADER", 15, GOLD_STACK_X, GOLD_CY - 53, leader, 108, "m")
         if not _avatar(img, top.get("avatar"), AV_X, GOLD_CY, GOLD_AV_R):
-            _put(d, top["name"][:1].upper(), 42, AV_X, GOLD_CY, GOLD_LIGHT, 75, "m")
-        _rank_stack(img, d, top["rank"], top.get("delta"), GOLD_STACK_X, GOLD_CY, 46, GOLD,
-                    crown=(top["rank"] == 1))
+            _put(d, top["name"][:1].upper(), 42, AV_X, GOLD_CY, leader, 75, "m")
+        _rank_stack(img, d, top["rank"], top.get("delta"), GOLD_STACK_X, GOLD_CY, 46, leader,
+                    crown=champion and not modern_background)
         _put(d, top["name"], 48, GOLD_NAME_X, GOLD_CY, ICE, GOLD_STAT_RIGHT - 230 - GOLD_NAME_X)
-        _put(d, top["value"], 48, GOLD_STAT_RIGHT, GOLD_CY, GOLD, 230, "r")
+        _put(d, top["value"], 48, GOLD_STAT_RIGHT, GOLD_CY, leader, 230, "r")
 
     for i, e in enumerate(rows[:ROWS]):
         cy = ROW_CY[i]
@@ -341,10 +347,10 @@ def render_card(category: str, stat_label: str, top: dict | None, rows: list[dic
 
     if you:
         if not _avatar(img, you.get("avatar"), AV_X, YOU_CY, YOU_AV_R):
-            _put(d, you["name"][:1].upper(), 36, AV_X, YOU_CY, GOLD_LIGHT, 64, "m")
-        _rank_stack(img, d, you.get("rank", "-"), you.get("delta"), YOU_STACK_X, YOU_CY, 36, GOLD)
+            _put(d, you["name"][:1].upper(), 36, AV_X, YOU_CY, requester, 64, "m")
+        _rank_stack(img, d, you.get("rank", "-"), you.get("delta"), YOU_STACK_X, YOU_CY, 36, requester)
         _put(d, you["name"], 36, YOU_NAME_X, YOU_CY, ICE, STAT_CX - 80 - YOU_NAME_X)
-        _put(d, you["value"], 36, STAT_CX, YOU_CY, GOLD, 150, "m")
+        _put(d, you["value"], 36, STAT_CX, YOU_CY, requester, 150, "m")
 
     # bottom bar: PLAYER TO WATCH | username
     label = "PLAYER TO WATCH"

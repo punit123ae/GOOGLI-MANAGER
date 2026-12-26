@@ -60,11 +60,11 @@ class PlayingXI(commands.Cog):
         import time
         key = (ctx.guild.id, int(team["id"]), self.compare._fielding_enabled(ctx.guild.id))
         hit = self._side_cache.get(key)
-        if hit and time.monotonic() - hit[0] < 120:
-            return hit[1]
         compare, guild = self.compare, ctx.guild
         core = compare.core
         index = compare._guild_rows(guild.id)
+        if hit and hit[2] is index and time.monotonic() - hit[0] < 120:
+            return hit[1]
         pool = self._pool(guild.id, index)
 
         rows = core.db.execute("SELECT user_id FROM team_players WHERE team_id=? ORDER BY added_at",
@@ -116,7 +116,7 @@ class PlayingXI(commands.Cog):
                 "people": people}
         if len(self._side_cache) >= 4:
             self._side_cache.pop(next(iter(self._side_cache)))
-        self._side_cache[key] = (time.monotonic(), side)
+        self._side_cache[key] = (time.monotonic(), side, index)
         return side
 
     # ------------------------------------------------------------------ helpers
@@ -167,11 +167,11 @@ class PlayingXI(commands.Cog):
         import time
         key = ("dream", ctx.guild.id, self.compare._fielding_enabled(ctx.guild.id))
         hit = self._side_cache.get(key)
-        if hit and time.monotonic() - hit[0] < 120:
-            return hit[1]
         compare, guild = self.compare, ctx.guild
         core = compare.core
         index = compare._guild_rows(guild.id)
+        if hit and hit[2] is index and time.monotonic() - hit[0] < 120:
+            return hit[1]
         pool = self._pool(guild.id, index)
         teams = core.db.execute("SELECT * FROM registered_teams WHERE guild_id=? AND status='approved'",
                                 (guild.id,)).fetchall()
@@ -196,7 +196,7 @@ class PlayingXI(commands.Cog):
         size = 11 if typical >= 9 else max(5, typical)
         result = xi_engine.build(profiles, pool, size=size)
         xi, subs = result["xi"], result["subs"]
-        by_value = sorted(xi, key=lambda p: -p["value"])
+        by_value = sorted(xi, key=lambda p: -(p["value"] or 0))
         captain = by_value[0]["uid"] if by_value else None
         vice = by_value[1]["uid"] if len(by_value) > 1 else None
 
@@ -233,7 +233,7 @@ class PlayingXI(commands.Cog):
                 "captain": captain, "vice": vice}
         if len(self._side_cache) >= 4:
             self._side_cache.pop(next(iter(self._side_cache)))
-        self._side_cache[key] = (time.monotonic(), data)
+        self._side_cache[key] = (time.monotonic(), data, index)
         return data
 
     @commands.command(name="dream", aliases=["dreamxi", "serverxi"])

@@ -168,3 +168,9 @@ The audit followed the command and data paths below; it was targeted, not a line
 - TeamInfo's roster preview fits larger squads. The overview uses a centre crest and inset competition rank marks. Squad and history pages rebalance their partial pages.
 - Dense comparison rows fit inside their panel. With catches off, the H2H fantasy card separates total fantasy points from batting and bowling points.
 - Design 6 gives runs, wickets and catches the strongest typography and keeps rank watermarks clear of the data. Catches-off profiles, graphs, comparisons and match previews display the remaining categories and their totals. Deep Stats clears the previous image when switching views, counts batting innings from recorded participation and counts seven or more wickets in the five-wicket haul total.
+
+## Phase 7A.1 and 7D — graphics and player ratings
+
+- TeamInfo uses the approved role-lit backdrop, softened cards and central crest with the Phase 7A layout and rank marks. Design 6 uses the same internal hierarchy in catches-on and catches-off cards. Compact `+lb` restores the portrait gradient with separate category and requester accents. Premium `+lbh` retains its existing renderer.
+- The official [player rating engine](player-ratings.md) uses recorded competition performance. XI and scouting now pull player-level ratings from the same evidence as `+stats`, including matches outside the player's current team. Ratings refresh after imports and fielding updates. Existing fantasy formulas and leaderboard sorting rules remain in place.
+- `+playercard` (`+pc`) opens the caller's card or a selected member's card and automatically uses the competition when exactly one is active and configured. The portrait treatment uses the official ratings, registered team colour and crest. The layout has independent two- and three-skill compositions.

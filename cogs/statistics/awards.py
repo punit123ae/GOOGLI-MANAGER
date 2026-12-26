@@ -115,7 +115,7 @@ def compute_awards(index, totals_fn, fantasy_fn):
         out["gloves"] = {"uid": p["uid"], "value": f"{p['catches']:,}", "sub": " • ".join(bits)}
 
     rated = [xi_engine.rate(dict(x), pool) for x in profiles if RISING_MIN <= x["matches"] <= RISING_MAX]
-    p = _best(rated, lambda x: (x["value"], x["matches"], -x["uid"]))
+    p = _best([x for x in rated if x["value"] is not None], lambda x: (x["value"], x["matches"], -x["uid"]))
     out["rising"] = ({"uid": p["uid"], "value": f"{p['value']:.0f}",
                       "sub": f"OVERALL RATING • {_matches(p['matches'])}"} if p else None)
 

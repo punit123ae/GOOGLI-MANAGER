@@ -36,6 +36,7 @@ from discord.ext import commands
 from PIL import Image, ImageDraw, ImageFilter
 
 from cogs.statistics.h2h import ImagePager, fetch_avatar, on_cooldown, render_png, team_role_color
+from cogs.statistics.player_ratings import label as rating_label
 from cogs.rendering.teaminfo_image import (
     CORAL, DIM, GOLD, MINT, MUTED, VIOLET, WHITE, _clip, _fit, _mix, _open, _paste, _pill, _round_image, _text,
     accent_from_logo, font,
@@ -351,7 +352,7 @@ def player_numbers(p):
     return {"uid": p["uid"], "matches": p["matches"], "runs": p["runs"], "wickets": p["wickets"],
             "catches": p["catches"], "drops": p["drops"], "balls_faced": p["balls_faced"],
             "balls_bowled": p["balls_bowled"], "sr": p.get("strike_rate"), "bat_avg": p.get("bat_avg"),
-            "econ": p.get("economy"), "bowl_sr": p.get("bowl_sr"), "fantasy": p["fantasy"]}
+            "econ": p.get("economy"), "bowl_sr": p.get("bowl_sr"), "fantasy": p["fantasy"], "rating": p["rating"]}
 
 
 def player_scout(everyone, uid, fielding=True):
@@ -397,16 +398,8 @@ def player_scout(everyone, uid, fielding=True):
         score = mean(vals) if vals else None
         color = {"BATTING": CORAL, "BOWLING": VIOLET, "FIELDING": MINT}[label]
         grades.append({"label": label, "score": score, "letter": _grade(score) if score is not None else "—",
+                       "rating": getattr(me["rating"], label.lower()),
                        "color": color})
-    bat, bowl = grades[0]["score"], grades[1]["score"]
-    if bat is not None and bowl is not None and bat >= 55 and bowl >= 55:
-        role = "ALL-ROUNDER"
-    elif bat is not None and (bowl is None or bat >= bowl):
-        role = "BATTER"
-    elif bowl is not None:
-        role = "BOWLER"
-    else:
-        role = "FIELDER"
     if strong and weak:
         verdict = f"Best at {strong[0]['label'].lower()}, weakest at {weak[0]['label'].lower()}."
     elif strong:
@@ -415,7 +408,8 @@ def player_scout(everyone, uid, fielding=True):
         verdict = f"No clear strength; weakest at {weak[0]['label'].lower()}."
     else:
         verdict = "Close to the league average everywhere."
-    return {"scores": scores, "strong": strong, "weak": weak, "grades": grades, "role": role, "verdict": verdict,
+    return {"scores": scores, "strong": strong, "weak": weak, "grades": grades,
+            "role": me["rating"].role, "verdict": verdict,
             "fantasy": me["fantasy"], "matches": me["matches"], "players": len(everyone), "fielding": fielding}
 
 
@@ -623,10 +617,11 @@ def _render(data):
     # grades: four rings on the right of the hero
     for i, g in enumerate(report["grades"]):
         cx = 1000 + i * 128
-        _ring(c, cx, 118, 40, g["score"], g["color"])
-        _text(d, (cx, 118), g["letter"], 30, WHITE, "mm", "head")
-        _text(d, (cx, 184), g["label"], 13, _mix(g["color"], WHITE, 0.35), "mm", "head")
-        _text(d, (cx, 206), f"{g['score']:.0f}/100" if g["score"] is not None else "NO DATA", 12, MUTED, "mm")
+        _ring(c, cx, 118, 40, g["rating"], g["color"])
+        _text(d, (cx, 118), rating_label(g["rating"]), 30, WHITE, "mm", "head")
+        _text(d, (cx, 184), f"{g['label']} RATING", 12, _mix(g["color"], WHITE, 0.35), "mm", "head")
+        benchmark = f"{g['letter']} · {g['score']:.0f} PCTL" if g["score"] is not None else "NO LEAGUE GRADE"
+        _text(d, (cx, 206), benchmark, 12, MUTED, "mm")
 
     _column(c, (50, 270, 540, 856), "STRENGTHS", "BEST AGAINST THE LEAGUE AVERAGE", STRENGTH_COLOR,
             report["strengths"], "s", "NO CLEAR STRENGTH YET")

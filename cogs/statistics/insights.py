@@ -250,7 +250,7 @@ class Insights(commands.Cog):
                     "color": team_role_color(core, ctx.guild, team) if team else None,
                     "p": profile,
                 })
-            players.sort(key=lambda w: (-w["p"]["value"], -w["p"]["matches"], w["name"].casefold()))
+            players.sort(key=lambda w: (-(w["p"]["value"] or 0), -w["p"]["matches"], w["name"].casefold()))
             if not players:
                 await loading.edit(content="No players with recorded tournament stats were found.")
                 return

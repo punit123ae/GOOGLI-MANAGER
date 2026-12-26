@@ -1,34 +1,12 @@
-"""Best playing XI from real stats. Pure logic: no Discord, no images, no database.
+"""Playing XI selection and contextual form from recorded player profiles.
 
-Every player is rated 0-100 for batting, bowling and fielding by ranking him against every
-other player in the server (percentiles), so a rating means the same thing for every team and
-two XIs can be compared fairly. Strike rate hardly matters (5% of batting): what wins matches
-here is runs, averages, wickets and bowling averages.
-
-    batting    average 35%, total runs 25%, runs per match 25%, strike rate 5%, +10% experience
-    bowling    wickets 25%, wickets per match 20%, bowling average 25%, bowling strike rate 15%,
-               economy 15%
-    fielding   catches 40%, catches per match 20%, catch efficiency 40%
-    form       the last 5 matches against everyone else's last 5 (fantasy points per match); it also
-               moves the batting and bowling ratings by a quarter of the gap
-    value      what the selection ranks on:
-               43% his better skill + 15% his other skill (all-rounders gain here)
-               + 15% fantasy points + 10% fielding + 5% matches played + 12% recent form
-               (the better skill counts 43%; with catches switched off the fielding part is left out,
-               fantasy points exclude catches, and the other parts are scaled up to 100%)
-
-Each skill score blends where a player ranks in the server (60%) with how big his numbers really are
-between the server's 10th and 95th percentile (40%), so a 60 average beats a 45 average by more than
-one rank. Scores are pulled towards a cautious 45 until a player has a few matches (1.5 matches = half
-way), so one lucky game never makes a star, but a good newcomer is not buried either. The 0-100 result
-is then stretched to the rating you see: an average regular is about 62, a top player 90+.
-
-Roles: Bowler / All-Rounder / Batsman (Opener or Middle Order, by his place in the batting order).
-Selection: best by value, then swaps until the side has enough genuine batters and bowlers; the
-captain plays.
+Official skill and overall ratings come from statistics.player_ratings.
+The comparison pool remains useful for recent form and tactical styles.
 """
 import math
 from bisect import bisect_left, bisect_right
+
+from cogs.statistics.player_ratings import rate_player
 
 PRIOR = 45.0
 TRUST_K = 1.5                 # matches at which a player's own numbers count for half
@@ -46,6 +24,7 @@ def profile(uid, rows, caught, dropped, totals_fn, fantasy_fn, fielding=True):
     """
     if not fielding:
         caught = dropped = 0
+    rating = rate_player(rows, caught, dropped, fielding_enabled=fielding)
     t = totals_fn(rows)
     matches = len({r["mid"] for r in rows})
     batted = [r for r in rows if r["balls_faced"] > 0]
@@ -57,7 +36,7 @@ def profile(uid, rows, caught, dropped, totals_fn, fantasy_fn, fielding=True):
     r_batted = [r for r in recent if r["balls_faced"] > 0]
     trend = [float(fantasy_fn([r])) for r in recent]          # fantasy points of each of the last matches
     return {
-        "r_matches": len(recent), "trend": trend,
+        "rating": rating, "r_matches": len(recent), "trend": trend,
         "r_rpm": rt["runs"] / len(recent) if r_batted else None,
         "r_avg": float(rt["bat_avg"]) if r_batted else None,
         "r_wpm": rt["wickets"] / len(recent) if rt["balls_bowled"] >= MIN_BALLS_TO_BOWL else None,
@@ -142,74 +121,16 @@ def display(x):
     return max(8.0, 62.0 - (50.0 - x) * 1.05)
 
 
-def _mean(pairs):
-    """Weighted mean of (weight, value) skipping missing values; None if nothing is left."""
-    pairs = [(w, v) for w, v in pairs if v is not None]
-    total = sum(w for w, _ in pairs)
-    return sum(w * v for w, v in pairs) / total if total else None
-
-
 def rate(p, pool):
-    """Fill in bat / bowl / field / value (shown ratings) and the role for one profile."""
+    """Expose official ratings alongside server-relative form and tactical indicators."""
     m = _metrics(p)
-    trust = p["matches"] / (p["matches"] + TRUST_K)    # 0 matches = 0, 1.5 matches = 0.5, 6 = 0.8
-
-    def shrink(raw):
-        return PRIOR * (1 - trust) + raw * trust
-
-    experience = pool.pct("matches", p["matches"]) if p["matches"] else 0
-    bat_raw = _mean([
-        (0.35, pool.score("bat_avg", m["bat_avg"])), (0.25, pool.score("runs", m["runs"])),
-        (0.25, pool.score("rpm", m["rpm"])), (0.05, pool.pct("sr", m["sr"])),
-    ])
-    bat = shrink(bat_raw * 0.94 + experience * 0.06) if bat_raw is not None else 15.0
-
-    bowls = p["balls_bowled"] >= MIN_BALLS_TO_BOWL
-    bowl = None
-    if bowls:
-        # no wickets yet = no average / strike rate: those parts count as the worst (0)
-        raw = _mean([
-            (0.25, pool.score("wickets", m["wickets"])), (0.20, pool.score("wpm", m["wpm"])),
-            (0.25, pool.score("bowl_avg", m["bowl_avg"], higher=False) if m["bowl_avg"] is not None else 0.0),
-            (0.15, pool.score("bowl_sr", m["bowl_sr"], higher=False) if m["bowl_sr"] is not None else 0.0),
-            (0.15, pool.score("economy", m["economy"], higher=False)),
-        ])
-        bowl = shrink(raw)
-
-    field_raw = _mean([
-        (0.40, pool.score("catches", m["catches"])), (0.20, pool.score("cpm", m["cpm"])),
-        (0.40, pool.score("eff", m["eff"]) if m["eff"] is not None else None),
-    ])
-    field = shrink(field_raw) if p["matches"] else 20.0
-
-    fantasy = shrink(pool.score("fantasy", m["fantasy"])) if p["matches"] else 20.0
-
-    # recent form: how the last 5 matches compare with everybody else's last 5. It nudges the batting
-    # and bowling ratings (25% of the gap) and is its own rating, which counts in the selection.
-    rtrust = p["r_matches"] / (p["r_matches"] + 2)
-    form_bat = _mean([(0.5, pool.score("r_rpm", m["r_rpm"])), (0.5, pool.score("r_avg", m["r_avg"]))])
-    form_bowl = _mean([(0.5, pool.score("r_wpm", m["r_wpm"])),
-                       (0.5, pool.score("r_econ", m["r_econ"], higher=False))])
-    if form_bat is not None:
-        bat += 0.25 * rtrust * (form_bat - bat)
-    if bowl is not None and form_bowl is not None:
-        bowl += 0.25 * rtrust * (form_bowl - bowl)
-    form = PRIOR * (1 - rtrust) + (pool.score("r_fpm", m["r_fpm"]) or 0) * rtrust if p["r_matches"] else 20.0
-
-    strong, weak = (bat, bowl if bowl is not None else 0.0) if bat >= (bowl or 0) else (bowl, bat)
-    value = (0.43 * strong + 0.15 * weak + 0.15 * fantasy
-             + 0.05 * shrink(experience) + 0.12 * form)
-    fielding = p.get("fielding", True)
-    value = value + 0.10 * field if fielding else value / 0.90   # catches off: the other parts share the 10%
-
-    if bowl is None:
-        role = "Batsman"
-    elif bat >= 50 and bowl >= 50:
-        role = "All-Rounder"
-    elif bowl > bat:
-        role = "Bowler"
-    else:
-        role = "Batsman"
+    rating = p["rating"]
+    trust = p["matches"] / (p["matches"] + TRUST_K)
+    recent_trust = p["r_matches"] / (p["r_matches"] + 2)
+    fantasy = PRIOR + ((pool.score("fantasy", m["fantasy"]) or 0) - PRIOR) * trust if p["matches"] else 20.0
+    form = PRIOR + ((pool.score("r_fpm", m["r_fpm"]) or 0) - PRIOR) * recent_trust if p["r_matches"] else 20.0
+    role = {"BATTER": "Batsman", "BOWLER": "Bowler", "ALL-ROUNDER": "All-Rounder",
+            "FIELDER": "Fielder", "UNRATED": "Unrated"}[rating.role]
 
     # how he plays: a batter with a high strike rate attacks, a low one anchors the innings;
     # a bowler with a low bowling strike rate takes wickets, a low economy holds runs back
@@ -221,9 +142,9 @@ def rate(p, pool):
     # form_delta stays on the internal scale: +/-12 means clearly hot / cold
     p.update(sr_pct=round(sr_pct, 1), wk_pct=round(wk_pct, 1), eco_pct=round(eco_pct, 1),
              style=style, bstyle=bstyle, form_delta=round(form - fantasy, 1))
-    p.update(bat=round(display(bat), 1), bowl=None if bowl is None else round(display(bowl), 1),
-             field=round(display(field), 1) if fielding else None, form=round(display(form), 1),
-             fantasy_rating=round(display(fantasy), 1), value=round(display(value), 1), role=role)
+    p.update(bat=rating.batting, bowl=rating.bowling, field=rating.fielding,
+             form=round(display(form), 1), fantasy_rating=round(display(fantasy), 1),
+             value=rating.overall, role=role)
     return p
 
 
@@ -245,14 +166,14 @@ def build(profiles, pool, size=11, captain=None, vice=None):
     """
     people = [rate(dict(p), pool) for p in profiles]
     size = max(1, min(size, len(people)))
-    ranked = sorted(people, key=lambda p: (-p["value"], -p["matches"], p["uid"]))
+    ranked = sorted(people, key=lambda p: (-(p["value"] or 0), -p["matches"], p["uid"]))
     chosen = ranked[:size]
     rest = [p for p in ranked if p not in chosen]
 
     if captain is not None and all(p["uid"] != captain for p in chosen):   # the captain plays
         leader = next((p for p in rest if p["uid"] == captain), None)
         if leader is not None and chosen:
-            out = min((p for p in chosen if p["uid"] != vice), key=lambda p: p["value"], default=chosen[-1])
+            out = min((p for p in chosen if p["uid"] != vice), key=lambda p: p["value"] or 0, default=chosen[-1])
             chosen[chosen.index(out)] = leader
             rest = [p for p in rest if p is not leader] + [out]
 
@@ -268,10 +189,10 @@ def build(profiles, pool, size=11, captain=None, vice=None):
                        and not (other_ok(p) and keep_other - 1 < need)]
             if not victims:
                 break
-            out = min(victims, key=lambda p: p["value"])
+            out = min(victims, key=lambda p: p["value"] or 0)
             chosen[chosen.index(out)] = candidate
             rest = [p for p in rest if p is not candidate] + [out]
-    rest.sort(key=lambda p: (-p["value"], -p["matches"], p["uid"]))
+    rest.sort(key=lambda p: (-(p["value"] or 0), -p["matches"], p["uid"]))
 
     order = batting_order(chosen)
     for number, p in enumerate(order, 1):
@@ -280,18 +201,20 @@ def build(profiles, pool, size=11, captain=None, vice=None):
             p["label"] = "All-Rounder"
         elif p["role"] == "Bowler":
             p["label"] = "Bowler"
-        else:
+        elif p["role"] == "Batsman":
             p["label"] = "Opener" if number <= 2 else "Middle Order"
+        else:
+            p["label"] = p["role"]
         p["tag"] = "C" if p["uid"] == captain else ("VC" if p["uid"] == vice else None)
     attack = bowling_order(chosen)
 
     subs, bench = rest[:min(4, len(rest))], rest[min(4, len(rest)):]
     for p in rest:
-        p["label"] = {"All-Rounder": "All-Rounder", "Bowler": "Bowler"}.get(p["role"], "Batsman")
+        p["label"] = p["role"]
         p["tag"] = "C" if p["uid"] == captain else ("VC" if p["uid"] == vice else None)
     for p in subs:   # which XI player he would replace: the weakest one with the same job
         same = [q for q in order if q["role"] == p["role"]] or order
-        p["cover"] = min(same, key=lambda q: q["value"])["uid"] if same else None
+        p["cover"] = min(same, key=lambda q: q["value"] or 0)["uid"] if same else None
 
     return {"xi": order, "subs": subs, "bench": bench, "size": size, "strength": strength(order),
             "bowl_order": attack}
@@ -306,8 +229,8 @@ def batting_order(chosen):
     Bowlers who can't bat come last.
     """
     from itertools import combinations
-    batters = [p for p in chosen if p["role"] != "Bowler"]
-    tail = sorted((p for p in chosen if p["role"] == "Bowler"), key=lambda p: -p["bat"])
+    batters = [p for p in chosen if _can_bat(p)]
+    tail = sorted((p for p in chosen if not _can_bat(p)), key=lambda p: -(p["bat"] or 0))
     if len(batters) < 2:
         return batters + tail
     top = sorted(batters, key=lambda p: -p["bat"])[:5]
@@ -357,18 +280,19 @@ def strength(xi):
     if not xi:
         return {"batting": 0.0, "bowling": 0.0, "allround": 0.0, "fielding": 0.0, "depth": 0.0, "overall": 0.0,
                 "form": 0.0}
-    bats = sorted((p["bat"] for p in xi), reverse=True)[:6]
+    bats = sorted((p["bat"] for p in xi if p["bat"] is not None), reverse=True)[:6]
     bowls = sorted((p["bowl"] for p in xi if p["bowl"] is not None), reverse=True)[:5]
     ars = [min(p["bat"], p["bowl"]) for p in xi if p["role"] == "All-Rounder"]
-    depth = sorted((p["value"] for p in xi))
+    depth = sorted((p["value"] or 0 for p in xi))
+    fields = [p["field"] for p in xi if p["field"] is not None]
     out = {
-        "batting": sum(bats) / len(bats),
+        "batting": sum(bats) / len(bats) if bats else 0.0,
         "bowling": sum(bowls) / len(bowls) if bowls else 0.0,
         "allround": sum(ars) / len(ars) if ars else 0.0,
-        "fielding": None if any(p["field"] is None for p in xi) else sum(p["field"] for p in xi) / len(xi),
+        "fielding": sum(fields) / len(fields) if fields else None,
         # depth is how good the weakest half is: a side that only works with its stars rates low here
         "depth": sum(depth[: max(1, len(depth) // 2)]) / max(1, len(depth) // 2),
-        "overall": sum(p["value"] for p in xi) / len(xi),
+        "overall": sum(depth) / len(xi),
         "form": sum(p["form"] for p in xi) / len(xi),
     }
     return {k: None if v is None else round(v, 1) for k, v in out.items()}

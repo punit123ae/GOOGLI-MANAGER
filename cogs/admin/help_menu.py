@@ -66,6 +66,8 @@ CURATED = {
     # ---------------------------------------------------------------- Statistics
     "stats": ("Statistics", "Show a player's batting, bowling and fantasy stats card. Without a user it shows your own.",
               "+stats [@user | USER_ID]", EVERYONE),
+    "playercard": ("Statistics", "Show a collectible player card with official competition ratings. Leave out the player to see your own card.",
+                   "+playercard [@user | USER_ID]", EVERYONE),
     "as": ("Statistics", "Import match statistics. Reply to the raw-statistics message with this command.",
            "+as  (reply to the raw stats message)", WHITELIST),
     "rs": ("Statistics", "Remove a previously imported match. Reply to the original raw-statistics message.",
